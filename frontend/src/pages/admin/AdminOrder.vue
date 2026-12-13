@@ -1,0 +1,481 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { adminApi, canManage, staffMe, type AdminOrder, type StaffMe } from '@/api/admin'
+import { useRouter } from 'vue-router'
+import { api } from '@/api/client'
+import { ITEM_STATUS, ORDER_STATUS, type OrderItem, type OrderStatus, type Product } from '@/api/types'
+import { dateTime, dayMonth, money, packPrice, itemIcon } from '@/api/format'
+import Icon from '@/components/Icon.vue'
+import { callTo, telHref } from '@/composables/telegram'
+import BottomSheet from '@/components/BottomSheet.vue'
+import OrderChatCard from '@/components/admin/OrderChatCard.vue'
+import { useLive } from '@/composables/live'
+
+const props = defineProps<{ id: string }>()
+const router = useRouter()
+const me = ref<StaffMe | null>(null)
+staffMe().then((m) => (me.value = m)).catch(() => {})
+async function remove() {
+  if (!o.value || !confirm(`Удалить заказ №${o.value.number} безвозвратно?\nОн исчезнет из CRM и отчётов. Номер повторно не используется.`)) return
+  busy.value = true
+  try { await adminApi(`/admin/orders/${props.id}`, { method: 'DELETE' }); router.replace('/admin/orders') }
+  catch (e) { error.value = (e as Error).message } finally { busy.value = false }
+}
+const o = ref<AdminOrder | null>(null)
+const error = ref('')
+const flash = ref('')
+const busy = ref(false)
+
+async function load() {
+  try { o.value = await adminApi<AdminOrder>(`/admin/orders/${props.id}`) } catch (e) { error.value = (e as Error).message }
+}
+onMounted(load)
+watch(() => props.id, load)
+// Решения клиента, сообщения и действия коллег появляются без перезагрузки
+const chatTick = ref(0)
+useLive('/admin/events', true, (e) => {
+  if (e.order_id !== Number(props.id)) return
+  if (e.kind === 'message') { chatTick.value++; return }
+  if (e.kind !== 'read' && !editing.value) load()
+})
+
+// ---- Позиция: наличие, замена, снять / вернуть
+const act = ref<OrderItem | null>(null)
+const actNote = ref('')
+const repl = reactive({ q: '', found: [] as Product[], pick: null as Product | null, qty: 1, note: '' })
+let rt: number | undefined
+watch(() => repl.q, (v) => {
+  clearTimeout(rt)
+  rt = window.setTimeout(async () => {
+    if (v.trim().length < 2) { repl.found = []; return }
+    repl.found = (await api<{ items: Product[] }>('/catalog/products', { query: { q: v.trim(), limit: 15 } })).items
+  }, 250)
+})
+const actTab = ref<'stock' | 'repl'>('stock')
+function openItem(it: OrderItem) {
+  act.value = it; actNote.value = it.status_note ?? ''; actTab.value = it.status === 'replace' ? 'repl' : 'stock'
+  Object.assign(repl, { q: '', found: [], pick: null, qty: it.qty, note: '' })
+}
+const PROBLEMS = ['check', 'missing', 'quality', 'missort'] as const
+async function itemDo(path: string, body: object | undefined, ok: string, method = 'POST') {
+  const it = act.value!
+  if (await run(() => adminApi(`/admin/orders/${props.id}/items/${it.id}/${path}`, { method, body }), ok)) { act.value = null; chatTick.value++ }
+}
+const markItem = (st: string) => itemDo('status', { status: st, note: actNote.value.trim() || null }, `«${act.value!.title}»: ${ITEM_STATUS[st as keyof typeof ITEM_STATUS].label.toLowerCase()}`, 'PUT')
+const proposeItem = () => itemDo('replacement', { product_id: repl.pick!.id, qty: repl.qty, note: repl.note.trim() || null }, 'Замена предложена — клиенту ушло уведомление')
+const removeItem = () => { if (confirm(`Убрать «${act.value!.title}» из заказа? Сумма пересчитается.`)) itemDo('remove', { note: actNote.value.trim() || null }, 'Позиция убрана') }
+const restoreItem = () => itemDo('restore', undefined, 'Позиция возвращена в заказ')
+
+async function run(fn: () => Promise<AdminOrder | unknown>, ok?: string) {
+  busy.value = true; error.value = ''; flash.value = ''
+  try {
+    const r = await fn()
+    if (r && typeof r === 'object' && 'number' in (r as object)) o.value = r as AdminOrder
+    if (ok) flash.value = ok
+    return true
+  } catch (e) { error.value = (e as Error).message; return false } finally { busy.value = false }
+}
+
+// ---- Статус
+const statusComment = ref('')
+const MAIN_FLOW: OrderStatus[] = ['accepted', 'processing', 'awaiting', 'assembled', 'done']
+const nextActions = computed(() => (o.value?.allowed ?? []).filter((s) => s !== 'cancelled').sort((a, b) => MAIN_FLOW.indexOf(a) - MAIN_FLOW.indexOf(b)))
+async function setStatus(s: OrderStatus) {
+  if (s === 'cancelled' && !confirm('Отменить заказ?')) return
+  const ok = await run(() => adminApi(`/admin/orders/${props.id}/status`, { method: 'POST', body: { status: s, comment: statusComment.value.trim() || null } }), `Статус: ${ORDER_STATUS[s].label}`)
+  if (ok) statusComment.value = ''
+}
+
+// ---- Контакты
+const editContact = ref(false)
+const cf = reactive({ name: '', phone: '', company: '', comment: '', desired_date: '' })
+function openContact() {
+  const c = o.value!.contact
+  Object.assign(cf, { name: c.name ?? '', phone: c.phone ?? '', company: c.company ?? '', comment: o.value!.comment ?? '', desired_date: o.value!.desired_date ?? '' })
+  editContact.value = true
+}
+async function saveContact() {
+  const ok = await run(() => adminApi(`/admin/orders/${props.id}`, { method: 'PATCH', body: {
+    name: cf.name, phone: cf.phone, company: cf.company, comment: cf.comment,
+    desired_date: cf.desired_date || null, clear_desired_date: !cf.desired_date,
+  } }), 'Сохранено')
+  if (ok) editContact.value = false
+}
+
+// ---- Состав
+interface EditLine { id?: number; product_id?: number; title: string; qty: number; unit_price: number; orig_price: number; image: string | null }
+const editing = ref(false)
+const lines = ref<EditLine[]>([])
+const editComment = ref('')
+function openEdit() {
+  lines.value = (o.value!.items ?? []).map((it) => ({ id: it.id, title: it.title, qty: it.qty, unit_price: it.unit_price, orig_price: it.unit_price, image: it.image }))
+  editComment.value = ''
+  editing.value = true
+}
+const editTotal = computed(() => lines.value.reduce((a, l) => a + Math.round(l.unit_price * l.qty * 100), 0) / 100)
+async function saveItems() {
+  if (!lines.value.length) { error.value = 'В заказе должна остаться хотя бы одна позиция (или отмените заказ)'; return }
+  const ok = await run(() => adminApi(`/admin/orders/${props.id}/items`, { method: 'PUT', body: {
+    items: lines.value.map((l) => l.id
+      ? { id: l.id, qty: l.qty, unit_price: l.unit_price !== l.orig_price ? l.unit_price : null }
+      : { product_id: l.product_id, qty: l.qty, unit_price: l.unit_price !== l.orig_price ? l.unit_price : null }),
+    comment: editComment.value.trim() || null,
+  } }), 'Состав сохранён')
+  if (ok) editing.value = false
+}
+// Добавление позиции — только из актуального прайса
+const pick = ref(false)
+const pq = ref('')
+const found = ref<Product[]>([])
+let pt: number | undefined
+watch(pq, (v) => {
+  clearTimeout(pt)
+  pt = window.setTimeout(async () => {
+    if (v.trim().length < 2) { found.value = []; return }
+    found.value = (await api<{ items: Product[] }>('/catalog/products', { query: { q: v.trim(), limit: 20 } })).items
+  }, 250)
+})
+function addProduct(p: Product) {
+  const price = packPrice(p) ?? 0
+  const ex = lines.value.find((l) => l.product_id === p.id)
+  if (ex) ex.qty++
+  else lines.value.push({ product_id: p.id, title: p.title, qty: 1, unit_price: price, orig_price: price, image: p.image?.thumb ?? null })
+  pick.value = false; pq.value = ''
+}
+
+// ---- Заметки, уведомления
+const note = ref('')
+async function addNote() {
+  if (!note.value.trim()) return
+  if (await run(() => adminApi(`/admin/orders/${props.id}/notes`, { method: 'POST', body: { text: note.value } }))) note.value = ''
+}
+async function resend() {
+  await run(() => adminApi(`/admin/orders/${props.id}/notify`, { method: 'POST' }), 'Уведомление поставлено в отправку')
+  setTimeout(load, 2500)
+}
+
+// ---- Претензия
+const resolveText = ref('')
+async function resolveClaim() {
+  if (await run(() => adminApi(`/admin/orders/${props.id}/claim/resolve`, { method: 'POST', body: { comment: resolveText.value.trim() } }), 'Претензия закрыта — клиент увидит это в чате')) {
+    resolveText.value = ''; chatTick.value++
+  }
+}
+// Чат на телефоне — на весь экран по кнопке (сам блок чата внизу страницы)
+const chat = ref<InstanceType<typeof OrderChatCard> | null>(null)
+const unread = computed(() => o.value?.unread ?? 0)
+const step = (l: EditLine, d: number) => { l.qty = Math.max(1, Math.min(999, (Number(l.qty) || 1) + d)) }
+
+// Телефон: «Клиент», «История», «Уведомления» сворачиваются; выбор запоминается на этом устройстве
+type FoldKey = 'client' | 'history' | 'notif'
+const FOLD_KEY = 'adm_order_fold'
+const fold = reactive<Record<FoldKey, boolean>>({ client: false, history: true, notif: true,
+  ...(() => { try { return JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') } catch { return {} } })() })
+function toggleFold(k: FoldKey) {
+  if (matchMedia('(min-width: 1024px)').matches) return
+  fold[k] = !fold[k]
+  localStorage.setItem(FOLD_KEY, JSON.stringify(fold))
+}
+const foldHint = computed(() => ({
+  client: o.value ? `· ${o.value.contact.name ?? ''}` : '',
+  history: o.value?.history?.length ? `· ${o.value.history.length}` : '',
+  notif: o.value?.notifications?.length ? `· ${o.value.notifications.length}` : '',
+}))
+
+const tgUrl = computed(() => o.value?.telegram?.username ? `https://t.me/${o.value.telegram.username}` : o.value?.telegram ? `tg://user?id=${o.value.telegram.id}` : null)
+const waUrl = computed(() => o.value?.contact.phone ? `https://wa.me/${o.value.contact.phone.replace(/\D/g, '')}` : null)
+const SOURCE: Record<string, string> = { admin: 'админка', telegram: 'Telegram', customer: 'клиент', system: 'система' }
+const NOTIF: Record<string, string> = { order_new: 'Новый заказ', order_resend: 'Повторно', order_status: 'Смена статуса', order_client: 'Клиенту',
+  order_items: 'Позиции', order_chat: 'Сообщение клиента' }
+</script>
+
+<template>
+  <RouterLink to="/admin/orders" class="inline-flex items-center gap-1 text-sm font-medium muted hover:text-wine-700"><Icon name="back" :size="16" />Все заказы</RouterLink>
+  <p v-if="error" class="mt-3 rounded-2xl bg-wine-50 p-3 text-sm font-medium text-wine-800 dark:bg-night-line dark:text-wine-100">{{ error }}</p>
+  <p v-if="flash" class="mt-3 rounded-2xl bg-emerald-50 p-3 text-sm font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200">{{ flash }}</p>
+
+  <template v-if="o">
+    <header class="mt-3 flex flex-wrap items-center gap-3">
+      <h1 class="h-serif text-2xl sm:text-3xl">Заказ №{{ o.number }}</h1>
+      <span class="rounded-full px-3 py-1 text-xs font-semibold" :class="ORDER_STATUS[o.status].cls">{{ ORDER_STATUS[o.status].label }}</span>
+      <span class="text-sm muted">{{ dateTime(o.created_at) }}<template v-if="o.manager"> · 👤 {{ o.manager }}</template></span>
+      <span v-if="o.rating" class="rounded-full px-2.5 py-1 text-xs font-bold" :class="o.rating <= 3 ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-100'"
+        :title="o.rating_comment || 'Оценка клиента'">★ {{ o.rating }}/5</span>
+      <button v-if="canManage(me)" class="btn ml-auto h-9 gap-1.5 px-3 text-sm text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" :disabled="busy" @click="remove"><Icon name="trash" :size="16" />Удалить</button>
+    </header>
+
+    <div class="mt-5 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+      <div class="space-y-4">
+        <!-- Претензия клиента -->
+        <section v-if="o.claim_status === 'open'" class="card border border-amber-300 bg-amber-50/80 p-5 dark:border-amber-800/60 dark:bg-amber-900/20">
+          <p class="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-100"><Icon name="alert" :size="18" />Открыта претензия клиента</p>
+          <p class="mt-1 text-sm text-amber-900/80 dark:text-amber-100/80">Подробности и фото — в чате. Разберитесь с клиентом и закройте претензию: он увидит это в заказе.</p>
+          <div class="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input v-model="resolveText" class="input h-10 text-sm" maxlength="500" placeholder="Как решили (увидит клиент): «вернули 10 шт. на баланс»" />
+            <button class="btn-primary h-10 shrink-0 text-sm" :disabled="busy" @click="resolveClaim"><Icon name="check" :size="16" />Претензия решена</button>
+          </div>
+          <button class="mt-2 text-sm font-semibold text-amber-900 underline lg:hidden dark:text-amber-100" @click="chat?.open()">Открыть чат</button>
+        </section>
+        <section v-if="o.rating" class="card flex items-start gap-3 p-4">
+          <span class="flex shrink-0 gap-0.5 pt-0.5 text-amber-500"><Icon v-for="n in 5" :key="n" name="star" :size="16" :class="n <= o.rating ? 'fill-current' : 'opacity-30'" /></span>
+          <p class="min-w-0 text-sm">{{ o.rating_comment ? `«${o.rating_comment}»` : 'Клиент оценил заказ без комментария' }}<span class="block text-xs muted">Оценка клиента · {{ dateTime(o.rated_at!) }}</span></p>
+        </section>
+        <!-- Статус -->
+        <section class="card p-5">
+          <p class="text-sm font-semibold">Изменить статус</p>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <button v-for="s in nextActions" :key="s" class="btn h-10 px-4 text-sm" :class="s === nextActions[0] ? 'btn-primary' : 'btn-ghost'" :disabled="busy" @click="setStatus(s)">{{ ORDER_STATUS[s].label }}</button>
+            <button v-if="o.allowed?.includes('cancelled')" class="btn h-10 px-4 text-sm text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" :disabled="busy" @click="setStatus('cancelled')">Отменить заказ</button>
+          </div>
+          <input v-model="statusComment" class="input mt-3 h-10 text-sm" maxlength="1000" placeholder="Комментарий к смене статуса (необязательно)" />
+        </section>
+
+        <!-- Состав -->
+        <section class="card p-5">
+          <div class="flex items-center justify-between">
+            <p class="text-sm font-semibold">Состав · {{ o.positions }} поз.</p>
+            <button v-if="o.editable && !editing" class="inline-flex items-center gap-1 text-sm font-semibold text-wine-700 dark:text-wine-300" @click="openEdit"><Icon name="edit" :size="16" />Редактировать</button>
+          </div>
+
+          <template v-if="!editing">
+            <ul class="mt-2 divide-y divide-wine-50 dark:divide-night-line">
+              <li v-for="(it, i) in o.items" :key="it.id" class="flex items-center gap-3 py-2.5" :class="[it.status === 'removed' ? 'opacity-55' : '', o.editable ? 'cursor-pointer active:bg-wine-50/60 dark:active:bg-night-line/40' : '']"
+                @click="o.editable && openItem(it)">
+                <span class="hidden w-5 text-right text-xs tabular-nums muted sm:block">{{ i + 1 }}</span>
+                <img v-if="it.image" :src="it.image" alt="" class="h-12 w-10 shrink-0 rounded-xl object-cover" loading="lazy" />
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-medium leading-snug" :class="it.status === 'removed' ? 'line-through' : ''">{{ it.title }}</p>
+                  <p class="text-xs tabular-nums muted">{{ it.qty }} × {{ money(it.unit_price) }}<template v-if="it.pack_qty && it.pack_qty > 1"> · по {{ it.pack_qty }} шт. ({{ it.qty * it.pack_qty }} шт.)</template></p>
+                  <p v-if="it.status && it.status !== 'ok'" class="mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold" :class="ITEM_STATUS[it.status].cls">
+                    {{ ITEM_STATUS[it.status].label }}<template v-if="it.status === 'replace' && it.replacement"> → «{{ it.replacement.title }}», ждём клиента</template><template v-if="it.status === 'replaced' && it.replacement?.original_title"> · было «{{ it.replacement.original_title }}»</template><template v-if="it.status_note && !['replace', 'replaced'].includes(it.status)"> · {{ it.status_note }}</template>
+                  </p>
+                </div>
+                <p class="shrink-0 text-sm font-semibold tabular-nums" :class="it.status === 'removed' ? 'line-through' : ''">{{ money(it.line_total) }}</p>
+                <button v-if="o.editable" class="-mr-2 grid h-9 w-9 shrink-0 place-items-center rounded-full muted hover:bg-wine-50 dark:hover:bg-night-line" aria-label="Наличие, замена, убрать" @click.stop="openItem(it)"><Icon name="more" :size="18" /></button>
+              </li>
+            </ul>
+            <div class="mt-2 flex items-baseline justify-between border-t border-wine-100 pt-3 dark:border-night-line">
+              <span class="text-sm muted">Итого</span><span class="text-2xl font-bold tabular-nums">{{ money(o.total) }}</span>
+            </div>
+            <p v-if="o.editable" class="mt-1 text-xs muted lg:hidden">Нажмите на позицию: нет в наличии, замена, убрать</p>
+          </template>
+
+          <template v-else>
+            <ul class="mt-3 space-y-2">
+              <li v-for="(l, i) in lines" :key="l.id ?? `n${l.product_id}`" class="rounded-2xl bg-wine-50/60 p-3 dark:bg-night-line/50">
+                <div class="flex items-start gap-2">
+                  <p class="min-w-0 flex-1 text-sm font-medium leading-snug">{{ l.title }}<span v-if="!l.id" class="ml-1 rounded-full bg-emerald-100 px-1.5 text-[10px] font-bold uppercase text-emerald-800">новая</span></p>
+                  <button class="-mr-1 -mt-1 grid h-9 w-9 shrink-0 place-items-center rounded-full muted hover:bg-white dark:hover:bg-night-card" aria-label="Удалить позицию" @click="lines.splice(i, 1)"><Icon name="trash" :size="16" /></button>
+                </div>
+                <div class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] items-end gap-2 sm:grid-cols-[auto_9rem_minmax(0,1fr)]">
+                  <div>
+                    <span class="mb-1 block text-[11px] muted">Упаковок</span>
+                    <div class="flex h-10 items-center rounded-xl bg-white dark:bg-night-card">
+                      <button type="button" class="grid h-10 w-10 place-items-center" aria-label="Меньше" @click="step(l, -1)"><Icon name="minus" :size="16" /></button>
+                      <input v-model.number="l.qty" type="number" inputmode="numeric" min="1" max="999" class="h-10 w-12 bg-transparent text-center text-sm font-semibold tabular-nums outline-none" aria-label="Количество" />
+                      <button type="button" class="grid h-10 w-10 place-items-center" aria-label="Больше" @click="step(l, 1)"><Icon name="plus" :size="16" /></button>
+                    </div>
+                  </div>
+                  <label class="min-w-0">
+                    <span class="mb-1 block text-[11px] muted">Цена за уп., ₽<template v-if="l.unit_price !== l.orig_price"> · была {{ money(l.orig_price) }}</template></span>
+                    <input v-model.number="l.unit_price" type="number" inputmode="decimal" min="0" step="0.01" class="input h-10 px-3 text-sm tabular-nums" :class="l.unit_price !== l.orig_price ? '!border-amber-400' : ''" />
+                  </label>
+                  <p class="col-span-2 text-right text-sm font-semibold tabular-nums sm:col-span-1 sm:pb-2.5">{{ money(Math.round(l.unit_price * l.qty * 100) / 100) }}</p>
+                </div>
+              </li>
+            </ul>
+            <button class="btn-ghost mt-3 h-10 text-sm" @click="pick = true"><Icon name="plus" :size="16" />Добавить из прайса</button>
+            <input v-model="editComment" class="input mt-3 h-10 text-sm" maxlength="500" placeholder="Причина изменения (попадёт в историю)" />
+            <div class="hide-on-kb fixed inset-x-0 z-40 border-t border-wine-100 bg-white/95 px-4 py-3 backdrop-blur-xl dark:border-night-line dark:bg-night-card/95 lg:static lg:mt-3 lg:border-0 lg:bg-transparent lg:p-0 lg:backdrop-blur-none"
+              :style="{ bottom: 'calc(64px + var(--safe-bottom))' }">
+              <div class="flex items-center gap-2">
+                <span class="mr-auto text-sm leading-tight"><span class="whitespace-nowrap">Сумма: <b class="tabular-nums">{{ money(editTotal) }}</b></span><span class="block text-xs muted sm:inline"> (было {{ money(o.total) }})</span></span>
+                <button class="btn-ghost h-10 px-4 text-sm" @click="editing = false">Отмена</button>
+                <button class="btn-primary h-10 px-4 text-sm" :disabled="busy" @click="saveItems">Сохранить</button>
+              </div>
+            </div>
+            <div class="h-16 lg:hidden" />
+          </template>
+        </section>
+
+        <!-- Заметки -->
+        <section class="card p-5">
+          <p class="text-sm font-semibold">Внутренние комментарии <span class="font-normal muted">— клиент их не видит</span></p>
+          <ul class="mt-3 space-y-2">
+            <li v-for="n in o.notes" :key="n.id" class="rounded-2xl bg-amber-50 p-3 text-sm dark:bg-amber-900/20">
+              <p class="whitespace-pre-line">{{ n.text }}</p>
+              <p class="mt-1 text-xs muted">{{ n.by }} · {{ dateTime(n.at) }}</p>
+            </li>
+          </ul>
+          <form class="mt-3 flex gap-2" @submit.prevent="addNote">
+            <input v-model="note" class="input h-10 text-sm" maxlength="4000" placeholder="Добавить комментарий" />
+            <button class="btn-primary h-10 px-4 text-sm" :disabled="busy || !note.trim()">Добавить</button>
+          </form>
+        </section>
+      </div>
+
+      <aside class="space-y-4">
+        <OrderChatCard ref="chat" :order-id="o.id" :number="o.number" :status="o.status" :customer-id="o.customer_id" :customer-name="o.contact.name" :tick="chatTick" :unread="o.unread" @read="load" />
+        <!-- Клиент -->
+        <section class="card p-5">
+          <div class="flex items-center justify-between gap-2">
+            <button type="button" class="flex w-full min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-semibold lg:pointer-events-none" :aria-expanded="!fold.client" @click="toggleFold('client')"><Icon name="chevron" :size="16" class="shrink-0 transition-transform lg:hidden" :class="fold.client ? '' : 'rotate-90'" />Клиент<span v-if="fold.client" class="truncate font-normal muted lg:hidden">{{ foldHint.client }}</span></button>
+            <button v-if="o.editable" class="inline-flex shrink-0
+           items-center gap-1 text-sm font-semibold text-wine-700 dark:text-wine-300" @click="openContact"><Icon name="edit" :size="16" />Изменить</button>
+          </div>
+          <div :class="fold.client ? 'hidden lg:block' : ''">
+          <p class="mt-2 text-lg font-semibold">{{ o.contact.name }}</p>
+          <p v-if="o.contact.company" class="text-sm muted">{{ o.contact.company }}</p>
+          <dl class="mt-3 space-y-1 text-sm">
+            <div v-if="o.contact.phone" class="flex gap-2"><dt class="w-20 muted">Телефон</dt><dd class="tabular-nums">{{ o.contact.phone }}</dd></div>
+            <div v-if="o.telegram" class="flex gap-2"><dt class="w-20 muted">Telegram</dt><dd>{{ o.telegram.username ? '@' + o.telegram.username : `ID ${o.telegram.id}` }}</dd></div>
+            <div v-if="o.contact.email" class="flex gap-2"><dt class="w-20 muted">Email</dt><dd class="break-all">{{ o.contact.email }}</dd></div>
+            <div v-if="o.desired_date" class="flex gap-2"><dt class="w-20 muted">Получение</dt><dd class="font-semibold">{{ dayMonth(o.desired_date) }}</dd></div>
+          </dl>
+          <p v-if="o.comment" class="mt-3 whitespace-pre-line rounded-2xl bg-wine-50 p-3 text-sm dark:bg-night-line">«{{ o.comment }}»</p>
+          <div class="mt-4 grid grid-cols-2 gap-2">
+            <a v-if="o.contact.phone" :href="telHref(o.contact.phone)" @click="callTo($event, o.contact.phone)" class="btn-primary h-10 text-sm"><Icon name="phone" :size="16" />Позвонить</a>
+            <a v-if="tgUrl" :href="tgUrl" target="_blank" rel="noopener" class="btn-ghost h-10 text-sm"><Icon name="send" :size="16" />Telegram</a>
+            <a v-if="o.max?.username" :href="`https://max.ru/${o.max.username}`" target="_blank" rel="noopener" class="btn-ghost h-10 text-sm">MAX</a>
+            <a v-if="waUrl" :href="waUrl" target="_blank" rel="noopener" class="btn-ghost h-10 text-sm">WhatsApp</a>
+            <a v-if="o.contact.email" :href="`mailto:${o.contact.email}?subject=${encodeURIComponent('Заказ №' + o.number)}`" class="btn-ghost h-10 text-sm"><Icon name="mail" :size="16" />Письмо</a>
+          </div>
+          <RouterLink v-if="o.customer" :to="`/admin/customers/${o.customer.id}`" class="mt-4 flex items-center justify-between rounded-2xl bg-wine-50/60 px-4 py-3 text-sm dark:bg-night-line/50">
+            <span>Карточка клиента · {{ o.customer.orders }} заказ. на {{ money(o.customer.spent) }}</span><Icon name="chevron" :size="16" />
+          </RouterLink>
+          </div>
+        </section>
+
+        <!-- История -->
+        <section class="card p-5">
+          <button type="button" class="flex w-full min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-semibold lg:pointer-events-none" :aria-expanded="!fold.history" @click="toggleFold('history')"><Icon name="chevron" :size="16" class="shrink-0 transition-transform lg:hidden" :class="fold.history ? '' : 'rotate-90'" />История<span v-if="fold.history" class="truncate font-normal muted lg:hidden">{{ foldHint.history }}</span></button>
+          <div :class="fold.history ? 'hidden lg:block' : ''">
+          <ol class="mt-3 space-y-3 border-l-2 border-wine-100 pl-4 dark:border-night-line">
+            <li v-for="(h, i) in [...(o.history ?? [])].reverse()" :key="i" class="relative text-sm">
+              <span class="absolute -left-[1.4rem] top-1.5 h-2.5 w-2.5 rounded-full" :class="i === 0 ? 'bg-wine-600' : 'bg-wine-200 dark:bg-night-line'" />
+              <p v-if="h.from === h.to" class="font-medium">{{ h.comment }}</p>
+              <p v-else class="font-medium">{{ h.from ? `${ORDER_STATUS[h.from].label} → ` : 'Создан · ' }}{{ ORDER_STATUS[h.to].label }}</p>
+              <p v-if="h.comment && h.from !== h.to" class="text-xs">{{ h.comment }}</p>
+              <p class="text-xs muted">{{ dateTime(h.at) }} · {{ h.by || SOURCE[h.source] || h.source }}</p>
+            </li>
+          </ol>
+          </div>
+        </section>
+
+        <!-- Уведомления -->
+        <section class="card p-5">
+          <div class="flex items-center justify-between gap-2">
+            <button type="button" class="flex w-full min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-semibold lg:pointer-events-none" :aria-expanded="!fold.notif" @click="toggleFold('notif')"><Icon name="chevron" :size="16" class="shrink-0 transition-transform lg:hidden" :class="fold.notif ? '' : 'rotate-90'" /><span class="sm:hidden">Уведомления</span><span class="hidden sm:inline">Telegram-уведомления</span><span v-if="fold.notif" class="truncate font-normal muted lg:hidden">{{ foldHint.notif }}</span></button>
+            <button class="inline-flex shrink-0 items-center gap-1 text-sm font-semibold text-wine-700 dark:text-wine-300" :disabled="busy" @click="resend"><Icon name="refresh" :size="16" /><span class="hidden sm:inline">Отправить повторно</span><span class="sm:hidden">Повторить</span></button>
+          </div>
+          <div :class="fold.notif ? 'hidden lg:block' : ''">
+          <p v-if="!o.notifications?.length" class="mt-2 text-sm muted">Уведомлений не было. Проверьте настройки бота и получателей в разделе «Настройки».</p>
+          <ul class="mt-2 space-y-1.5 text-xs">
+            <li v-for="(n, i) in o.notifications" :key="i" class="flex items-start gap-2">
+              <span class="mt-1 h-2 w-2 shrink-0 rounded-full" :class="n.status === 'sent' ? 'bg-emerald-500' : n.status === 'failed' ? 'bg-red-500' : 'bg-amber-400'" />
+              <span class="flex-1">{{ NOTIF[n.kind] ?? n.kind }} → {{ n.recipient }} · {{ dateTime(n.at) }}<span v-if="n.error" class="block text-red-700 dark:text-red-300">{{ n.error }}</span></span>
+            </li>
+          </ul>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <div class="h-20 lg:hidden" aria-hidden="true" /><!-- место под круглую кнопку чата -->
+    <!-- Телефон: чат всегда под рукой -->
+    <button v-if="!editing" class="hide-on-kb fixed right-4 z-30 grid h-14 w-14 place-items-center rounded-full bg-wine-700 text-white shadow-lift lg:hidden"
+      :style="{ bottom: 'calc(64px + var(--safe-bottom) + 16px)' }" aria-label="Чат с клиентом" @click="chat?.open()">
+      <Icon name="chat" :size="24" />
+      <span v-if="unread" class="absolute -right-1 -top-1 grid h-6 min-w-6 place-items-center rounded-full bg-amber-500 px-1 text-xs font-bold">{{ unread }}</span>
+    </button>
+
+    <BottomSheet :open="!!act" :title="act ? act.title : ''" @close="act = null">
+      <template v-if="act">
+        <p class="text-sm muted">{{ act.qty }} × {{ money(act.unit_price) }} · сейчас: <b>{{ ITEM_STATUS[act.status ?? 'ok'].label }}</b></p>
+        <!-- Две вкладки вместо длинной простыни: на телефоне с клавиатурой видно всё нужное -->
+        <div data-sheet-pin class="sticky top-0 z-10 -mx-5 mt-3 bg-cream px-5 pb-3 dark:bg-night-card">
+          <div class="grid grid-cols-2 gap-1 rounded-2xl bg-wine-50 p-1 dark:bg-night-line" role="tablist">
+            <button v-for="t in ([['stock', 'Наличие'], ['repl', 'Замена']] as const)" :key="t[0]" role="tab" :aria-selected="actTab === t[0]"
+              class="h-10 rounded-xl text-sm font-semibold transition" :class="actTab === t[0] ? 'bg-white text-wine-800 shadow-sm dark:bg-night-card dark:text-wine-50' : 'muted'"
+              @click="actTab = t[0]">{{ t[1] }}</button>
+          </div>
+          <!-- Поиск замены закреплён под вкладками: при клавиатуре видно и поле, и результаты -->
+          <label v-if="actTab === 'repl' && !repl.pick" class="relative mt-3 block">
+            <Icon name="search" :size="18" class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 muted" />
+            <input v-model="repl.q" type="search" enterkeyhint="search" autocomplete="off" class="input h-11 pl-10 text-sm" placeholder="Чем заменить: сорт, длина, цвет" />
+          </label>
+        </div>
+
+        <template v-if="actTab === 'stock'">
+          <div class="grid grid-cols-2 gap-2">
+            <button v-for="st in PROBLEMS" :key="st" class="btn-ghost h-12 px-2 text-sm leading-tight" :class="act.status === st ? '!bg-wine-700 !text-white' : ''" :disabled="busy" @click="markItem(st)">{{ ITEM_STATUS[st].label }}</button>
+          </div>
+          <input v-model="actNote" class="input mt-3 h-11 text-sm" maxlength="500" enterkeyhint="done" placeholder="Пояснение: «приедет в среду», «только 60 см»" />
+          <p class="mt-1.5 text-xs muted">Пояснение увидит клиент. Сначала напишите его, потом нажмите статус.</p>
+          <div class="mt-5 grid grid-cols-1 gap-2 border-t border-wine-100 pt-4 dark:border-night-line">
+            <button v-if="act.status && act.status !== 'ok'" class="btn-ghost h-11 text-sm" :disabled="busy" @click="restoreItem">{{ act.status === 'replaced' ? 'Вернуть исходный товар' : 'Вернуть «в заказе»' }}</button>
+            <button v-if="act.status !== 'removed'" class="btn h-11 text-sm text-red-700 hover:bg-red-50 dark:text-red-300 dark:hover:bg-night-line" :disabled="busy" @click="removeItem"><Icon name="trash" :size="16" />Убрать из заказа</button>
+          </div>
+        </template>
+
+        <template v-else>
+          <template v-if="!repl.pick">
+            <ul class="mt-1 divide-y divide-wine-50 dark:divide-night-line">
+              <li v-for="p in repl.found" :key="p.id">
+                <button class="flex w-full items-center gap-3 py-2.5 text-left active:bg-wine-50/60" @click="repl.pick = p; ($event.currentTarget as HTMLElement).blur()">
+                  <img v-if="p.image?.thumb" :src="p.image.thumb" alt="" class="h-11 w-11 shrink-0 rounded-xl object-cover" />
+                  <span v-else class="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-wine-50 text-wine-300 dark:bg-night-line"><Icon :name="itemIcon" :size="16" /></span>
+                  <span class="min-w-0 flex-1 text-sm leading-snug">{{ p.title }}</span><span class="shrink-0 text-sm font-semibold tabular-nums">{{ money(packPrice(p)) }}</span>
+                </button>
+              </li>
+            </ul>
+            <p v-if="repl.q.trim().length < 2" class="py-6 text-center text-sm muted">Начните вводить название — покажем позиции из актуального прайса</p>
+            <p v-else-if="!repl.found.length" class="py-6 text-center text-sm muted">Ничего не нашлось</p>
+          </template>
+          <div v-else class="rounded-2xl bg-wine-50/60 p-3 dark:bg-night-line">
+            <div class="flex items-start gap-3">
+              <img v-if="repl.pick.image?.thumb" :src="repl.pick.image.thumb" alt="" class="h-12 w-12 shrink-0 rounded-xl object-cover" />
+              <p class="min-w-0 flex-1 text-sm font-medium leading-snug">{{ repl.pick.title }}</p>
+              <button class="shrink-0 text-sm font-semibold text-wine-700 dark:text-wine-300" @click="repl.pick = null">Другой</button>
+            </div>
+            <div class="mt-3 flex items-center gap-2">
+              <div class="flex h-11 items-center rounded-xl bg-white dark:bg-night-card">
+                <button type="button" class="grid h-11 w-11 place-items-center" aria-label="Меньше" @click="repl.qty = Math.max(1, repl.qty - 1)"><Icon name="minus" :size="16" /></button>
+                <input v-model.number="repl.qty" type="number" inputmode="numeric" min="1" max="999" class="h-11 w-12 bg-transparent text-center font-semibold tabular-nums outline-none" aria-label="Количество" />
+                <button type="button" class="grid h-11 w-11 place-items-center" aria-label="Больше" @click="repl.qty = Math.min(999, repl.qty + 1)"><Icon name="plus" :size="16" /></button>
+              </div>
+              <span class="ml-auto text-base font-semibold tabular-nums">{{ money((packPrice(repl.pick) ?? 0) * repl.qty) }}</span>
+            </div>
+            <input v-model="repl.note" class="input mt-3 h-11 text-sm" maxlength="500" enterkeyhint="done" placeholder="Комментарий клиенту (необязательно)" />
+            <button class="btn-primary mt-3 h-12 w-full text-sm" :disabled="busy || repl.qty < 1" @click="proposeItem">Предложить замену клиенту</button>
+          </div>
+        </template>
+      </template>
+    </BottomSheet>
+
+    <BottomSheet :open="editContact" title="Контакты и детали" @close="editContact = false">
+      <form class="space-y-3" @submit.prevent="saveContact">
+        <input v-model="cf.name" class="input" placeholder="Имя" required maxlength="200" />
+        <input v-model="cf.phone" class="input" type="tel" placeholder="Телефон" maxlength="32" />
+        <input v-model="cf.company" class="input" placeholder="Компания" maxlength="200" />
+        <label class="block"><span class="mb-1 block text-xs muted">Желаемая дата получения</span><input v-model="cf.desired_date" type="date" class="input min-w-0 appearance-none" /></label>
+        <textarea v-model="cf.comment" class="input h-24 resize-none py-3" placeholder="Комментарий клиента" maxlength="2000" />
+        <button class="btn-primary w-full" :disabled="busy">Сохранить</button>
+      </form>
+    </BottomSheet>
+
+    <BottomSheet :open="pick" title="Добавить из прайса" @close="pick = false">
+      <input v-model="pq" class="input" placeholder="Название, сорт, длина…" autofocus />
+      <ul class="mt-3 divide-y divide-wine-50 dark:divide-night-line">
+        <li v-for="p in found" :key="p.id">
+          <button class="flex w-full items-center gap-3 py-2.5 text-left" @click="addProduct(p)">
+            <img v-if="p.image?.thumb" :src="p.image.thumb" alt="" class="h-12 w-10 rounded-xl object-cover" />
+            <span class="flex-1 text-sm font-medium">{{ p.title }}</span>
+            <span class="text-sm tabular-nums">{{ money(packPrice(p)) }}</span>
+          </button>
+        </li>
+      </ul>
+      <p v-if="pq.length >= 2 && !found.length" class="py-6 text-center text-sm muted">Ничего не найдено в актуальном прайсе</p>
+    </BottomSheet>
+  </template>
+</template>

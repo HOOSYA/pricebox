@@ -1,0 +1,83 @@
+@import '@fontsource-variable/inter';
+@import '@fontsource/playfair-display/600.css';
+@import '@fontsource/playfair-display/700.css';
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --wine-50: 251 242 244; --wine-100: 246 227 232; --wine-200: 235 195 205; --wine-300: 220 151 168; --wine-400: 198 98 124;
+  --wine-500: 168 58 88; --wine-600: 142 27 61; --wine-700: 110 18 48; --wine-800: 90 15 36; --wine-900: 59 7 22; --wine-950: 36 4 13;
+  --cream: 251 247 245; --ink: 42 20 24; --ink-soft: 122 90 98; --night: 20 11 14; --night-card: 30 18 21; --night-line: 51 32 42;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --nav-h: 64px;
+  -webkit-tap-highlight-color: transparent;
+}
+/* На компьютере навигация — в шапке (TopBar), нижней панели нет */
+@media (min-width: 1024px) { :root { --nav-h: 0px; } }
+/* Клавиатура открыта: нижнее меню прячем — экран нужен под ввод и результаты */
+html.kb-open { --nav-h: 0px; }
+/* iPhone (и Telegram на iPhone) приближает страницу, если шрифт в поле меньше 16px, — вёрстка «уезжает».
+   На сенсорных экранах поля всегда 16px, даже с классами text-sm/text-xs. */
+@media (pointer: coarse) {
+  input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select { font-size: 16px !important; }
+}
+html.kb-open .hide-on-kb, html.chat-full .hide-on-kb { display: none !important; }
+html.chat-full, html.chat-full body, html.sheet-open, html.sheet-open body { overflow: hidden; }
+/* Свой крестик очистки есть — системный убираем */
+input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
+
+@layer base {
+  /* manipulation: без приближения двойным тапом при быстрых нажатиях (щипок для зума работает) */
+  html { @apply bg-cream text-ink antialiased; text-size-adjust: 100%; -webkit-text-size-adjust: 100%; touch-action: manipulation; }
+  body { overflow-x: clip; } /* страховка: ничего не уводит страницу вбок на телефоне */
+  button, a, [role="button"], label, summary { touch-action: manipulation; }
+  html.dark { @apply bg-night text-wine-50; color-scheme: dark; }
+  body { @apply min-h-[100dvh] font-sans; overscroll-behavior-y: none; }
+  input, textarea, select { font-size: 16px; } /* iOS не зумит поля ввода */
+}
+
+@layer components {
+  .card { @apply rounded-3xl bg-white shadow-card dark:bg-night-card dark:shadow-none dark:ring-1 dark:ring-night-line; }
+  .btn { @apply inline-flex h-12 items-center justify-center gap-2 rounded-2xl px-5 font-semibold transition active:scale-[.98] disabled:opacity-50 disabled:active:scale-100; }
+  .btn-primary { @apply btn bg-wine-700 text-white shadow-lg shadow-wine-900/15 hover:bg-wine-800 dark:bg-wine-600 dark:hover:bg-wine-500; }
+  .btn-ghost { @apply btn bg-wine-50 text-wine-800 hover:bg-wine-100 dark:bg-night-line dark:text-wine-100; }
+  .input { @apply h-12 w-full rounded-2xl border border-wine-100 bg-white px-4 text-ink outline-none transition placeholder:text-ink-soft/60 focus:border-wine-400 focus:ring-4 focus:ring-wine-100 dark:border-night-line dark:bg-night-card dark:text-wine-50 dark:focus:ring-wine-900; }
+  .chip { @apply inline-flex h-10 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full border border-wine-100 bg-white px-4 text-sm font-medium text-ink transition dark:border-night-line dark:bg-night-card dark:text-wine-100; }
+  .chip-active { @apply border-wine-700 bg-wine-700 text-white dark:border-wine-500 dark:bg-wine-600; }
+  .h-serif { @apply font-serif font-bold tracking-tight text-wine-800 dark:text-wine-50; }
+  .muted { @apply text-ink-soft dark:text-wine-200/60; }
+  .toggle { @apply relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-stone-300 transition-colors checked:bg-wine-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-stone-700 dark:checked:bg-wine-600; }
+  .toggle::after { content: ''; @apply absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform; }
+  .toggle:checked::after { @apply translate-x-5; }
+  /* Тонкая полоса прокрутки в фирменном цвете (боковые панели, списки) */
+  .nice-scroll { scrollbar-width: thin; scrollbar-color: theme('colors.wine.200') transparent; scrollbar-gutter: stable; }
+  .nice-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+  .nice-scroll::-webkit-scrollbar-track { background: transparent; }
+  .nice-scroll::-webkit-scrollbar-thumb { background: theme('colors.wine.200'); border-radius: 9999px; }
+  .nice-scroll:hover::-webkit-scrollbar-thumb { background: theme('colors.wine.300'); }
+  .dark .nice-scroll { scrollbar-color: theme('colors.night.line') transparent; }
+  .dark .nice-scroll::-webkit-scrollbar-thumb { background: theme('colors.night.line'); }
+  .cat-row { @apply flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm font-medium text-ink transition hover:bg-wine-50 dark:text-wine-100 dark:hover:bg-night-line; }
+  .cat-row-open { @apply bg-wine-50/70 text-wine-800 dark:bg-night-line dark:text-wine-50; }
+  .cat-row-active { @apply bg-wine-700 text-white hover:bg-wine-700 dark:bg-wine-600 dark:text-white dark:hover:bg-wine-600; }
+  .cat-count { @apply shrink-0 rounded-full bg-wine-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-wine-700 dark:bg-night dark:text-wine-200; }
+  .cat-row-active .cat-count { @apply bg-white/20 text-white; }
+  /* Поле даты с подписью: iOS не даёт date-input сжиматься — ограничиваем ширину явно */
+  .date-field { @apply relative flex h-11 min-w-0 items-center gap-2 rounded-2xl border border-wine-100 bg-white px-3 text-sm dark:border-night-line dark:bg-night-card; }
+  .date-field > span { @apply shrink-0 text-xs font-medium text-ink-soft dark:text-wine-200/60; }
+  .date-field > input { @apply h-full w-full min-w-0 appearance-none bg-transparent text-sm text-ink outline-none dark:text-wine-50; }
+  .date-field > input::-webkit-date-and-time-value { text-align: left; }
+  .date-field:focus-within { @apply border-wine-400 ring-4 ring-wine-100 dark:ring-wine-900; }
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .pt-safe { padding-top: var(--safe-top); }
+  .pb-nav { padding-bottom: calc(var(--nav-h) + var(--safe-bottom) + 16px); }
+}
+
+.fade-enter-active, .fade-leave-active { transition: opacity .2s ease, transform .2s ease; }
+.fade-enter-from, .fade-leave-to { opacity: 0; transform: translateY(6px); }
+.sheet-enter-active, .sheet-leave-active { transition: transform .28s cubic-bezier(.2,.8,.2,1), opacity .2s; }
+.sheet-enter-from, .sheet-leave-to { transform: translateY(100%); opacity: .6; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

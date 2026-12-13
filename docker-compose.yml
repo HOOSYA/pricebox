@@ -1,0 +1,133 @@
+# Актуальный прайс — оптовый каталог, заказы и CRM
+# Запуск: cp .env.example .env && docker compose up -d --build
+name: flowerdash
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: flower
+      POSTGRES_USER: flower
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-flower}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flower -d flower"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+
+  api: &api
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://flower:${POSTGRES_PASSWORD:-flower}@postgres:5432/flower
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - uploads:/data/uploads                 # загруженные прайсы (история версий)
+      - media:/data/media                       # загруженные фото товаров (WebP)
+      - dkim:/srv/dkim:ro                       # публичная часть DKIM — показать DNS-запись в админке
+      - ./assets/flowers:/srv/library:ro      # фото-база видов (manifest.json)
+      - ./backups/ctl:/backup-ctl               # заявки на копию/восстановление для сервиса backup
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+
+  # Резервные копии: база каждый день в 03:30 МСК (14 шт.), фото и прайсы по воскресеньям (4 шт.); восстановление из админки
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file: .env
+    environment: { TZ: MSK-3, PGHOST: postgres }
+    entrypoint: ["sh", "/backup.sh"]
+    volumes:
+      - ./deploy/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+      - ./.env:/env/.env:ro
+      - media:/data/media
+      - uploads:/data/uploads
+    depends_on: { postgres: { condition: service_healthy } }
+
+  # Фоновые задачи: разбор прайсов
+  worker:
+    <<: *api
+    command: ["arq", "app.worker.WorkerSettings"]
+
+  # Telegram-бот: забирает сообщения у Telegram (long polling) — входящий доступ к серверу не нужен
+  bot:
+    <<: *api
+    command: ["python", "-m", "app.notify.poller"]
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    # Сюда проксирует встроенный caddy (COMPOSE_PROFILES=proxy) или ваш внешний реверс-прокси
+    ports:
+      - "${WEB_BIND:-0.0.0.0}:${WEB_PORT:-8088}:80"
+    volumes:
+      - ./assets/flowers/photos:/srv/media/library/photos:ro
+      - media:/srv/media/uploads:ro
+    depends_on: [api]
+
+  # Почтовый сервер для разработки: письма не уходят наружу, смотреть в http://localhost:8025
+  # Свой исходящий почтовый сервер (только отправка, наружу порт не открыт). Подписывает письма DKIM.
+  mail:
+    image: boky/postfix:latest
+    restart: unless-stopped
+    hostname: ${MAIL_DOMAIN:-mail.example.com}
+    environment:
+      # + домен ящика для relay
+      ALLOWED_SENDER_DOMAINS: "${MAIL_DOMAIN:-mail.example.com} ${MAIL_RELAY_DOMAIN:-}"
+      POSTFIX_myhostname: ${MAIL_DOMAIN:-mail.example.com}
+      POSTFIX_mynetworks: "127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+      POSTFIX_message_size_limit: "5242880"
+      DKIM_AUTOGENERATE: "1"
+      DKIM_SELECTOR: mail
+      # Отправка через настоящий почтовый ящик. Нужна, если у IP сервера нет PTR-записи (домашний интернет):
+      # без неё Яндекс/Mail.ru/Gmail кладут письма в спам. Почта домена на reg.ru:
+      # MAIL_RELAYHOST=[mail.hosting.reg.ru]:587, MAIL_RELAY_USER=noreply@example.com, MAIL_RELAY_PASSWORD=…
+      RELAYHOST: ${MAIL_RELAYHOST:-}
+      RELAYHOST_USERNAME: ${MAIL_RELAY_USER:-}
+      RELAYHOST_PASSWORD: ${MAIL_RELAY_PASSWORD:-}
+    volumes:
+      - dkim:/var/lib/rspamd/dkim
+
+  # Встроенный веб-сервер перед сайтом (порты 80/443). Сначала — только HTTP; домен и HTTPS включаются в админке
+  # (Настройки → Адрес сайта): сертификат Let's Encrypt выпускается и продлевается автоматически.
+  # Включается установщиком: COMPOSE_PROFILES=proxy в .env. Без него сайт отдаёт web на WEB_PORT (свой прокси).
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["proxy"]
+    restart: unless-stopped
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", "--resume"]
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [web]
+
+  mailpit:
+    image: axllent/mailpit:latest
+    profiles: ["dev"]
+    ports:
+      - "127.0.0.1:8025:8025"
+
+volumes:
+  caddy_data:
+  caddy_config:
+  dkim:
+  media:
+  pgdata:
+  uploads:
+  redisdata:

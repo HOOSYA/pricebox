@@ -1,0 +1,17 @@
+.env
+node_modules/
+dist/
+__pycache__/
+*.pyc
+assets/flowers/_work/
+.admin-credentials
+# Данные конкретной установки — не в репозиторий
+backups/
+/*.xls
+/*.xlsx
+presentations/
+.claude/
+docs/pereezd-*.md
+tools/switch-domain.sh
+tools/flower_images/__pycache__/
+frontend/realip-local.conf

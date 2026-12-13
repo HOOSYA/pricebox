@@ -1,0 +1,524 @@
+"""Уведомления о заказах в Telegram с журналом и защитой от повторной отправки.
+
+Каждое сообщение получателю имеет dedup_key (заказ + событие + чат) с UNIQUE в notification_log:
+повтор задачи (сбой воркера, ретрай) не отправит одно и то же уведомление дважды.
+"""
+import logging
+from datetime import date
+
+from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import modules
+from app.notify import texts
+from app.core import integrations
+from app.core.config import settings
+from app.core.security import utcnow
+from app.models import AuthIdentity, Customer, NotificationLog, Order, OrderStatusHistory, StaffUser, Tenant
+from app.models.orders import ORDER_STATUSES
+from app.notify import telegram as tg
+from app.notify.telegram import esc
+
+log = logging.getLogger("notify")
+MAX_TEXT = 3900
+MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
+          "ноября", "декабря"]
+
+
+def money(x) -> str:
+    v = float(x)
+    s = f"{v:,.2f}".replace(",", " ").replace(".00", "")
+    return s.replace(".", ",") + " ₽"
+
+
+def plural(n: int, one: str, few: str, many: str) -> str:
+    m10, m100 = n % 10, n % 100
+    if m10 == 1 and m100 != 11:
+        return one
+    if 2 <= m10 <= 4 and not 12 <= m100 <= 14:
+        return few
+    return many
+
+
+def unit_word(price_unit: str, pack_qty: int | None, n: int, v: dict) -> str:
+    """Сколько единиц заказа: «3 банча», «2 упаковки», «5 шт.» — слова из словаря (modules.vocab)."""
+    if (price_unit != "pack" and price_unit in v["packs"]) or (pack_qty and pack_qty > 1):
+        return plural(n, *modules.pack_word(v, price_unit, "forms"))
+    return "шт."
+
+
+def fmt_date(d: date | None) -> str:
+    return f"{d.day} {MONTHS[d.month - 1]}" if d else ""
+
+
+def admin_url(order_id: int) -> str:
+    return f"{settings.public_url.rstrip('/')}/admin/orders/{order_id}"
+
+
+def recipients(tenant: Tenant, staff: list[StaffUser]) -> list[str]:
+    out: list[str] = []
+    for r in (tenant.settings or {}).get("telegram_recipients") or []:
+        cid = r.get("chat_id") if isinstance(r, dict) else r
+        if r and str(cid).lstrip("-").isdigit():
+            out.append(str(cid))
+    for s in staff:
+        if s.is_active and s.telegram_id:
+            out.append(str(s.telegram_id))
+    return list(dict.fromkeys(out))
+
+
+def order_text(o: Order, tg_user: dict | None, *, v: dict, title: str = "НОВЫЙ ЗАКАЗ") -> str:
+    c = o.contact or {}
+    head = [f"🧾 <b>{esc(title)} №{o.number}</b>", ""]
+    head.append(f"Клиент: {esc(c.get('name') or '—')}")
+    if c.get("phone"):
+        head.append(f"Телефон: {esc(c['phone'])}")
+    if c.get("company"):
+        head.append(f"Компания: {esc(c['company'])}")
+    if tg_user:
+        head.append("Telegram: " + (f"@{esc(tg_user['username'])}" if tg_user.get("username")
+                                    else f'<a href="tg://user?id={esc(tg_user["id"])}">написать</a>'))
+    if o.desired_date:
+        head.append(f"Желаемая дата: {fmt_date(o.desired_date)}")
+    tail = ["", f"<b>Итого: {money(o.total)}</b>"]
+    if o.comment:
+        tail += ["", f"Комментарий: {esc(o.comment)}"]
+    tail += ["", f"Статус: <b>{ORDER_STATUSES.get(o.status, o.status)}</b>"]
+
+    items = sorted(o.items, key=lambda x: x.id or 0)
+    lines = ["", "Состав заказа:"]
+    budget = MAX_TEXT - len("\n".join(head + tail)) - 60
+    for i, it in enumerate(items, 1):
+        line = f"{i}. {esc(it.title)} — {it.qty} {unit_word(it.price_unit, it.pack_qty, it.qty, v)} × {money(it.unit_price)}"
+        if budget - len(line) - 1 < 0:
+            rest = len(items) - i + 1
+            lines.append(f"… и ещё {rest} {plural(rest, 'позиция', 'позиции', 'позиций')} — полный состав в админке")
+            break
+        budget -= len(line) + 1
+        lines.append(line)
+    return "\n".join(head + lines + tail)
+
+
+BUTTON_FLOW: dict[str, list[tuple[str, str]]] = {
+    "new": [("✅ Принять заказ", "accepted"), ("⚙️ В обработку", "processing")],
+    "accepted": [("⚙️ В обработку", "processing"), ("📦 Собран", "assembled")],
+    "processing": [("📦 Собран", "assembled"), ("⏳ Ждёт подтверждения", "awaiting")],
+    "awaiting": [("⚙️ В обработку", "processing"), ("📦 Собран", "assembled")],
+    "assembled": [("🏁 Завершён", "done")],
+}
+
+
+def order_buttons(o: Order) -> dict:
+    """Кнопки ведут заказ по статусам; отмена — с подтверждением."""
+    rows = [[{"text": "Открыть заказ", "url": admin_url(o.id)}]]
+    act = [{"text": t, "callback_data": f"o:{st}:{o.id}"} for t, st in BUTTON_FLOW.get(o.status, [])]
+    if act:
+        rows.append(act)
+    if o.status not in ("done", "cancelled"):
+        rows.append([{"text": "✖️ Отменить", "callback_data": f"o:cancel?:{o.id}"}])
+    return {"inline_keyboard": rows}
+
+
+async def _claim(db: AsyncSession, tenant_id: int, key: str, recipient: str, kind: str, ref_id: int,
+                 channel: str = "telegram") -> NotificationLog | None:
+    """Занимает запись журнала. None — уже отправлено (или отправляется прямо сейчас)."""
+    await db.execute(insert(NotificationLog).values(
+        tenant_id=tenant_id, dedup_key=key, channel=channel, recipient=recipient, kind=kind, ref_id=ref_id,
+        status="pending", payload={}).on_conflict_do_nothing(index_elements=["dedup_key"]))
+    row = (await db.execute(update(NotificationLog).where(
+        NotificationLog.dedup_key == key, NotificationLog.status.in_(["pending", "failed"]))
+        .values(status="sending").returning(NotificationLog.id))).scalar_one_or_none()
+    await db.commit()
+    return await db.get(NotificationLog, row) if row else None
+
+
+async def _send(db: AsyncSession, entry: NotificationLog, text: str, markup: dict | None, bot: str = "client") -> bool:
+    """Отправляет и фиксирует результат. True — нужно повторить позже (временная ошибка).
+    bot="staff" — сообщение сотруднику: через бота сотрудников, а если его нет — через клиентского."""
+    if bot == "staff":
+        bot = "staff" if await tg.staff_enabled() else "client"
+    elif bot != "max":
+        bot = "client"
+    try:
+        res = await tg.call("sendMessage", bot=bot, chat_id=entry.recipient, text=text, parse_mode="HTML",
+                            reply_markup=markup, disable_web_page_preview=True)
+        entry.status, entry.sent_at, entry.error = "sent", utcnow(), None
+        # каким ботом отправлено — редактировать сообщение потом можно только им же
+        entry.payload = {"message_id": res.get("message_id"), "chat_id": entry.recipient, "bot": bot}
+        retry = False
+    except tg.TelegramError as e:
+        entry.status, entry.error = "failed", str(e)[:500]
+        retry = e.retry
+        log.warning("уведомление %s → %s не отправлено: %s", entry.dedup_key, entry.recipient, e)
+    await db.commit()
+    return retry
+
+
+# ---------------- Уведомления клиенту: все его мессенджеры с учётом настроек ----------------
+
+CLIENT_EVENTS = {
+    "orders": "Заказы: статус, наличие позиций, претензии",
+    "chat": "Сообщения менеджера",
+    "price": "Новое поступление — свежий прайс",
+}
+
+
+async def client_targets(db: AsyncSession, customer_id: int, event: str) -> list[dict]:
+    """Куда писать клиенту: Telegram и MAX, если подключены, бот не остановлен и событие не выключено
+    (профиль → «Уведомления»). price — подписка на рассылку поступлений (та же, что кнопка в боте)."""
+    if not customer_id:
+        return []
+    cfg = await integrations.get()
+    rows = (await db.execute(select(AuthIdentity).where(
+        AuthIdentity.customer_id == customer_id, AuthIdentity.provider.in_(["telegram", "max"]))
+        .order_by(AuthIdentity.id))).scalars().all()
+    out = []
+    for i in rows:
+        d = i.data or {}
+        if i.provider == "telegram" and (not cfg.telegram or d.get("allows_write_to_pm") is False):
+            continue
+        if i.provider == "max" and not cfg.max_token:
+            continue
+        if d.get("blocked"):
+            continue
+        on = d.get("subscribed", False) if event == "price" else (d.get("notify") or {}).get(event, True)
+        if not on:
+            continue
+        mx = i.provider == "max"
+        out.append({"bot": "max" if mx else "client", "id": i.provider_uid, "prov": i.provider,
+                    "key": f"mx{i.provider_uid}" if mx else "client"})
+    return out
+
+
+async def send_client(db: AsyncSession, tenant_id: int, targets: list[dict], key: str, kind: str, ref_id: int,
+                      text: str, markup: dict | None) -> bool:
+    """Отправить клиенту во все мессенджеры. key — основа ключа защиты от повторов (+ мессенджер)."""
+    retry = False
+    for t in targets:
+        entry = await _claim(db, tenant_id, f"{key}:{t['key']}", t["id"], kind, ref_id,
+                             channel="max" if t["prov"] == "max" else "telegram")
+        if entry:
+            retry |= await _send(db, entry, text, markup, bot=t["bot"])
+    return retry
+
+
+async def _context(db: AsyncSession, order_id: int):
+    o = await db.get(Order, order_id)
+    if not o:
+        return None
+    tenant = await db.get(Tenant, o.tenant_id)
+    if not tenant:  # магазин удалён, пока задача ждала в очереди
+        return None
+    staff = list((await db.execute(select(StaffUser).where(StaffUser.tenant_id == tenant.id))).scalars())
+    ident = (await db.execute(select(AuthIdentity).where(
+        AuthIdentity.customer_id == o.customer_id, AuthIdentity.provider == "telegram"))).scalars().first()
+    tg_user = {"id": ident.provider_uid, "username": (ident.data or {}).get("username"),
+               "can_write": (ident.data or {}).get("allows_write_to_pm")} if ident else None
+    return o, tenant, staff, tg_user
+
+
+async def refresh_messages(db: AsyncSession, o: Order, tg_user: dict | None) -> None:
+    """Обновляет уже отправленные менеджерам карточки заказа: статус и набор кнопок."""
+    logs = (await db.execute(select(NotificationLog).where(
+        NotificationLog.tenant_id == o.tenant_id, NotificationLog.ref_id == o.id, NotificationLog.status == "sent",
+        NotificationLog.kind.in_(["order_new", "order_resend"])))).scalars().all()
+    text, markup = order_text(o, tg_user, v=modules.vocab(await db.get(Tenant, o.tenant_id))), order_buttons(o)
+    for n in logs:
+        mid = (n.payload or {}).get("message_id")
+        if not mid:
+            continue
+        try:
+            await tg.call("editMessageText", bot=(n.payload or {}).get("bot") or "client",
+                          chat_id=n.recipient, message_id=mid, text=text, parse_mode="HTML",
+                          reply_markup=markup, disable_web_page_preview=True)
+        except tg.TelegramError as e:
+            if "not modified" not in str(e):
+                log.info("не удалось обновить сообщение %s: %s", mid, e)
+
+
+async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
+    """kind: new | status | resend:<метка>. Возвращает True, если есть временные сбои (повторить задачу)."""
+    ctx = await _context(db, order_id)
+    if not ctx:
+        return False
+    o, tenant, staff, tg_user = ctx
+    if kind in ("new", "status"):  # статус мог смениться из админки, бота или клиентом — обновим открытые страницы
+        from app.orders.events import publish
+
+        await publish(o.tenant_id, o.customer_id, o.id, kind)
+    if kind.startswith(("item:", "decision:", "chat:", "claim:", "rating:")):
+        return await notify_work(db, ctx, kind)
+    if not await tg.enabled():
+        log.info("Telegram не настроен — уведомление по заказу №%s пропущено", o.number)
+        return False
+    retry = False
+    from app.orders.team import order_recipients
+
+    # Только закреплённому менеджеру; клиент без менеджера — старшим менеджерам и общим чатам
+    managers = order_recipients(tenant, staff, o.manager_id, "order_status" if kind == "status" else "order_new")
+    if not managers:
+        log.warning("нет получателей Telegram у организации %s", tenant.slug)
+
+    if kind == "new" or kind.startswith("resend"):
+        log_kind = "order_new" if kind == "new" else "order_resend"
+        title = "НОВЫЙ ЗАКАЗ" if kind == "new" else "ЗАКАЗ (повторно)"
+        text = order_text(o, tg_user, v=modules.vocab(tenant), title=title)
+        for chat in managers:
+            entry = await _claim(db, tenant.id, f"t{tenant.id}:order:{o.id}:{kind}:{chat}", chat, log_kind, o.id)
+            if entry:
+                retry |= await _send(db, entry, text, order_buttons(o), bot="staff")
+        targets = await client_targets(db, o.customer_id, "orders") if kind == "new" else []
+        if targets:
+            msg = (f"Спасибо! Заказ <b>№{o.number}</b> на {money(o.total)} отправлен менеджеру.\n"
+                   "Менеджер проверит наличие и свяжется с вами для подтверждения.")
+            retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:new", "order_client", o.id, msg,
+                                       {"inline_keyboard": [[{"text": "Мои заказы",
+                                                              "web_app": {"url": f"{settings.public_url.rstrip('/')}/profile"}}]]})
+        return retry
+
+    if kind == "status":
+        h = (await db.execute(select(OrderStatusHistory).where(
+            OrderStatusHistory.order_id == o.id, OrderStatusHistory.from_status.is_not(None),
+            OrderStatusHistory.from_status != OrderStatusHistory.to_status)
+            .order_by(OrderStatusHistory.id.desc()).limit(1))).scalar_one_or_none()
+        if not h:
+            return False
+        await refresh_messages(db, o, tg_user)
+        who = next((s.name or s.email for s in staff if s.id == h.staff_user_id), None)
+        if h.source == "customer":
+            who = "клиент"
+        text = (f"Заказ <b>№{o.number}</b> ({esc((o.contact or {}).get('name') or '')}): "
+                f"{ORDER_STATUSES.get(h.from_status, h.from_status)} → <b>{ORDER_STATUSES.get(h.to_status, h.to_status)}</b>"
+                + (f"\nИзменил: {esc(who)}" if who else "")
+                + (f"\n{esc(h.comment)}" if h.comment else ""))
+        markup = {"inline_keyboard": [[{"text": "Открыть заказ", "url": admin_url(o.id)}]]}
+        for chat in managers:
+            entry = await _claim(db, tenant.id, f"t{tenant.id}:order:{o.id}:status:{h.id}:{chat}", chat, "order_status", o.id)
+            if entry:
+                retry |= await _send(db, entry, text, markup, bot="staff")
+        # Клиенту — только значимые для него статусы
+        targets = await client_targets(db, o.customer_id, "orders") \
+            if h.source != "customer" and h.to_status in ("accepted", "assembled", "done", "cancelled", "awaiting") else []
+        if targets:
+            if True:
+                kb = None
+                if h.to_status == "done" and not o.rating and modules.enabled(tenant, "feedback"):  # сразу просим оценку — одним нажатием в боте
+                    kb = {"inline_keyboard": [[{"text": "★" * n, "callback_data": f"c:rate:{o.id}:{n}"} for n in (1, 2, 3)],
+                                              [{"text": "★" * n, "callback_data": f"c:rate:{o.id}:{n}"} for n in (4, 5)]]}
+                mgr = await db.get(StaffUser, o.manager_id) if o.manager_id else None
+                ov = {"number": o.number, "total": esc(money(o.total)), "manager": esc((mgr.name or "").strip() if mgr else "")}
+                if kb:
+                    text_c = texts.render(tenant, "order.done_rate", **ov)
+                else:
+                    text_c = texts.render(tenant, f"order.{h.to_status}", **ov)
+                retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:status:{h.id}", "order_client",
+                                           o.id, text_c, kb)
+        return retry
+    return False
+
+
+async def customer_by_tg(db: AsyncSession, tenant_id: int, tg_id: str, provider: str = "telegram") -> Customer | None:
+    ident = (await db.execute(select(AuthIdentity).where(
+        AuthIdentity.tenant_id == tenant_id, AuthIdentity.provider == provider,
+        AuthIdentity.provider_uid == tg_id))).scalar_one_or_none()
+    return await db.get(Customer, ident.customer_id) if ident else None
+
+
+async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
+    """Позиции и чат заказа: item:<id>:<статус>:<метка> | decision:<id>:yes|no | chat:<id сообщения>."""
+    from app.models import OrderItem, OrderMessage
+    from app.models.orders import ITEM_STATUSES
+    from app.orders import service as orders_service
+    from app.orders.team import order_recipients
+
+    o, tenant, staff, tg_user = ctx
+    if not await tg.enabled():
+        return False
+    base = settings.public_url.rstrip("/")
+    client_kb = {"inline_keyboard": [[{"text": "Открыть заказ", "web_app": {"url": f"{base}/orders/{o.id}"}}]]}
+    staff_kb = {"inline_keyboard": [[{"text": "Открыть заказ", "url": admin_url(o.id)}]]}
+    who = esc((o.contact or {}).get("name") or "клиент")
+    retry = False
+
+    async def to_client(text: str, event: str = "orders") -> None:
+        """Клиенту — во все его мессенджеры (Telegram, MAX) с учётом его настроек уведомлений."""
+        nonlocal retry
+        targets = await client_targets(db, o.customer_id, event)
+        retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:{kind}", "order_client", o.id,
+                                   text, client_kb)
+
+    async def send(chats, text, kb, tag):
+        nonlocal retry
+        for chat in chats:
+            entry = await _claim(db, tenant.id, f"t{tenant.id}:order:{o.id}:{kind}:{chat}", chat, f"order_{tag}", o.id)
+            if entry:
+                retry |= await _send(db, entry, text, kb, bot="client" if tag == "client" else "staff")
+
+    if kind.startswith(("chat:", "claim:")):
+        m = await db.get(OrderMessage, int(kind.split(":")[1]))
+        if not m or m.order_id != o.id:
+            return False
+        photos = len(m.attachments or [])
+        body = esc(m.text) + (f"\n📷 Фото: {photos}" if photos else "")
+        if kind.startswith("claim:"):
+            # Претензия — закреплённому менеджеру и старшим: её нельзя пропустить
+            chats = set(order_recipients(tenant, staff, o.manager_id, "order_chat"))
+            chats |= set(order_recipients(tenant, staff, None, "order_chat"))
+            await send(sorted(chats), f"🚨 <b>Претензия по заказу №{o.number}</b> · {who}\n\n{body}", staff_kb, "claim")
+            await to_client(f"Претензия по заказу <b>№{o.number}</b> передана менеджеру. Ответ придёт в чат заказа.")
+        elif m.author == "customer":
+            await send(order_recipients(tenant, staff, o.manager_id, "order_chat"),
+                       f"💬 <b>Заказ №{o.number}</b> · {who}\n\n{body}", staff_kb, "chat")
+        elif m.author == "staff":
+            name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
+            await to_client(f"💬 <b>{esc(name)}</b> по заказу №{o.number}:\n\n{body}", "chat")
+        return retry
+
+    if kind.startswith("rating:"):
+        if not o.rating:
+            return False
+        stars = "★" * o.rating + "☆" * (5 - o.rating)
+        mark = "⚠️ " if o.rating <= 3 else "⭐ "
+        text = (f"{mark}<b>Оценка заказа №{o.number}</b> · {who}: {stars}"
+                + (f"\n«{esc(o.rating_comment)}»" if o.rating_comment else ""))
+        await send(order_recipients(tenant, staff, o.manager_id, "order_chat"), text, staff_kb, "rating")
+        return retry
+
+    parts = kind.split(":")
+    it = await db.get(OrderItem, int(parts[1])) if parts[1].isdigit() else None
+    if not it or it.order_id != o.id:
+        return False
+    title = esc(it.title)
+    if kind.startswith("decision:"):
+        text = (f"✅ <b>Заказ №{o.number}</b> · {who}: клиент согласился на замену — «{title}»" if parts[2] == "yes"
+                else f"✖️ <b>Заказ №{o.number}</b> · {who}: клиент отказался от замены, позиция «{title}» убрана")
+        await send(order_recipients(tenant, staff, o.manager_id, "items"), text, staff_kb, "items")
+        return retry
+
+    status = parts[2]
+    if status in ("check", "missing", "quality", "missort"):
+        note = f" — {esc(it.status_note)}" if it.status_note else ""
+        await send(order_recipients(tenant, staff, o.manager_id, "items"),
+                   f"⚠️ <b>Заказ №{o.number}</b> · {who}\n«{title}»: {ITEM_STATUSES[status].lower()}{note}\n"
+                   "Предложите клиенту замену или уберите позицию.", staff_kb, "items")
+        if status != "check" and orders_service.marks_shown(tenant):
+            await to_client(f"По заказу <b>№{o.number}</b>: «{title}» — {ITEM_STATUSES[status].lower()}.\n"
+                       "Менеджер подберёт замену или уберёт позицию — сумма пересчитается.")
+    elif status == "replace":
+        r = it.replacement or {}
+        await to_client(f"🔁 <b>Заказ №{o.number}</b>: вместо «{title}» предлагаем «{esc(r.get('title') or '')}»"
+                   f" — {r.get('qty')} уп. на {money(r.get('line_total') or 0)}.\n"
+                   + (f"{esc(r['note'])}\n" if r.get("note") else "") + "Подтвердите или откажитесь в заказе.")
+    elif status == "removed":
+        await to_client(f"По заказу <b>№{o.number}</b>: позиция «{title}» убрана, сумма — {money(o.total)}.")
+    return retry
+
+
+# ---------------- Одобрение регистраций ----------------
+
+def access_buttons(cid: int) -> dict:
+    return {"inline_keyboard": [
+        [{"text": "✅ Одобрить", "callback_data": f"a:approved:{cid}"}, {"text": "✖️ Отклонить", "callback_data": f"a:rejected:{cid}"}],
+        [{"text": "Карточка клиента", "url": f"{settings.public_url.rstrip('/')}/admin/customers/{cid}"}]]}
+
+
+async def notify_access(db: AsyncSession, customer_id: int, event: str) -> bool:
+    """new — сотрудникам с правом «Одобрение регистраций»; approved/rejected — клиенту (Telegram и email)."""
+    from app.customers.access import settings_of
+    from app.orders import team
+
+    c = await db.get(Customer, customer_id)
+    if not c:
+        return False
+    tenant = await db.get(Tenant, c.tenant_id)
+    idents = list((await db.execute(select(AuthIdentity).where(AuthIdentity.customer_id == c.id))).scalars())
+    tg_ident = next((i for i in idents if i.provider == "telegram"), None)
+    retry = False
+    if event == "new":
+        if c.access != "pending" or not await tg.enabled():
+            return False
+        staff = [team.attach(tenant, s) for s in (await db.execute(select(StaffUser).where(
+            StaffUser.tenant_id == tenant.id, StaffUser.is_active, StaffUser.telegram_id.is_not(None)))).scalars()]
+        chats = list(dict.fromkeys(str(s.telegram_id) for s in staff
+                                   if team.has(s, "approve") and team.wants(s, "registration")))
+        logins = ", ".join(
+            (f"Telegram @{(i.data or {}).get('username')}" if i.provider == "telegram" and (i.data or {}).get("username")
+             else f"{i.provider}: {i.provider_uid}") for i in idents)
+        text = ("🆕 <b>Новая регистрация ждёт одобрения</b>\n\n"
+                f"{esc(c.name or 'Без имени')}"
+                + (f"\n📱 {esc(c.phone)}" if c.phone else "") + (f"\n✉️ {esc(c.email)}" if c.email else "")
+                + (f"\nВход: {esc(logins)}" if logins else "")
+                + "\n\nПока не одобрите — клиент видит каталог без цен и не может заказать.")
+        for chat in chats:
+            entry = await _claim(db, tenant.id, f"t{tenant.id}:access:{c.id}:new:{chat}", chat, "access_new", c.id)
+            if entry:
+                retry |= await _send(db, entry, text, access_buttons(c.id), bot="staff")
+        return retry
+
+    base = settings.public_url.rstrip("/")
+    if event == "approved":
+        text = texts.render(tenant, "access.approved", **texts.company_vars(tenant))
+    else:
+        text = texts.render(tenant, "access.rejected", **texts.company_vars(tenant))
+    if tg_ident and await tg.enabled() and (tg_ident.data or {}).get("allows_write_to_pm") is not False:
+        entry = await _claim(db, tenant.id, f"t{tenant.id}:access:{c.id}:{event}:{int(c.access_at.timestamp()) if c.access_at else 0}",
+                             tg_ident.provider_uid, "access_client", c.id)
+        if entry:
+            kb = {"inline_keyboard": [[{"text": texts.render(tenant, "menu.catalog"), "web_app": {"url": base + "/catalog"}}]]} \
+                if event == "approved" else None
+            retry |= await _send(db, entry, text, kb)
+    email = c.email or next((i.provider_uid for i in idents if i.provider == "email"), None)
+    if email and (await integrations.get()).email and settings_of(tenant).get("notify_email", True):
+        from app.core.queue import enqueue
+        from app.notify import email_tpl
+
+        first = (c.name or "").strip().split(" ")[0]
+        letter = email_tpl.access_approved(tenant, first) if event == "approved" else email_tpl.access_rejected(tenant, first)
+        await enqueue("send_email", email, *letter)
+    return retry
+
+
+async def notify_chat(db: AsyncSession, message_id: int) -> bool:
+    """Сообщение общего чата без заказа. От клиента — закреплённому менеджеру (или старшим) в бот сотрудников:
+    ответ реплаем уходит клиенту и сохраняется в чате. От менеджера — клиенту в Telegram и MAX."""
+    from app.models import OrderMessage
+    from app.orders.team import order_recipients
+
+    m = await db.get(OrderMessage, message_id)
+    if not m or m.author == "system" or m.order_id or not await tg.enabled():
+        return False
+    tenant = await db.get(Tenant, m.tenant_id)
+    c = await db.get(Customer, m.customer_id)
+    if not tenant or not c:
+        return False
+    staff = list((await db.execute(select(StaffUser).where(StaffUser.tenant_id == tenant.id))).scalars())
+    idents = (await db.execute(select(AuthIdentity).where(
+        AuthIdentity.customer_id == c.id, AuthIdentity.provider.in_(["telegram", "max"])).order_by(AuthIdentity.id))).scalars().all()
+    # ответ менеджера реплаем — в Telegram клиента, а если его нет — в MAX
+    ident = next((i for i in idents if i.provider == "telegram"), None) or next((i for i in idents if i.provider == "max"), None)
+    ref = (f"max:{ident.provider_uid}" if ident.provider == "max" else ident.provider_uid) if ident else None
+    base = settings.public_url.rstrip("/")
+    photos = len(m.attachments or [])
+    body = esc(m.text) + (f"\n📷 Фото: {photos}" if photos else "")
+    retry = False
+    if m.author == "customer":
+        from app.core.deps import get_redis
+        from app.notify.bot import REPLY_TTL, reply_key
+
+        who = esc(c.name or "Клиент") + (f" · {esc(c.company)}" if c.company else "")
+        hint = "\n\n<i>Ответьте на это сообщение (Reply) — ответ уйдёт клиенту.</i>" if ident else ""
+        kb = {"inline_keyboard": [[{"text": "Открыть чат", "url": f"{base}/admin/chats/{c.id}"}]]}
+        for chat in order_recipients(tenant, staff, c.manager_id, "order_chat"):
+            entry = await _claim(db, tenant.id, f"t{tenant.id}:chat:{m.id}:{chat}", chat, "chat_staff", c.id)
+            if not entry:
+                continue
+            retry |= await _send(db, entry, f"💬 <b>{who}</b>\n\n{body}{hint}", kb, bot="staff")
+            p = entry.payload or {}
+            if ident and entry.status == "sent" and p.get("message_id"):
+                await get_redis().set(reply_key(p.get("bot") or "client", chat, p["message_id"]), ref, ex=REPLY_TTL)
+        return retry
+    name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
+    kb = {"inline_keyboard": [[{"text": "Открыть чат", "web_app": {"url": f"{base}/chat"}}]]}
+    return await send_client(db, tenant.id, await client_targets(db, c.id, "chat"), f"t{tenant.id}:chat:{m.id}", "chat_client",
+                             c.id, f"💬 <b>{esc(name)}</b>:\n\n{body}", kb)

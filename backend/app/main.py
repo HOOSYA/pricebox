@@ -1,0 +1,99 @@
+import logging
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.auth import router as auth_router
+from app.auth import staff as staff_router
+from app.auth import dev_settings, dev_users
+from app.catalog import admin as catalog_admin
+from app.catalog import public as catalog_public
+from app.chats import router as chats_router
+from app.core.config import settings
+from app.notify import integrations_api
+from app.notify import maxbot
+from app.notify import router as notify_router
+from app.orders import admin as orders_admin
+from app.orders import cart as orders_cart
+from app.orders import feedback as orders_feedback
+from app.mailing import router as mailing_router
+from app.core import brand as brand_router
+from app import modules as modules_router
+from app import setup as setup_router
+from app import backups as backups_router
+from app.core import site as site_router
+from app.notify import texts_api
+from app.orders import router as orders_router
+from app.orders import team_api as orders_team
+from app.orders import work_api as orders_work
+from app.pricing import router as pricing_router
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("app")
+
+app = FastAPI(
+    title="Актуальный прайс API",
+    docs_url="/api/docs" if settings.env == "dev" else None,
+    redoc_url=None,
+    openapi_url="/api/openapi.json" if settings.env == "dev" else None,
+)
+
+if settings.cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled(request: Request, exc: Exception):
+    log.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse({"detail": "Внутренняя ошибка сервера"}, status_code=500)
+
+
+@app.on_event("startup")
+async def _site_sync():
+    import asyncio
+
+    asyncio.get_running_loop().create_task(site_router.sync_on_start())
+
+
+@app.get("/api/health")
+async def health():
+    return {"ok": True}
+
+
+app.include_router(auth_router.router)
+app.include_router(auth_router.me_router)
+app.include_router(staff_router.router)
+app.include_router(catalog_public.router)
+app.include_router(pricing_router.router)
+app.include_router(pricing_router.products_router)
+app.include_router(orders_router.router)
+app.include_router(orders_cart.router)
+app.include_router(orders_feedback.router)
+app.include_router(mailing_router.router)
+app.include_router(mailing_router.public)
+app.include_router(brand_router.router)
+app.include_router(modules_router.router)
+app.include_router(texts_api.router)
+app.include_router(maxbot.router)
+app.include_router(backups_router.router)
+app.include_router(orders_admin.router)
+app.include_router(orders_team.router)
+app.include_router(orders_work.router)
+app.include_router(chats_router.router)
+app.include_router(chats_router.me)
+app.include_router(notify_router.router)
+app.include_router(notify_router.admin_router)
+app.include_router(integrations_api.router)
+app.include_router(staff_router.staff_admin)
+app.include_router(staff_router.invite_router)
+app.include_router(dev_users.router)
+app.include_router(dev_settings.router)
+app.include_router(catalog_admin.router)
+app.include_router(setup_router.router)
+app.include_router(site_router.router)

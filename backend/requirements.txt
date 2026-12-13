@@ -1,0 +1,25 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.1
+email-validator==2.2.0
+SQLAlchemy[asyncio]==2.0.36
+asyncpg==0.30.0
+alembic==1.14.0
+redis==5.2.1
+arq==0.26.1
+httpx[socks]==0.28.1
+argon2-cffi==23.1.0
+aiosmtplib==3.0.2
+python-multipart==0.0.20
+# импорт прайсов
+xlrd==2.0.1
+openpyxl==3.1.5
+rapidfuzz==3.11.0
+# фото
+Pillow==11.0.0
+boto3==1.35.90
+cryptography==44.0.0
+# тесты
+pytest==8.3.4
+pytest-asyncio==0.25.0

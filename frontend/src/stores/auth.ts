@@ -1,0 +1,175 @@
+import { defineStore } from 'pinia'
+import { api, ApiError, tokens } from '@/api/client'
+import type { AuthResult, Customer, LoginProvider, Providers } from '@/api/types'
+import { tg } from '@/composables/telegram'
+import { useCart } from '@/stores/cart'
+
+/** Новый способ входа, ожидающий выбора «создать аккаунт / у меня уже есть» (живёт 20 минут на сервере) */
+export interface PendingTicket { ticket: string; provider: LoginProvider; provider_label: string; name: string; hint: string | null }
+
+const TICKET_KEY = 'auth_ticket'
+const BOT_POLL_MS = 1500
+
+export const useAuth = defineStore('auth', {
+  state: () => ({
+    customer: null as Customer | null,
+    providers: null as Providers | null,
+    ready: false,
+    ticket: JSON.parse(sessionStorage.getItem(TICKET_KEY) || 'null') as PendingTicket | null,
+  }),
+  getters: { isAuthed: (s) => !!s.customer },
+  actions: {
+    async init() {
+      if (tokens.customer) {
+        try { this.setCustomer(await api<Customer>('/me')) } catch (e) {
+          if (e instanceof ApiError && e.status === 401) tokens.customer = null
+        }
+      }
+      // В Mini App входим автоматически по initData (проверяется на сервере)
+      const w = tg()
+      if (w && !this.customer) {
+        try { await this.handle(await api<AuthResult>('/auth/telegram/webapp', { method: 'POST', body: { init_data: w.initData } })) }
+        catch { /* бот не настроен — остаёмся гостем */ }
+      }
+      // Мини-приложение MAX (window.WebApp из MAX Bridge)
+      const mx = (window as any).WebApp
+      if (!w && mx?.initData && !this.customer) {
+        try { await this.handle(await api<AuthResult>('/auth/max/webapp', { method: 'POST', body: { init_data: mx.initData } })) }
+        catch { /* MAX не включён */ }
+      }
+      this.ready = true
+      // Корзина и профиль с другого устройства — при возврате на вкладку
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && this.customer) { useCart().pull(); this.refresh() }
+      })
+    },
+    setCustomer(c: Customer) {
+      const first = !this.customer || this.customer.id !== c.id
+      this.customer = c
+      if (first) useCart().attach(c.id)
+    },
+    /** Перечитать профиль (статус одобрения мог поменяться) */
+    async refresh() {
+      if (!tokens.customer) return
+      try { this.customer = await api<Customer>('/me') } catch { /* сеть — попробуем позже */ }
+    },
+    async loadProviders(force = false) {
+      if (!this.providers || force) this.providers = await api<Providers>('/auth/providers')
+      return this.providers
+    },
+    setTicket(t: PendingTicket | null) {
+      this.ticket = t
+      t ? sessionStorage.setItem(TICKET_KEY, JSON.stringify(t)) : sessionStorage.removeItem(TICKET_KEY)
+    },
+    /**
+     * Результат любого входа. 'new' — способ входа ещё не знаком: запоминаем билет, страница входа предложит выбор.
+     * Если билет уже был и человек вошёл старым способом — новый способ привязывается к его аккаунту.
+     */
+    async handle(r: AuthResult): Promise<AuthResult['status']> {
+      if (r.status === 'new') {
+        this.setTicket({ ticket: r.ticket, provider: r.provider, provider_label: r.provider_label, name: r.name, hint: r.hint })
+        return 'new'
+      }
+      if (r.status === 'ok') tokens.customer = r.token
+      this.setCustomer(r.customer)
+      if (r.status === 'ok' && this.ticket) await this.attachTicket()
+      return r.status
+    },
+    /** «Создать аккаунт» на экране первого входа */
+    async createFromTicket() {
+      if (!this.ticket) return
+      const r = await api<AuthResult>('/auth/ticket/create', { method: 'POST', body: { ticket: this.ticket.ticket } })
+      this.setTicket(null)
+      await this.handle(r)
+    },
+    async attachTicket() {
+      const t = this.ticket
+      if (!t) return
+      this.setTicket(null)
+      try {
+        const r = await api<AuthResult>('/auth/ticket/attach', { method: 'POST', body: { ticket: t.ticket } })
+        if (r.status !== 'new') this.setCustomer(r.customer)
+      } catch { /* билет истёк — способ входа можно привязать в профиле */ }
+    },
+    async loginTelegramWidget(data: Record<string, unknown>, link = false) {
+      return this.handle(await api<AuthResult>('/auth/telegram/widget', { method: 'POST', body: { ...data, link } }))
+    },
+    /** Вход/привязка через бота (Telegram, MAX): ссылка на бота + ожидание подтверждения кнопкой в боте */
+    async botStart(provider: 'telegram' | 'max', link = false) {
+      return api<{ code: string; url: string; expires_in: number }>('/auth/bot/start', { method: 'POST', body: { provider, link } })
+    },
+    /** Опрос до подтверждения; signal — отмена (ушли со страницы, нажали «Отмена») */
+    async botWait(code: string, signal: AbortSignal): Promise<AuthResult['status'] | 'expired' | 'cancelled'> {
+      while (!signal.aborted) {
+        await new Promise((r) => setTimeout(r, BOT_POLL_MS))
+        if (signal.aborted) break
+        let r: AuthResult | { status: 'wait' | 'expired' | 'cancelled' }
+        try { r = await api('/auth/bot/poll', { query: { code }, signal }) } catch (e) {
+          if (signal.aborted) break
+          if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw e
+          continue // сеть моргнула — продолжаем ждать
+        }
+        if (r.status === 'wait') continue
+        if (r.status === 'expired' || r.status === 'cancelled') return r.status
+        return this.handle(r as AuthResult)
+      }
+      return 'cancelled'
+    },
+    async startVk(link = false, next = '/profile') {
+      const { url } = await api<{ url: string }>('/auth/vk/start', { query: { link, next } })
+      location.href = url
+    },
+    /** Возврат с VK ID: сервер уже обменял код, здесь — одноразовый код результата */
+    async done(c: string) {
+      return this.handle(await api<AuthResult>('/auth/done', { method: 'POST', body: { c } }))
+    },
+    async loginEmail(email: string, password: string) {
+      return this.handle(await api<AuthResult>('/auth/email/login', { method: 'POST', body: { email, password } }))
+    },
+    /** Регистрация: true — сразу вошли; false — нужно подтвердить почту (письмо отправлено) */
+    async register(email: string, password: string, name: string) {
+      const r = await api<{ ok: boolean; status?: 'ok'; token?: string; customer?: Customer; verify?: boolean }>('/auth/email/register', { method: 'POST', body: { email, password, name } })
+      if (r.token && r.customer) { await this.handle({ status: 'ok', token: r.token, customer: r.customer }); return true }
+      return false
+    },
+    async magic(email: string) {
+      await api('/auth/email/magic', { method: 'POST', body: { email } })
+    },
+    async consumeMagic(token: string) {
+      return this.handle(await api<AuthResult>('/auth/email/magic/consume', { method: 'POST', body: { token } }))
+    },
+    /** «Открыть прайс» из рассылки: личная ссылка, вход без пароля */
+    async enterMail(token: string) {
+      return this.handle(await api<AuthResult>('/mail/enter', { method: 'POST', body: { token } }))
+    },
+    async bindEmail(token: string) {
+      return this.handle(await api<AuthResult>('/auth/email/bind', { method: 'POST', body: { token } }))
+    },
+    async resendVerify(email: string) {
+      await api('/auth/email/resend', { method: 'POST', body: { email } })
+    },
+    async verifyEmail(token: string) {
+      return this.handle(await api<AuthResult>('/auth/email/verify', { method: 'POST', body: { token } }))
+    },
+    async forgot(email: string) {
+      await api('/auth/email/forgot', { method: 'POST', body: { email } })
+    },
+    async reset(token: string, password: string) {
+      return this.handle(await api<AuthResult>('/auth/email/reset', { method: 'POST', body: { token, password } }))
+    },
+    async updateProfile(patch: Partial<Pick<Customer, 'name' | 'phone' | 'company'>>) {
+      this.customer = await api<Customer>('/me', { method: 'PATCH', body: patch })
+    },
+    async logout() {
+      // Аккаунт один: выход с сайта закрывает и сессию управления
+      if (tokens.staff) await api('/auth/logout', { method: 'POST', staff: true }).catch(() => {})
+      try { await api('/auth/logout', { method: 'POST' }) } finally {
+        tokens.customer = null
+        tokens.staff = null
+        this.customer = null
+        this.setTicket(null)
+        useCart().detach()
+      }
+    },
+  },
+})
