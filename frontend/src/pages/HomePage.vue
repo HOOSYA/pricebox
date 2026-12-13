@@ -8,6 +8,7 @@ import Icon from '@/components/Icon.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
 import AccessBanner from '@/components/AccessBanner.vue'
 import SearchSuggest from '@/components/SearchSuggest.vue'
+import BotLinks from '@/components/BotLinks.vue'
 
 const info = useInfo()
 const router = useRouter()
@@ -64,6 +65,7 @@ function search() { router.push({ path: '/catalog', query: q.value.trim() ? { q:
         <button class="btn-primary h-11 shrink-0 px-4 text-sm">Найти</button>
       </form>
       <SearchSuggest :q="q" :open="suggest" :anchor="searchBox" @all="search" @close="suggest = false" />
+      <BotLinks class="relative mt-4" />
     </section>
 
     <AccessBanner class="mt-4" />

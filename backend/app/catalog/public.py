@@ -77,6 +77,7 @@ async def info(db: DB, tenant: CurrentTenant):
     if v:
         count = (await db.execute(select(func.count()).select_from(PriceItem).join(Product, Product.id == PriceItem.product_id)
                                   .where(PriceItem.version_id == v.id, Product.hidden.is_(False)))).scalar()
+    cfg = await integrations.get()
     return {
         "title": tenant.title,
         "manager_name": tenant.manager_name,
@@ -93,7 +94,9 @@ async def info(db: DB, tenant: CurrentTenant):
             "items": count,
             "new_items": (v.stats or {}).get("new", 0),
         } if v else None,
-        "telegram_bot": (await integrations.client_username()) or None,
+        "telegram_bot": (tg_bot := (await integrations.client_username()) or None),
+        # Кнопки «Прайс в Telegram / MAX» на главной — только для ботов, чей токен задан в админке
+        "bots": {"telegram": tg_bot, "max": (cfg.max_username or None) if cfg.max_token else None},
         # Правила доступа: одобрение регистраций (цены — только одобренным) и подтверждение email
         "access": access.settings_of(tenant),
     }

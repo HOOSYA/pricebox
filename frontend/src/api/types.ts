@@ -38,6 +38,7 @@ export interface PublicInfo {
   manager_name: string
   org_name: string
   telegram_bot: string | null
+  bots?: { telegram: string | null; max: string | null }
   /** Правила доступа: approval — цены и заказ только одобренным аккаунтам; email_verify — подтверждение почты */
   access?: { approval: boolean; email_verify: boolean }
   price: null | {

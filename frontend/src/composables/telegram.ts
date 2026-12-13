@@ -84,3 +84,6 @@ export function callTo(e: Event, phone: string) {
   e.preventDefault()
   opener(`${location.origin}/call?n=${encodeURIComponent(phone.replace(/[^\d+]/g, ''))}`)
 }
+
+/** Сайт открыт внутри мини-приложения Telegram или MAX */
+export const inMessenger = () => isMiniApp() || maxApp() !== null
