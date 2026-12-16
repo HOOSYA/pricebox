@@ -110,6 +110,12 @@ def test_reassigned_supplier_code():
     blue, new_pink = match_all(rows, [pink], {})
     assert blue.product_id is None or decide(blue.confidence, blue.product_id, 95, 60) == "new"
     assert (new_pink.product_id, decide(new_pink.confidence, new_pink.product_id, 95, 60)) == (1, "auto")
+    # длинное название с одним другим словом — другой товар (прайс 16.12: «балтика желтая» на карточке «белой»)
+    white = ref_from(2, raw("хризантема кустовая балтика белая", "хризантема кустовая"), code="868")
+    yellow = ref_from(3, raw("хризантема кустовая балтика желтая", "хризантема кустовая"))
+    ms = match_all([("868", parse_item(raw("хризантема кустовая балтика желтая", "хризантема кустовая"))),
+                    (None, parse_item(raw("хризантема кустовая балтика белая", "хризантема кустовая")))], [white, yellow], {})
+    assert [m.product_id for m in ms] == [3, 2]
     # запомненный код тоже не решает, если название другое
     m = match_all([("C1", parse_item(raw("статица синяя")))], [pink], {"code:C1": 1})[0]
     assert m.confidence < 95

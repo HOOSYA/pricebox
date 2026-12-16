@@ -49,8 +49,13 @@ def product_ref(p, supplier_code: str | None) -> ProductRef:
 
 
 def same_name(a: str, b: str) -> bool:
-    """Одно и то же название с точностью до порядка слов и транслитерации («роза ред наоми» = «роза red naomi»)."""
-    return bool(a and b) and fuzz.token_sort_ratio(translit(a), translit(b)) >= 95
+    """Одно и то же название с точностью до порядка слов, транслитерации и опечатки в слове
+    («роза ред наоми» = «роза red naomi»). Сравниваются слова, а не строка целиком: в длинном названии
+    одно другое слово («балтика белая» / «балтика желтая») — уже другой товар."""
+    if not (a and b):
+        return False
+    ta, tb = sorted(translit(a).split()), sorted(translit(b).split())
+    return len(ta) == len(tb) and all(x == y or fuzz.ratio(x, y) >= 90 for x, y in zip(ta, tb))
 
 
 def score(parsed: Parsed, code: str | None, p: ProductRef) -> tuple[int, dict]:
