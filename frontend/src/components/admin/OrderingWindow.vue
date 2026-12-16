@@ -39,7 +39,7 @@ const save = () => emit('save', { closed: w.closed, message: w.message, schedule
         <div class="flex flex-wrap gap-1.5">
           <button v-for="(d, i) in DAYS" :key="i" type="button" class="chip h-9 w-11 justify-center" :class="w.days.includes(i) ? 'chip-active' : ''" @click="toggleDay(i)">{{ d }}</button>
         </div>
-        <div class="mt-3 grid grid-cols-2 gap-2 sm:max-w-xs">
+        <div class="mt-3 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2 sm:max-w-xs">
           <label class="date-field"><span>с</span><input v-model="w.from" type="time" /></label>
           <label class="date-field"><span>до</span><input v-model="w.until" type="time" /></label>
         </div>

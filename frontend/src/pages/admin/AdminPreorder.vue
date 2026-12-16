@@ -179,7 +179,7 @@ async function quick(mode: 'open' | 'closed' | 'auto') {
   <BottomSheet :open="sheet" title="Расписание предзаказа" @close="sheet = false">
     <div class="space-y-5">
       <div class="seg" role="tablist">
-        <button v-for="m in [['auto', 'По расписанию'], ['open', 'Открыт'], ['closed', 'Закрыт']]" :key="m[0]" type="button" class="seg-item"
+        <button v-for="m in [['auto', 'По графику'], ['open', 'Открыт'], ['closed', 'Закрыт']]" :key="m[0]" type="button" class="seg-item"
           :class="{ 'seg-on': form.mode === m[0] }" @click="form.mode = m[0]">{{ m[1] }}</button>
       </div>
       <div>
@@ -191,13 +191,13 @@ async function quick(mode: 'open' | 'closed' | 'auto') {
               <span class="text-xs font-semibold uppercase tracking-wide muted">Круг {{ i + 1 }}</span>
               <button type="button" class="grid h-8 w-8 place-items-center rounded-full muted hover:bg-white dark:hover:bg-night-card" aria-label="Удалить круг" @click="form.periods.splice(i, 1)"><Icon name="trash" :size="16" /></button>
             </div>
-            <div class="mt-1 grid grid-cols-[2.5rem_1fr_1fr] items-center gap-2 text-sm">
+            <div class="mt-1 grid grid-cols-[1.75rem_minmax(0,1fr)_minmax(0,1fr)] items-center gap-2 text-sm">
               <span class="muted">с</span>
-              <select v-model.number="p.from_day" class="input h-11 px-3"><option v-for="(d, k) in DAYS" :key="k" :value="k">{{ d }}</option></select>
-              <input v-model="p.from" type="time" class="input h-11 px-3" required />
+              <select v-model.number="p.from_day" class="input h-11 w-full min-w-0 px-3"><option v-for="(d, k) in DAYS" :key="k" :value="k">{{ d }}</option></select>
+              <input v-model="p.from" type="time" class="input time-input h-11 w-full min-w-0 px-3" required />
               <span class="muted">до</span>
-              <select v-model.number="p.to_day" class="input h-11 px-3"><option v-for="(d, k) in DAYS" :key="k" :value="k">{{ d }}</option></select>
-              <input v-model="p.to" type="time" class="input h-11 px-3" required />
+              <select v-model.number="p.to_day" class="input h-11 w-full min-w-0 px-3"><option v-for="(d, k) in DAYS" :key="k" :value="k">{{ d }}</option></select>
+              <input v-model="p.to" type="time" class="input time-input h-11 w-full min-w-0 px-3" required />
             </div>
           </li>
         </ul>
