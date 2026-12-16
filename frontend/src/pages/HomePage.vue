@@ -9,8 +9,10 @@ import BrandLogo from '@/components/BrandLogo.vue'
 import AccessBanner from '@/components/AccessBanner.vue'
 import SearchSuggest from '@/components/SearchSuggest.vue'
 import BotLinks from '@/components/BotLinks.vue'
+import { closesText, usePreorder } from '@/composables/preorder'
 
 const info = useInfo()
+const { preorder } = usePreorder()
 const router = useRouter()
 const { isDark, toggle } = useTheme()
 const q = ref('')
@@ -67,6 +69,17 @@ function search() { router.push({ path: '/catalog', query: q.value.trim() ? { q:
       <SearchSuggest :q="q" :open="suggest" :anchor="searchBox" @all="search" @close="suggest = false" />
       <BotLinks class="relative mt-4" />
     </section>
+
+    <!-- Предзаказ: виден, только пока открыт -->
+    <RouterLink v-if="preorder.open" to="/preorder"
+      class="card mt-4 flex items-center gap-4 p-4 ring-1 ring-wine-200 transition hover:shadow-lift active:scale-[.99] dark:ring-wine-900">
+      <span class="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-wine-700 text-white"><Icon name="calendar" /></span>
+      <span class="min-w-0 flex-1 leading-snug">
+        <span class="block font-semibold">Идёт предзаказ</span>
+        <span class="block text-sm muted">{{ preorder.closes_at ? `Принимаем ${closesText(preorder.closes_at)}` : 'Весь каталог' }}<template v-if="preorder.items"> · {{ preorder.items }} {{ plural(preorder.items, 'позиция', 'позиции', 'позиций') }}</template></span>
+      </span>
+      <Icon name="chevron" class="shrink-0 muted" />
+    </RouterLink>
 
     <AccessBanner class="mt-4" />
     <p v-if="error" class="mt-4 rounded-2xl bg-wine-50 p-4 text-sm text-wine-800 dark:bg-night-card dark:text-wine-100">Не удалось загрузить данные: {{ error }}</p>

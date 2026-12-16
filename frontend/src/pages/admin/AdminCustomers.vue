@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ACCESS_LABEL, adminApi, PROVIDER_LABEL, salesStaff, team as loadTeam, type CustomerRow, type Team } from '@/api/admin'
-import { dateTime, money } from '@/api/format'
+import { ACCESS_LABEL, adminApi, PROVIDER_LABEL, salesStaff, team as loadTeam, type CustomerRow, type LostCustomer, type Team } from '@/api/admin'
+import { dateTime, dayMonth, money, plural } from '@/api/format'
+import { callTo, telHref } from '@/composables/telegram'
 import Icon from '@/components/Icon.vue'
 
 const router = useRouter()
@@ -32,13 +33,50 @@ async function load(append = false) {
 let t: number | undefined
 watch(q, () => { clearTimeout(t); t = window.setTimeout(() => load(), 300) })
 watch([sort, who, onlyPending], () => load())
-onMounted(() => { load(); loadTeam().then((t) => (tm.value = t)).catch(() => {}) })
+// «Пропали»: заказывали регулярно, но давно молчат — им стоит написать первыми
+const tab = ref<'all' | 'lost'>(router.currentRoute.value.query.tab === 'lost' ? 'lost' : 'all')
+const lost = ref<LostCustomer[] | null>(null)
+async function loadLost() {
+  try { lost.value = (await adminApi<{ items: LostCustomer[] }>('/admin/customers-lost')).items } catch (e) { error.value = (e as Error).message }
+}
+watch(tab, (v) => { router.replace({ query: v === 'lost' ? { tab: 'lost' } : {} }) })
+onMounted(() => { load(); loadLost(); loadTeam().then((t) => (tm.value = t)).catch(() => {}) })
 const initials = (c: CustomerRow) => (c.name || c.company || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase()
 </script>
 
 <template>
   <h1 class="h-serif text-3xl">Клиенты</h1>
   <p class="mt-1 text-sm muted">{{ total }} в базе · один клиент — даже если входил разными способами</p>
+
+  <div class="seg mt-4 sm:max-w-sm" role="tablist">
+    <button type="button" role="tab" class="seg-item" :class="{ 'seg-on': tab === 'all' }" :aria-selected="tab === 'all'" @click="tab = 'all'">Все</button>
+    <button type="button" role="tab" class="seg-item" :class="{ 'seg-on': tab === 'lost' }" :aria-selected="tab === 'lost'" @click="tab = 'lost'">
+      Пропали<span v-if="lost?.length" class="seg-badge !bg-amber-500">{{ lost.length }}</span></button>
+  </div>
+
+  <template v-if="tab === 'lost'">
+    <p class="mt-3 text-sm muted">Заказывали регулярно, но прошло больше двух их обычных промежутков между заказами. Напишите первыми — часто клиент просто забыл.</p>
+    <ul v-if="lost?.length" class="mt-3 space-y-2">
+      <li v-for="c in lost" :key="c.id" class="card p-4">
+        <RouterLink :to="`/admin/customers/${c.id}`" class="block">
+          <p class="truncate font-semibold">{{ c.name || 'Без имени' }}<span v-if="c.company" class="font-normal muted"> · {{ c.company }}</span></p>
+          <p class="mt-0.5 text-sm"><span class="font-semibold text-amber-700 dark:text-amber-300">молчит {{ c.days_since }} {{ plural(c.days_since, 'день', 'дня', 'дней') }}</span>
+            <span class="muted"> · обычно раз в {{ c.usual_days }} {{ plural(c.usual_days, 'день', 'дня', 'дней') }}</span></p>
+          <p class="mt-0.5 text-xs muted">{{ c.orders }} {{ plural(c.orders, 'заказ', 'заказа', 'заказов') }} на {{ money(c.spent) }} · последний {{ dayMonth(c.last_order_at) }}<template v-if="c.manager"> · 👤 {{ c.manager }}</template></p>
+        </RouterLink>
+        <div class="mt-3 grid grid-cols-2 gap-2">
+          <RouterLink :to="`/admin/chats/${c.id}`" class="btn-primary h-10 text-sm"><Icon name="chat" :size="16" />Написать</RouterLink>
+          <a v-if="c.phone" :href="telHref(c.phone)" class="btn-ghost h-10 text-sm" @click="callTo($event, c.phone)"><Icon name="phone" :size="16" />Позвонить</a>
+        </div>
+      </li>
+    </ul>
+    <div v-else-if="lost" class="card mt-3 px-6 py-12 text-center">
+      <Icon name="users" :size="36" class="mx-auto text-wine-300" />
+      <p class="mt-3 font-semibold">Все на связи</p>
+      <p class="mt-1 text-sm muted">Пропавших постоянных клиентов нет.</p>
+    </div>
+  </template>
+  <template v-else>
 
   <div class="mt-5 grid grid-cols-1 gap-2" :class="tm?.me.senior ? 'sm:grid-cols-[minmax(0,1fr)_auto_auto]' : 'sm:grid-cols-[minmax(0,1fr)_auto]'">
     <label class="relative">
@@ -94,4 +132,5 @@ const initials = (c: CustomerRow) => (c.name || c.company || '?').trim().split(/
     <p v-if="!loading && !items.length" class="px-6 py-14 text-center text-sm muted">Клиентов не найдено. Клиент появляется после первого входа на сайт или в Mini App.</p>
   </div>
   <button v-if="items.length < total" class="btn-ghost mx-auto mt-4 flex" :disabled="loading" @click="load(true)">Показать ещё</button>
+  </template>
 </template>

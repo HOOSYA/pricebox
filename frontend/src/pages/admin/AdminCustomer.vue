@@ -85,6 +85,15 @@ async function save() {
   busy.value = true; error.value = ''
   try { c.value = await adminApi(`/admin/customers/${props.id}`, { method: 'PATCH', body: { ...form } }); editing.value = false } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
 }
+// Персональная скидка: одно нажатие — сразу сохраняется; клиент видит её в корзине и заказах
+const discBusy = ref(false)
+const discSteps = computed(() => [0, 3, 5, 7, 10, 15].filter((x) => x <= (c.value?.max_discount ?? 15)))
+async function setDiscount(pct: number) {
+  if (!c.value || pct === c.value.discount_pct) return
+  discBusy.value = true; error.value = ''
+  try { c.value = await adminApi<CustomerFull>(`/admin/customers/${props.id}`, { method: 'PATCH', body: { discount_pct: pct } }) }
+  catch (e) { error.value = (e as Error).message } finally { discBusy.value = false }
+}
 async function addNote() {
   if (!note.value.trim()) return
   busy.value = true
@@ -205,6 +214,17 @@ const vkUrl = (x: CustomerFull) => x.identities.vk ? `https://vk.com/id${x.ident
       </div>
 
       <aside class="space-y-4">
+        <section class="card p-5">
+          <div class="flex items-baseline justify-between gap-2">
+            <p class="text-sm font-semibold">Персональная скидка</p>
+            <span v-if="c.discount_pct" class="text-sm font-bold text-emerald-700 dark:text-emerald-400">{{ c.discount_pct }}%</span>
+          </div>
+          <div class="mt-3 flex flex-wrap gap-1.5">
+            <button v-for="x in discSteps" :key="x" class="chip h-9 px-3.5 tabular-nums" :class="{ 'chip-active': (c.discount_pct ?? 0) === x }" :disabled="discBusy"
+              @click="setDiscount(x)">{{ x ? `${x}%` : 'Нет' }}</button>
+          </div>
+          <p class="mt-2 text-xs muted">Применяется к сумме новых заказов. Клиент видит скидку в корзине и в заказе.</p>
+        </section>
         <section class="card p-5">
           <div class="flex items-center justify-between">
             <p class="text-sm font-semibold">Контакты</p>

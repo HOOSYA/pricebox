@@ -822,9 +822,11 @@ async def broadcast_price(db: AsyncSession, version_id: int) -> dict:
         conds.append(AuthIdentity.customer_id.not_in(muted))
     subs = (await db.execute(select(AuthIdentity.provider, AuthIdentity.provider_uid).where(*conds))).all()
     count = (await db.execute(select(func.count()).select_from(PriceItem).where(PriceItem.version_id == v.id))).scalar()
-    new = (v.stats or {}).get("new", 0)
+    st = v.stats or {}
+    extra = "".join(f", {w} — {st[k]}" for k, w in (("new", "новинок"), ("cheaper", "подешевело"), ("back", "снова в продаже"))
+                    if st.get(k))
     arrival = v.published_at.astimezone(TZ).date() if v.published_at else v.price_date
-    text = RT(tenant, "price.new", date=_date(arrival), count=count, new=f", новинок — {new}" if new else "")
+    text = RT(tenant, "price.new", date=_date(arrival), count=count, new=extra)
     kb = {"inline_keyboard": [[{"text": RT(tenant, "price.btn"), "web_app": webapp("/catalog?sort=new")}],
                               [{"text": RT(tenant, "price.btn_unsub"), "callback_data": "c:sub"}]]}
     sent = failed = 0

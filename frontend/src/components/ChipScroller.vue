@@ -4,7 +4,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ activeKey?: unknown }>()
+const props = defineProps<{ activeKey?: unknown; flushLg?: boolean }>()
 const el = ref<HTMLElement | null>(null)
 const canLeft = ref(false)
 const canRight = ref(false)
@@ -47,7 +47,7 @@ defineExpose({ update })
 
 <template>
   <div class="relative">
-    <div ref="el" class="no-scrollbar flex snap-x gap-2 overflow-x-auto overscroll-x-contain scroll-smooth px-4"
+    <div ref="el" class="no-scrollbar flex snap-x gap-2 overflow-x-auto overscroll-x-contain scroll-smooth scroll-px-4 px-4" :class="{ 'lg:px-0 lg:scroll-px-0': flushLg }"
       style="touch-action: pan-x pan-y; -webkit-overflow-scrolling: touch" @scroll.passive="update" @wheel="onWheel">
       <slot />
       <span class="w-1 shrink-0" aria-hidden="true" />

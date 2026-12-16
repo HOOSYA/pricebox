@@ -4,6 +4,7 @@ import { api } from '@/api/client'
 import { ORDER_STATUS, type ChatMessage, type ChatOrder, type Photo } from '@/api/types'
 import { useLive } from '@/composables/live'
 import Icon from '@/components/Icon.vue'
+import QuickReplies from '@/components/admin/QuickReplies.vue'
 
 /** Общий чат клиента и магазина — один диалог на клиента.
  *  Сообщение может быть «по заказу №…»: выбор над полем ввода; подряд идущие сообщения одного заказа
@@ -12,6 +13,8 @@ import Icon from '@/components/Icon.vue'
 const props = defineProps<{
   staff?: boolean; customerId?: number; orders?: ChatOrder[]; defaultOrder?: number | null; focusOrder?: number | null
   placeholder?: string
+  /** Имя клиента — для подстановки в быстрые ответы ({имя}) */
+  clientName?: string | null
 }>()
 const emit = defineEmits<{ openOrder: [id: number]; read: []; sent: [] }>()
 const MAX_PHOTOS = 6
@@ -136,6 +139,11 @@ async function pick(e: Event) {
     } catch (err) { error.value = (err as Error).message } finally { uploading.value-- }
   }
 }
+// Быстрый ответ: в пустое поле — целиком, иначе дописываем через пробел
+function insert(t: string) {
+  text.value = text.value.trim() ? `${text.value.trimEnd()} ${t}` : t
+  nextTick(() => { grow(); input.value?.focus() })
+}
 function grow() {
   const el = input.value
   if (!el) return
@@ -252,6 +260,7 @@ defineExpose({ focus: () => input.value?.focus(), reload: load })
         <button type="button" class="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-wine-50 text-wine-800 transition hover:bg-wine-100 disabled:opacity-40 dark:bg-night-line dark:text-wine-100"
           :disabled="pending.length + uploading >= MAX_PHOTOS" aria-label="Приложить фото" @mousedown.prevent @click="fileInput?.click()"><Icon name="camera" :size="20" /></button>
         <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="pick" />
+        <QuickReplies v-if="staff" :client-name="clientName" @pick="insert" />
         <textarea ref="input" v-model="text" rows="1" maxlength="2000" enterkeyhint="send"
           class="input min-h-11 flex-1 resize-none py-2.5 leading-snug" :placeholder="placeholder || (staff ? 'Сообщение клиенту' : 'Сообщение менеджеру')"
           @input="grow" @keydown.enter.exact="(e: KeyboardEvent) => { if (!touch()) { e.preventDefault(); send() } }" />

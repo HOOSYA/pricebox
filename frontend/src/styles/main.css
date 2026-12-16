@@ -46,6 +46,13 @@ input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webki
   .input { @apply h-12 w-full rounded-2xl border border-wine-100 bg-white px-4 text-ink outline-none transition placeholder:text-ink-soft/60 focus:border-wine-400 focus:ring-4 focus:ring-wine-100 dark:border-night-line dark:bg-night-card dark:text-wine-50 dark:focus:ring-wine-900; }
   .chip { @apply inline-flex h-10 shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full border border-wine-100 bg-white px-4 text-sm font-medium text-ink transition dark:border-night-line dark:bg-night-card dark:text-wine-100; }
   .chip-active { @apply border-wine-700 bg-wine-700 text-white dark:border-wine-500 dark:bg-wine-600; }
+  /* Значок на фото карточки: «Новинка», «−12%», «Снова в продаже» */
+  .badge-img { @apply inline-flex items-center gap-0.5 rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-white backdrop-blur; }
+  /* Переключатель «Прайс | Предзаказ», «Заказ | Предзаказ»: как сегменты в iOS */
+  .seg { @apply flex gap-1 rounded-2xl bg-wine-50 p-1 text-sm font-semibold dark:bg-night-line; }
+  .seg-item { @apply flex h-9 min-w-0 flex-1 items-center justify-center gap-1.5 truncate rounded-xl px-3 text-ink-soft transition dark:text-wine-200/70; }
+  .seg-on { @apply bg-white text-wine-800 shadow-sm dark:bg-night-card dark:text-white; }
+  .seg-badge { @apply grid h-5 min-w-5 place-items-center rounded-full bg-wine-700 px-1 text-[10px] font-bold leading-none text-white dark:bg-wine-500; }
   .h-serif { @apply font-serif font-bold tracking-tight text-wine-800 dark:text-wine-50; }
   .muted { @apply text-ink-soft dark:text-wine-200/60; }
   .toggle { @apply relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-stone-300 transition-colors checked:bg-wine-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-stone-700 dark:checked:bg-wine-600; }

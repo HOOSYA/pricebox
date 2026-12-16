@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useInfo } from '@/stores/info'
 import { flatten } from '@/api/catTree'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -12,7 +13,7 @@ interface Img { id: number; thumb: string; card: string; full: string; is_main: 
 interface P {
   id: number; title: string; kind: string | null; variety: string | null; country: string | null; color: string | null
   stem_length_cm: number | null; pack_qty: number | null; price_unit: string; description: string | null
-  aliases: string[]; attributes: Record<string, string>; category_ids: number[]; hidden: boolean; is_active: boolean
+  aliases: string[]; attributes: Record<string, string>; category_ids: number[]; hidden: boolean; is_active: boolean; no_preorder?: boolean
   in_price: boolean; price: number | null; price_per_stem: number | null; locked_fields: string[]; images: Img[]
   first_seen_at: string; updated_at: string
   price_item: { raw_name: string; supplier_code: string | null; pack_qty: number | null; price_unit: string; price_per_stem: number | null; price_per_pack: number | null } | null
@@ -22,6 +23,7 @@ interface P {
 }
 interface Cat { id: number; name: string; parent_id: number | null }
 
+const info = useInfo()
 const props = defineProps<{ id: string }>()
 const p = ref<P | null>(null)
 const cats = ref<Cat[]>([])
@@ -73,6 +75,7 @@ const save = () => call(() => adminApi<P>(`/admin/catalog/products/${props.id}`,
   aliases: form.aliases, category_ids: form.category_ids,
   attributes: Object.fromEntries(form.attrs.filter((a) => a.k.trim() && a.v.trim()).map((a) => [a.k.trim(), a.v.trim()])),
 } }), 'Сохранено')
+const setPreorder = (on: boolean) => call(() => adminApi<P>(`/admin/catalog/products/${props.id}`, { method: 'PATCH', body: { no_preorder: !on } }), on ? 'Карточка есть в предзаказе' : 'Карточка убрана из предзаказа')
 const setHidden = (h: boolean) => call(() => adminApi<P>(`/admin/catalog/products/${props.id}`, { method: 'PATCH', body: { hidden: h } }), h ? 'Карточка скрыта из каталога' : 'Карточка снова видна')
 const unlock = (f: string) => call(() => adminApi<P>(`/admin/catalog/products/${props.id}`, { method: 'PATCH', body: { unlock: [f] } }), 'Поле снова обновляется из прайса')
 function addAlias() { const v = aliasInput.value.trim(); if (v && !form.aliases.includes(v)) form.aliases.push(v); aliasInput.value = '' }
@@ -227,6 +230,11 @@ const UNIT = computed(() => vocab.value.units)
             <button v-if="!p.hidden" type="button" class="btn-ghost" :disabled="busy" @click="setHidden(true)">Скрыть из каталога</button>
             <button v-else type="button" class="btn-ghost" :disabled="busy" @click="setHidden(false)">Показывать в каталоге</button>
           </div>
+          <label v-if="info.has('preorder')" class="flex cursor-pointer items-center justify-between gap-3 rounded-2xl bg-wine-50/60 px-4 py-3 dark:bg-night-line/60">
+            <span class="min-w-0"><span class="block text-sm font-medium">Показывать в предзаказе</span>
+              <span class="block text-xs muted">Выключите, если позицию больше не возят</span></span>
+            <input type="checkbox" class="toggle" :checked="!p.no_preorder" :disabled="busy" @change="setPreorder(($event.target as HTMLInputElement).checked)" />
+          </label>
         </form>
       </div>
 

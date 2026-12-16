@@ -2,6 +2,10 @@
 // Набор линейных иконок (stroke), без внешних зависимостей
 const props = defineProps<{ name: string; size?: number }>()
 const P: Record<string, string> = {
+  'arrow-down': 'M12 5v14M6 13l6 6 6-6',
+  bolt: 'M13 3 5 14h6l-1 7 8-11h-6z',
+  bell: 'M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0',
+  history: 'M3 12a9 9 0 1 0 3-6.7M3 4v4h4M12 8v4l3 2',
   home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z',
   grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   bag: 'M6 7h12l1 13H5zM9 7V6a3 3 0 0 1 6 0v1',

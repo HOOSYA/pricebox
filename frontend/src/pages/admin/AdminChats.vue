@@ -149,7 +149,7 @@ const current = computed(() => list.value.find((c) => c.customer.id === cid.valu
             <Icon name="list" :size="16" />Заказы<span v-if="activeOrders.length" class="rounded-full bg-wine-700 px-1.5 text-[11px] text-white">{{ activeOrders.length }}</span>
           </button>
         </header>
-        <ChatThread class="min-h-0 flex-1" staff :customer-id="cid" :orders="activeOrders" :default-order="detail?.default_order ?? null" @open-order="(id) => (drawer = id)" @read="loadList()" />
+        <ChatThread class="min-h-0 flex-1" staff :customer-id="cid" :client-name="detail?.customer?.name" :orders="activeOrders" :default-order="detail?.default_order ?? null" @open-order="(id) => (drawer = id)" @read="loadList()" />
       </section>
       <section v-else class="hidden place-items-center lg:grid">
         <div class="max-w-sm px-6 text-center">

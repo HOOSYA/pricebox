@@ -13,6 +13,7 @@ export default defineConfig({
       includeAssets: ['icon.svg'],
       manifest: false, // название и цвет компании — /api/public/manifest
       workbox: {
+        importScripts: ['push-sw.js'], // push-уведомления: показ и переход по нажатию
         skipWaiting: true,
         clientsClaim: true,
         cleanupOutdatedCaches: true,

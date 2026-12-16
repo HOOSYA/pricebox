@@ -52,7 +52,7 @@ def _brief(p: Product, pi: PriceItem | None) -> dict:
     return {
         "id": p.id, "title": p.title, "kind": p.kind, "variety": p.variety, "country": p.country, "color": p.color,
         "stem_length_cm": p.stem_length_cm, "pack_qty": p.pack_qty, "is_active": p.is_active, "hidden": p.hidden,
-        "in_price": pi is not None, "price": float(pack_price(pi)) if pi and pack_price(pi) is not None else None,
+        "no_preorder": p.no_preorder, "in_price": pi is not None, "price": float(pack_price(pi)) if pi and pack_price(pi) is not None else None,
         "price_per_stem": float(pi.price_per_stem) if pi and pi.price_per_stem is not None else None,
         "image": _img_out(img) if img else None, "photos": len([i for i in p.images if not i.is_placeholder]),
         "category_ids": [c.category_id for c in p.category_links], "updated_at": p.updated_at,
@@ -176,6 +176,7 @@ class ProductPatch(BaseModel):
     attributes: dict[str, str] | None = None
     category_ids: list[int] | None = Field(default=None, max_length=10)
     hidden: bool | None = None
+    no_preorder: bool | None = None  # не показывать в предзаказе
     unlock: list[str] | None = None  # вернуть полю обновление из прайса
 
 
@@ -226,6 +227,9 @@ async def patch_product(pid: int, body: ProductPatch, request: Request, db: DB, 
     if body.hidden is not None and body.hidden != p.hidden:
         p.hidden = body.hidden
         changed["hidden"] = body.hidden
+    if body.no_preorder is not None and body.no_preorder != p.no_preorder:
+        p.no_preorder = body.no_preorder
+        changed["no_preorder"] = body.no_preorder
     if body.unlock:
         locked -= set(body.unlock)
     p.locked_fields = sorted(locked)

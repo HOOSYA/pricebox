@@ -107,6 +107,13 @@ interface EditLine { id?: number; product_id?: number; title: string; qty: numbe
 const editing = ref(false)
 const lines = ref<EditLine[]>([])
 const editComment = ref('')
+// Скидка на заказ (не больше потолка магазина, по умолчанию 15%); «и для клиента» — на его будущие заказы
+const disc = reactive({ open: false, pct: 0, forCustomer: false })
+function openDiscount() { Object.assign(disc, { open: true, pct: o.value?.discount_pct ?? 0, forCustomer: false }) }
+async function saveDiscount() {
+  const ok = await run(() => adminApi(`/admin/orders/${props.id}/discount`, { method: 'PUT', body: { discount_pct: Number(disc.pct) || 0, for_customer: disc.forCustomer } }), 'Скидка сохранена')
+  if (ok) disc.open = false
+}
 function openEdit() {
   lines.value = (o.value!.items ?? []).map((it) => ({ id: it.id, title: it.title, qty: it.qty, unit_price: it.unit_price, orig_price: it.unit_price, image: it.image }))
   editComment.value = ''
@@ -198,6 +205,7 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
     <header class="mt-3 flex flex-wrap items-center gap-3">
       <h1 class="h-serif text-2xl sm:text-3xl">Заказ №{{ o.number }}</h1>
       <span class="rounded-full px-3 py-1 text-xs font-semibold" :class="ORDER_STATUS[o.status].cls">{{ ORDER_STATUS[o.status].label }}</span>
+      <span v-if="o.kind === 'preorder'" class="rounded-full bg-sky-100 px-3 py-1 text-xs font-semibold text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">Предзаказ</span>
       <span class="text-sm muted">{{ dateTime(o.created_at) }}<template v-if="o.manager"> · 👤 {{ o.manager }}</template></span>
       <span v-if="o.rating" class="rounded-full px-2.5 py-1 text-xs font-bold" :class="o.rating <= 3 ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-100'"
         :title="o.rating_comment || 'Оценка клиента'">★ {{ o.rating }}/5</span>
@@ -245,7 +253,9 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
                 <img v-if="it.image" :src="it.image" alt="" class="h-12 w-10 shrink-0 rounded-xl object-cover" loading="lazy" />
                 <div class="min-w-0 flex-1">
                   <p class="text-sm font-medium leading-snug" :class="it.status === 'removed' ? 'line-through' : ''">{{ it.title }}</p>
-                  <p class="text-xs tabular-nums muted">{{ it.qty }} × {{ money(it.unit_price) }}<template v-if="it.pack_qty && it.pack_qty > 1"> · по {{ it.pack_qty }} шт. ({{ it.qty * it.pack_qty }} шт.)</template></p>
+                  <p v-if="!it.product_id && !it.image && !+it.unit_price" class="text-xs muted">
+                    <span class="mr-1 rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">своя</span>{{ it.qty }} {{ it.price_unit === 'piece' ? 'шт.' : 'упак.' }} · цена — через «Редактировать»</p>
+                  <p v-else class="text-xs tabular-nums muted">{{ it.qty }} × {{ money(it.unit_price) }}<template v-if="it.pack_qty && it.pack_qty > 1"> · по {{ it.pack_qty }} шт. ({{ it.qty * it.pack_qty }} шт.)</template></p>
                   <p v-if="it.status && it.status !== 'ok'" class="mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold" :class="ITEM_STATUS[it.status].cls">
                     {{ ITEM_STATUS[it.status].label }}<template v-if="it.status === 'replace' && it.replacement"> → «{{ it.replacement.title }}», ждём клиента</template><template v-if="it.status === 'replaced' && it.replacement?.original_title"> · было «{{ it.replacement.original_title }}»</template><template v-if="it.status_note && !['replace', 'replaced'].includes(it.status)"> · {{ it.status_note }}</template>
                   </p>
@@ -254,8 +264,23 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
                 <button v-if="o.editable" class="-mr-2 grid h-9 w-9 shrink-0 place-items-center rounded-full muted hover:bg-wine-50 dark:hover:bg-night-line" aria-label="Наличие, замена, убрать" @click.stop="openItem(it)"><Icon name="more" :size="18" /></button>
               </li>
             </ul>
-            <div class="mt-2 flex items-baseline justify-between border-t border-wine-100 pt-3 dark:border-night-line">
-              <span class="text-sm muted">Итого</span><span class="text-2xl font-bold tabular-nums">{{ money(o.total) }}</span>
+            <div class="mt-2 space-y-1.5 border-t border-wine-100 pt-3 dark:border-night-line">
+              <p v-if="o.discount_pct" class="flex justify-between text-sm"><span class="muted">Сумма</span><span class="tabular-nums">{{ money(o.subtotal ?? o.total) }}</span></p>
+              <div class="flex items-center justify-between gap-3 text-sm">
+                <button v-if="o.editable && !disc.open" class="inline-flex items-center gap-1 font-semibold text-wine-700 dark:text-wine-300" @click="openDiscount">
+                  <Icon name="edit" :size="14" />{{ o.discount_pct ? `Скидка ${o.discount_pct}%` : 'Сделать скидку' }}</button>
+                <span v-else-if="o.discount_pct" class="text-emerald-700 dark:text-emerald-400">Скидка {{ o.discount_pct }}%</span>
+                <span v-if="o.discount_pct && !disc.open" class="tabular-nums text-emerald-700 dark:text-emerald-400">−{{ money((o.subtotal ?? o.total) - o.total) }}</span>
+              </div>
+              <form v-if="disc.open" class="rounded-2xl bg-wine-50/70 p-3 dark:bg-night-line/60" @submit.prevent="saveDiscount">
+                <div class="flex items-center gap-2">
+                  <label class="relative w-28 shrink-0"><input v-model.number="disc.pct" type="number" inputmode="decimal" min="0" max="15" step="0.5" class="input h-10 pr-8 text-right" /><span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm muted">%</span></label>
+                  <button class="btn-primary h-10 flex-1 px-3 text-sm" :disabled="busy">Применить</button>
+                  <button type="button" class="btn-ghost h-10 w-10 shrink-0 p-0" aria-label="Отмена" @click="disc.open = false"><Icon name="x" :size="16" /></button>
+                </div>
+                <label class="mt-2 flex items-center gap-2 text-xs"><input v-model="disc.forCustomer" type="checkbox" class="h-4 w-4 accent-wine-700" />И для следующих заказов этого клиента</label>
+              </form>
+              <p class="flex items-baseline justify-between"><span class="text-sm muted">Итого</span><span class="text-2xl font-bold tabular-nums">{{ money(o.total) }}</span></p>
             </div>
             <p v-if="o.editable" class="mt-1 text-xs muted lg:hidden">Нажмите на позицию: нет в наличии, замена, убрать</p>
           </template>

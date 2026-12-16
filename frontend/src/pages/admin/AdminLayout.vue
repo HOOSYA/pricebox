@@ -21,6 +21,7 @@ const NAV = [
   { to: '/admin/chats', label: 'Чаты', icon: 'chat', chats: true, perm: ['orders'] },
   { to: '/admin/customers', label: 'Клиенты', icon: 'users', perm: ['orders'], pending: true },
   { to: '/admin/supply', label: 'Закупка', icon: 'truck', perm: ['supply', 'items'], module: 'supply' },
+  { to: '/admin/preorder', label: 'Предзаказ', icon: 'calendar', perm: ['preorder'], module: 'preorder' },
   { to: '/admin/mailing', label: 'Рассылка', icon: 'mail', perm: ['mailing'], module: 'mailing' },
   { to: '/admin/catalog', label: 'Каталог', icon: 'grid' },
   { to: '/admin/prices', label: 'Актуальный прайс', icon: 'box' },

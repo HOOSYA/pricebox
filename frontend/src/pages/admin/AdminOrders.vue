@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useInfo } from '@/stores/info'
 import { useRoute, useRouter } from 'vue-router'
 import { adminApi, downloadAdmin, salesStaff, team as loadTeam, type OrderList, type Team } from '@/api/admin'
 import { ORDER_STATUS, type OrderStatus } from '@/api/types'
@@ -9,6 +10,7 @@ import { callTo, telHref } from '@/composables/telegram'
 import { useLive } from '@/composables/live'
 import OrdersBoard from '@/components/admin/OrdersBoard.vue'
 
+const info = useInfo()
 const route = useRoute()
 const router = useRouter()
 const WORK: OrderStatus[] = ['accepted', 'processing', 'awaiting', 'assembled']
@@ -17,9 +19,11 @@ const TABS: { key: string; label: string; statuses: OrderStatus[] }[] = [
   { key: 'new', label: 'Новые', statuses: ['new'] },
   { key: 'work', label: 'В работе', statuses: WORK },
   { key: 'claim', label: 'Претензии', statuses: [] },
+  { key: 'pre', label: 'Предзаказы', statuses: [] },
   ...(['accepted', 'processing', 'awaiting', 'assembled', 'done', 'cancelled'] as OrderStatus[]).map((s) => ({ key: s, label: ORDER_STATUS[s].label, statuses: [s] })),
 ]
-const visibleTabs = computed(() => TABS.filter((t) => t.key !== 'claim' || f.tab === 'claim' || (data.value?.claims ?? 0) > 0))
+const visibleTabs = computed(() => TABS.filter((t) => (t.key !== 'claim' || f.tab === 'claim' || (data.value?.claims ?? 0) > 0)
+  && (t.key !== 'pre' || info.has('preorder') || f.tab === 'pre')))
 // Телефон: дата и менеджер — под кнопкой «Фильтры», чтобы список заказов был виден сразу
 const showF = ref(false)
 // Вид: список или доска по статусам (запоминается на этом устройстве)
@@ -43,7 +47,7 @@ const error = ref('')
 const PAGE = 30
 
 const statuses = computed(() => TABS.find((t) => t.key === f.tab)?.statuses ?? [])
-const query = () => ({ status: statuses.value, claim: f.tab === 'claim' || undefined, q: f.q.trim() || undefined, date_from: f.date_from || undefined, date_to: f.date_to || undefined, customer_id: f.customer_id,
+const query = () => ({ status: statuses.value, claim: f.tab === 'claim' || undefined, kind: f.tab === 'pre' ? 'preorder' : undefined, q: f.q.trim() || undefined, date_from: f.date_from || undefined, date_to: f.date_to || undefined, customer_id: f.customer_id,
   mine: f.who === 'mine' || undefined, unassigned: f.who === 'none' || undefined, manager_id: /^\d+$/.test(f.who) ? f.who : undefined })
 const tabCount = (t: (typeof TABS)[number]) => {
   const c = data.value?.counts
@@ -143,7 +147,7 @@ const tgLink = (o: OrderList['items'][number]) => o.telegram?.username ? `https:
           <td class="px-4 py-3 font-semibold tabular-nums">{{ o.number }}</td>
           <td class="whitespace-nowrap px-4 py-3 muted">{{ dateTime(o.created_at) }}</td>
           <td class="px-4 py-3">
-            <p class="font-medium">{{ o.contact.name }}<span v-if="o.unread" class="ml-1 rounded-full bg-wine-700 px-1.5 py-0.5 text-[10px] font-bold text-white">💬 {{ o.unread }}</span><span v-if="o.problems" class="ml-1 rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-900/40 dark:text-red-200">⚠ {{ o.problems }}</span><span v-if="o.decisions" class="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800 dark:bg-violet-900/40 dark:text-violet-200">ждём клиента</span><span v-if="o.claim_status === 'open'" class="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">претензия</span><span v-if="o.rating" class="ml-1 whitespace-nowrap text-[11px] font-semibold" :class="o.rating <= 3 ? 'text-red-600 dark:text-red-300' : 'text-amber-600 dark:text-amber-300'">★ {{ o.rating }}</span></p>
+            <p class="font-medium">{{ o.contact.name }}<span v-if="o.kind === 'preorder'" class="ml-1 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">предзаказ</span><span v-if="o.unread" class="ml-1 rounded-full bg-wine-700 px-1.5 py-0.5 text-[10px] font-bold text-white">💬 {{ o.unread }}</span><span v-if="o.problems" class="ml-1 rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-900/40 dark:text-red-200">⚠ {{ o.problems }}</span><span v-if="o.decisions" class="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800 dark:bg-violet-900/40 dark:text-violet-200">ждём клиента</span><span v-if="o.claim_status === 'open'" class="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">претензия</span><span v-if="o.rating" class="ml-1 whitespace-nowrap text-[11px] font-semibold" :class="o.rating <= 3 ? 'text-red-600 dark:text-red-300' : 'text-amber-600 dark:text-amber-300'">★ {{ o.rating }}</span></p>
             <p class="text-xs muted">{{ o.contact.company }}<template v-if="o.telegram?.username"> · @{{ o.telegram.username }}</template></p>
             <p v-if="tm?.me.senior" class="text-[11px]" :class="o.manager ? 'text-sky-700 dark:text-sky-300' : 'text-amber-700 dark:text-amber-300'">{{ o.manager ? '👤 ' + o.manager : 'без менеджера' }}</p>
             <p v-if="o.comment" class="mt-0.5 line-clamp-1 max-w-xs text-xs italic muted">«{{ o.comment }}»</p>
@@ -167,7 +171,7 @@ const tgLink = (o: OrderList['items'][number]) => o.telegram?.username ? `https:
           <p class="font-semibold">№{{ o.number }} <span class="text-sm font-normal muted">· {{ dateTime(o.created_at) }}</span></p>
           <span class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold" :class="ORDER_STATUS[o.status].cls">{{ ORDER_STATUS[o.status].label }}</span>
         </div>
-        <p class="mt-1 text-sm">{{ o.contact.name }}<span v-if="o.contact.company" class="muted"> · {{ o.contact.company }}</span><span v-if="o.unread" class="ml-1 rounded-full bg-wine-700 px-1.5 py-0.5 text-[10px] font-bold text-white">💬 {{ o.unread }}</span><span v-if="o.problems" class="ml-1 rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-900/40 dark:text-red-200">⚠ {{ o.problems }}</span><span v-if="o.decisions" class="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800 dark:bg-violet-900/40 dark:text-violet-200">ждём клиента</span><span v-if="o.claim_status === 'open'" class="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">претензия</span><span v-if="o.rating" class="ml-1 whitespace-nowrap text-[11px] font-semibold" :class="o.rating <= 3 ? 'text-red-600 dark:text-red-300' : 'text-amber-600 dark:text-amber-300'">★ {{ o.rating }}</span></p>
+        <p class="mt-1 text-sm">{{ o.contact.name }}<span v-if="o.contact.company" class="muted"> · {{ o.contact.company }}</span><span v-if="o.kind === 'preorder'" class="ml-1 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">предзаказ</span><span v-if="o.unread" class="ml-1 rounded-full bg-wine-700 px-1.5 py-0.5 text-[10px] font-bold text-white">💬 {{ o.unread }}</span><span v-if="o.problems" class="ml-1 rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-900/40 dark:text-red-200">⚠ {{ o.problems }}</span><span v-if="o.decisions" class="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800 dark:bg-violet-900/40 dark:text-violet-200">ждём клиента</span><span v-if="o.claim_status === 'open'" class="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">претензия</span><span v-if="o.rating" class="ml-1 whitespace-nowrap text-[11px] font-semibold" :class="o.rating <= 3 ? 'text-red-600 dark:text-red-300' : 'text-amber-600 dark:text-amber-300'">★ {{ o.rating }}</span></p>
         <p v-if="tm?.me.senior" class="text-[11px]" :class="o.manager ? 'text-sky-700 dark:text-sky-300' : 'text-amber-700 dark:text-amber-300'">{{ o.manager ? '👤 ' + o.manager : 'без менеджера' }}</p>
         <p class="mt-1 text-sm tabular-nums"><b>{{ money(o.total) }}</b> <span class="muted">· {{ o.positions }} поз.</span></p>
       </RouterLink>

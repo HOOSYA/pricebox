@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { adminApi, STATUS_LABEL, type AdminOrder, type PriceStats, type PriceVersion } from '@/api/admin'
+import { adminApi, STATUS_LABEL, type AdminOrder, type LostCustomer, type PriceStats, type PriceVersion } from '@/api/admin'
 import { ORDER_STATUS } from '@/api/types'
-import { dateTime, money } from '@/api/format'
+import { dateTime, money, plural } from '@/api/format'
 import Icon from '@/components/Icon.vue'
 import ManagerRatings from '@/components/admin/ManagerRatings.vue'
 import { useInfo } from '@/stores/info'
@@ -19,6 +19,8 @@ interface Dash {
   daily: { date: string; orders: number; amount: number }[]
   recent: AdminOrder[]
   senior: Senior | null
+  lost?: LostCustomer[]
+  preorder?: { open: boolean; closes_at: string | null; next_open: string | null; orders: number } | null
 }
 interface Period { orders: number; amount: number; avg: number; cancelled: number; new_customers: number; buyers: number }
 interface Senior {
@@ -30,6 +32,7 @@ const d = ref<Dash | null>(null)
 const error = ref('')
 onMounted(async () => { try { d.value = await adminApi<Dash>('/admin/dashboard') } catch (e) { error.value = (e as Error).message } })
 
+const preWhen = (iso: string | null) => iso ? new Date(iso).toLocaleString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
 const draft = computed(() => d.value?.last_import && ['review', 'mapping', 'parsing'].includes(d.value.last_import.status) ? d.value.last_import : null)
 const maxDay = computed(() => Math.max(1, ...(d.value?.daily.map((x) => x.amount) ?? [1])))
 const weekday = (iso: string) => new Date(iso + 'T00:00').toLocaleDateString('ru-RU', { weekday: 'short' })
@@ -58,6 +61,16 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
   </RouterLink>
 
   <template v-if="d">
+    <RouterLink v-if="d.preorder" to="/admin/preorder" class="card mt-6 flex items-center gap-4 p-4 sm:p-5"
+      :class="d.preorder.open ? 'ring-1 ring-emerald-300 dark:ring-emerald-800' : ''">
+      <span class="grid h-11 w-11 shrink-0 place-items-center rounded-2xl" :class="d.preorder.open ? 'bg-emerald-600 text-white' : 'bg-wine-50 text-wine-700 dark:bg-night-line dark:text-wine-200'"><Icon name="calendar" :size="20" /></span>
+      <div class="min-w-0 flex-1">
+        <p class="font-semibold">{{ d.preorder.open ? 'Идёт предзаказ' : 'Предзаказ закрыт' }}<span v-if="d.preorder.open" class="font-normal muted"> · {{ d.preorder.orders }} {{ plural(d.preorder.orders, 'заказ', 'заказа', 'заказов') }}</span></p>
+        <p class="truncate text-sm muted">{{ d.preorder.open ? (d.preorder.closes_at ? `до ${preWhen(d.preorder.closes_at)}` : 'открыт вручную') : (d.preorder.next_open ? `откроется ${preWhen(d.preorder.next_open)}` : 'расписание не задано') }}</p>
+      </div>
+      <Icon name="chevron" class="shrink-0 muted" />
+    </RouterLink>
+
     <section class="mt-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
       <RouterLink to="/admin/orders" class="card p-5 transition hover:shadow-lift">
         <p class="text-sm muted">Заказов сегодня</p>
@@ -193,6 +206,23 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
         </ol>
       </div>
     </div>
+  </section>
+
+  <!-- Постоянные клиенты, которые давно не заказывали -->
+  <section v-if="d?.lost?.length" class="card mt-6 p-5">
+    <div class="flex items-baseline justify-between gap-3">
+      <p class="font-semibold">Давно не заказывали</p>
+      <RouterLink to="/admin/customers?tab=lost" class="text-sm font-semibold text-wine-700 dark:text-wine-300">Все</RouterLink>
+    </div>
+    <ul class="mt-2 divide-y divide-wine-50 dark:divide-night-line">
+      <li v-for="c in d.lost" :key="c.id" class="flex items-center gap-3 py-2.5">
+        <RouterLink :to="`/admin/customers/${c.id}`" class="min-w-0 flex-1">
+          <p class="truncate text-sm font-medium">{{ c.name || 'Без имени' }}<span v-if="c.company" class="muted"> · {{ c.company }}</span></p>
+          <p class="text-xs muted">молчит {{ c.days_since }} дн. · обычно раз в {{ c.usual_days }} дн. · {{ money(c.spent) }}</p>
+        </RouterLink>
+        <RouterLink :to="`/admin/chats/${c.id}`" class="btn-ghost h-9 shrink-0 px-3 text-sm"><Icon name="chat" :size="16" /><span class="hidden sm:inline">Написать</span></RouterLink>
+      </li>
+    </ul>
   </section>
 
   <ManagerRatings v-if="info.has('feedback')" />

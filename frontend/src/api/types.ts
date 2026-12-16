@@ -14,9 +14,13 @@ export interface Product {
   price_unit: PriceUnit
   price_per_stem: number | null
   price_per_pack: number | null
-  /** Цены скрыты: включено одобрение регистраций, а аккаунт ещё не одобрен (или гость) */
-  price_hidden?: boolean
+  /** Цены скрыты: access — одобрение регистраций (аккаунт не одобрен или гость), preorder — в предзаказе цен нет */
+  price_hidden?: boolean | 'access' | 'preorder'
   is_new: boolean
+  /** Подешевело: цена за упаковку в прошлом прайсе */
+  prev_price?: number | null
+  /** Снова в продаже после перерыва */
+  is_back?: boolean
   category_ids: number[]
   image: ProductImage | null
   attributes: Record<string, unknown>
@@ -48,6 +52,8 @@ export interface PublicInfo {
     arrival_date: string | null
     items: number
     new_items: number
+    cheaper?: number
+    back?: number
   }
 }
 
@@ -58,6 +64,8 @@ export interface Customer {
   access?: 'approved' | 'pending' | 'rejected'
   contacts?: Contact[]
   staff_role?: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing' | null
+  /** Персональная скидка, % — применяется к сумме заказа */
+  discount_pct?: number
 }
 
 export interface Providers {
@@ -124,6 +132,10 @@ export interface ChatOrder { id: number; number: number; status: OrderStatus }
 export interface Order {
   id: number; number: number; status: OrderStatus; status_label: string; created_at: string; updated_at: string
   total: number; contact: { name?: string; phone?: string; company?: string | null; email?: string | null }
+  /** Сумма позиций без скидки и скидка, % */
+  subtotal?: number; discount_pct?: number
+  /** order — обычный заказ, preorder — предзаказ */
+  kind?: 'order' | 'preorder'; preorder_round?: string | null
   comment: string | null; desired_date: string | null; customer_id: number; positions: number
   telegram: { id: string; username: string | null } | null
   decisions?: number; problems?: number; unread?: number

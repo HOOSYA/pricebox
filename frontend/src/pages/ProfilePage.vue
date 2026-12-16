@@ -10,6 +10,7 @@ import Icon from '@/components/Icon.vue'
 import AccessBanner from '@/components/AccessBanner.vue'
 import AccountMethods from '@/components/auth/AccountMethods.vue'
 import NotifySettings from '@/components/auth/NotifySettings.vue'
+import AppCard from '@/components/auth/AppCard.vue'
 import { useLive } from '@/composables/live'
 
 const auth = useAuth()
@@ -69,6 +70,8 @@ const ROLE: Record<string, string> = { developer: 'разработчик', owne
         <div class="min-w-0 flex-1">
           <h1 class="h-serif truncate text-3xl">{{ auth.customer.name || 'Профиль' }}</h1>
           <p class="truncate text-sm muted">{{ [auth.customer.email, auth.customer.phone, auth.customer.company].filter(Boolean).join(' · ') || 'Заполните контакты для заказов' }}</p>
+          <p v-if="auth.customer.discount_pct" class="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300">
+            Ваша скидка {{ Number(auth.customer.discount_pct) }}% на все заказы</p>
         </div>
         <button class="btn-ghost hidden h-10 px-4 text-sm lg:inline-flex" @click="logout"><Icon name="logout" :size="18" />Выйти</button>
       </header>
@@ -90,7 +93,7 @@ const ROLE: Record<string, string> = { developer: 'разработчик', owne
               <li v-for="o in orders" :key="o.id">
                 <RouterLink :to="`/orders/${o.id}`" class="flex items-center gap-3 px-4 py-3 transition hover:bg-wine-50/50 dark:hover:bg-night-line/40 lg:px-5 lg:py-4">
                   <div class="min-w-0 flex-1">
-                    <p class="text-sm font-semibold">№{{ o.number }} <span class="font-normal muted">· {{ dateTime(o.created_at) }}</span></p>
+                    <p class="text-sm font-semibold"><span v-if="o.kind === 'preorder'" class="mr-1 rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">Предзаказ</span>№{{ o.number }} <span class="font-normal muted">· {{ dateTime(o.created_at) }}</span></p>
                     <p class="mt-0.5 text-xs muted">{{ o.positions }} поз. · {{ money(o.total) }}</p>
                     <p v-if="o.decisions" class="mt-1 text-xs font-semibold text-violet-700 dark:text-violet-300">Нужно ваше решение по замене</p>
                     <p v-if="o.unread" class="mt-1 text-xs font-semibold text-wine-700 dark:text-wine-300">💬 Новых сообщений: {{ o.unread }}</p>
@@ -120,6 +123,7 @@ const ROLE: Record<string, string> = { developer: 'разработчик', owne
             <button class="btn-primary w-full" :disabled="busy">Сохранить</button>
           </form>
           <AccountMethods />
+          <AppCard />
           <NotifySettings />
           <ThemeCard />
           <button class="btn-ghost mt-4 w-full lg:hidden" @click="logout"><Icon name="logout" :size="18" />Выйти</button>

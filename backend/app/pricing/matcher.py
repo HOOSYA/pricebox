@@ -89,6 +89,11 @@ def score(parsed: Parsed, code: str | None, p: ProductRef) -> tuple[int, dict]:
     if not line_ok:
         s = min(s, 79)  # другая линейка поставщика («экуанрос» / «стар розес») — только ручное решение
     hard = species_ok and parsed.species and length_ok and line_ok and variety >= 95 and a
+    # Название слово в слово, та же длина и фасовка — тот же товар и без справочника видов
+    exact = parsed.name_norm and parsed.name_norm == p.name_norm and length_ok and line_ok and pack == 100
+    if exact:
+        r["name"] = "exact"
+        return 98, r
     if not hard:
         s = min(s, 94)
     return int(round(min(s, 98))), r  # 100 — только запомненное решение, 99 — тот же код

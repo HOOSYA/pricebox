@@ -70,6 +70,8 @@ def recipients(tenant: Tenant, staff: list[StaffUser]) -> list[str]:
 
 def order_text(o: Order, tg_user: dict | None, *, v: dict, title: str = "НОВЫЙ ЗАКАЗ") -> str:
     c = o.contact or {}
+    if o.kind == "preorder":
+        title = title.replace("ЗАКАЗ", "ПРЕДЗАКАЗ")
     head = [f"🧾 <b>{esc(title)} №{o.number}</b>", ""]
     head.append(f"Клиент: {esc(c.get('name') or '—')}")
     if c.get("phone"):
@@ -81,7 +83,10 @@ def order_text(o: Order, tg_user: dict | None, *, v: dict, title: str = "НОВ�
                                     else f'<a href="tg://user?id={esc(tg_user["id"])}">написать</a>'))
     if o.desired_date:
         head.append(f"Желаемая дата: {fmt_date(o.desired_date)}")
-    tail = ["", f"<b>Итого: {money(o.total)}</b>"]
+    tail = [""]
+    if o.discount_pct:
+        tail.append(f"Сумма: {money(o.subtotal if o.subtotal is not None else o.total)} · скидка {float(o.discount_pct):g}%")
+    tail.append(f"<b>Итого: {money(o.total)}</b>")
     if o.comment:
         tail += ["", f"Комментарий: {esc(o.comment)}"]
     tail += ["", f"Статус: <b>{ORDER_STATUSES.get(o.status, o.status)}</b>"]
@@ -90,7 +95,12 @@ def order_text(o: Order, tg_user: dict | None, *, v: dict, title: str = "НОВ�
     lines = ["", "Состав заказа:"]
     budget = MAX_TEXT - len("\n".join(head + tail)) - 60
     for i, it in enumerate(items, 1):
-        line = f"{i}. {esc(it.title)} — {it.qty} {unit_word(it.price_unit, it.pack_qty, it.qty, v)} × {money(it.unit_price)}"
+        if it.product_id is None and not it.image_key and it.price_unit in ("pack", "piece"):  # своя позиция клиента
+            word = "упак." if it.price_unit == "pack" else "шт."
+        else:
+            word = unit_word(it.price_unit, it.pack_qty, it.qty, v)
+        price = f" × {money(it.unit_price)}" if it.unit_price else " · цена не указана"
+        line = f"{i}. {esc(it.title)} — {it.qty} {word}{price}"
         if budget - len(line) - 1 < 0:
             rest = len(items) - i + 1
             lines.append(f"… и ещё {rest} {plural(rest, 'позиция', 'позиции', 'позиций')} — полный состав в админке")
@@ -192,14 +202,22 @@ async def client_targets(db: AsyncSession, customer_id: int, event: str) -> list
 
 
 async def send_client(db: AsyncSession, tenant_id: int, targets: list[dict], key: str, kind: str, ref_id: int,
-                      text: str, markup: dict | None) -> bool:
-    """Отправить клиенту во все мессенджеры. key — основа ключа защиты от повторов (+ мессенджер)."""
+                      text: str, markup: dict | None, customer_id: int | None = None) -> bool:
+    """Отправить клиенту во все мессенджеры и push на его устройства (сайт как приложение).
+    key — основа ключа защиты от повторов (+ мессенджер)."""
     retry = False
     for t in targets:
         entry = await _claim(db, tenant_id, f"{key}:{t['key']}", t["id"], kind, ref_id,
                              channel="max" if t["prov"] == "max" else "telegram")
         if entry:
             retry |= await _send(db, entry, text, markup, bot=t["bot"])
+    if customer_id:
+        from app.notify import push
+
+        try:
+            await push.send_customer(db, tenant_id, customer_id, key, text, push.url_from(markup))
+        except Exception:  # noqa: BLE001 — push не должен ломать уведомления в мессенджеры
+            log.exception("push клиенту %s не отправлен", customer_id)
     return retry
 
 
@@ -268,13 +286,15 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
             entry = await _claim(db, tenant.id, f"t{tenant.id}:order:{o.id}:{kind}:{chat}", chat, log_kind, o.id)
             if entry:
                 retry |= await _send(db, entry, text, order_buttons(o), bot="staff")
-        targets = await client_targets(db, o.customer_id, "orders") if kind == "new" else []
-        if targets:
-            msg = (f"Спасибо! Заказ <b>№{o.number}</b> на {money(o.total)} отправлен менеджеру.\n"
+        if kind == "new":
+            targets = await client_targets(db, o.customer_id, "orders")
+            what = "Предзаказ" if o.kind == "preorder" else "Заказ"
+            msg = (f"Спасибо! {what} <b>№{o.number}</b> на {money(o.total)} отправлен менеджеру.\n"
                    "Менеджер проверит наличие и свяжется с вами для подтверждения.")
             retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:new", "order_client", o.id, msg,
                                        {"inline_keyboard": [[{"text": "Мои заказы",
-                                                              "web_app": {"url": f"{settings.public_url.rstrip('/')}/profile"}}]]})
+                                                              "web_app": {"url": f"{settings.public_url.rstrip('/')}/orders/{o.id}"}}]]},
+                                       customer_id=o.customer_id)
         return retry
 
     if kind == "status":
@@ -298,9 +318,9 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
             if entry:
                 retry |= await _send(db, entry, text, markup, bot="staff")
         # Клиенту — только значимые для него статусы
-        targets = await client_targets(db, o.customer_id, "orders") \
-            if h.source != "customer" and h.to_status in ("accepted", "assembled", "done", "cancelled", "awaiting") else []
-        if targets:
+        relevant = h.source != "customer" and h.to_status in ("accepted", "assembled", "done", "cancelled", "awaiting")
+        targets = await client_targets(db, o.customer_id, "orders") if relevant else []
+        if relevant:
             if True:
                 kb = None
                 if h.to_status == "done" and not o.rating and modules.enabled(tenant, "feedback"):  # сразу просим оценку — одним нажатием в боте
@@ -313,7 +333,9 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
                 else:
                     text_c = texts.render(tenant, f"order.{h.to_status}", **ov)
                 retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:status:{h.id}", "order_client",
-                                           o.id, text_c, kb)
+                                           o.id, text_c, kb or {"inline_keyboard": [[{"text": "Открыть заказ", "web_app": {
+                                               "url": f"{settings.public_url.rstrip('/')}/orders/{o.id}"}}]]},
+                                           customer_id=o.customer_id)
         return retry
     return False
 
@@ -346,7 +368,7 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
         nonlocal retry
         targets = await client_targets(db, o.customer_id, event)
         retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:{kind}", "order_client", o.id,
-                                   text, client_kb)
+                                   text, client_kb, customer_id=o.customer_id)
 
     async def send(chats, text, kb, tag):
         nonlocal retry
@@ -521,4 +543,4 @@ async def notify_chat(db: AsyncSession, message_id: int) -> bool:
     name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
     kb = {"inline_keyboard": [[{"text": "Открыть чат", "web_app": {"url": f"{base}/chat"}}]]}
     return await send_client(db, tenant.id, await client_targets(db, c.id, "chat"), f"t{tenant.id}:chat:{m.id}", "chat_client",
-                             c.id, f"💬 <b>{esc(name)}</b>:\n\n{body}", kb)
+                             c.id, f"💬 <b>{esc(name)}</b>:\n\n{body}", kb, customer_id=c.id)

@@ -1,0 +1,219 @@
+"""Web Push: уведомления на телефон и компьютер без мессенджера (сайт, установленный как приложение).
+
+Шифрование — RFC 8291 (aes128gcm), подпись сервера — VAPID (RFC 8292, ES256). Ключи VAPID создаются
+при первом обращении и хранятся в настройках компании; закрытый ключ — зашифрованным (SECRETS_KEY).
+"""
+import base64
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import time
+from urllib.parse import urlsplit
+
+import httpx
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
+from sqlalchemy.orm.attributes import flag_modified
+
+from app.core import integrations
+from app.core.config import settings
+from app.core.deps import DB, CurrentTenant, OptCustomer, get_redis
+from app.models import PushSubscription, Tenant
+
+log = logging.getLogger("push")
+router = APIRouter(prefix="/api/push", tags=["push"])
+MAX_PER_CUSTOMER = 10
+
+
+def b64u(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def unb64u(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def _pub_bytes(key: ec.EllipticCurvePublicKey) -> bytes:
+    return key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+
+
+def vapid(tenant: Tenant) -> tuple[ec.EllipticCurvePrivateKey, str] | None:
+    """(закрытый ключ, открытый ключ base64url). Создаёт пару при первом вызове (нужен commit снаружи)."""
+    st = (tenant.settings or {}).get("push_vapid") or {}
+    try:
+        if st.get("private"):
+            priv = serialization.load_pem_private_key(integrations.decrypt(st["private"]).encode(), None)
+            return priv, st["public"]
+    except Exception:  # noqa: BLE001 — сменили SECRETS_KEY: подписки придётся оформить заново
+        log.warning("ключ VAPID не расшифровался — создаём новый")
+    priv = ec.generate_private_key(ec.SECP256R1())
+    pem = priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption()).decode()
+    pub = b64u(_pub_bytes(priv.public_key()))
+    tenant.settings = {**(tenant.settings or {}), "push_vapid": {"public": pub, "private": integrations.encrypt(pem)}}
+    flag_modified(tenant, "settings")
+    return priv, pub
+
+
+def _jwt(priv: ec.EllipticCurvePrivateKey, endpoint: str) -> str:
+    u = urlsplit(endpoint)
+    head = b64u(json.dumps({"typ": "JWT", "alg": "ES256"}).encode())
+    sub = settings.public_url.rstrip("/") if settings.public_url.startswith("https://") else "https://localhost"
+    body = b64u(json.dumps({"aud": f"{u.scheme}://{u.netloc}", "exp": int(time.time()) + 12 * 3600, "sub": sub}).encode())
+    r, s = decode_dss_signature(priv.sign(f"{head}.{body}".encode(), ec.ECDSA(hashes.SHA256())))
+    return f"{head}.{body}.{b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}"
+
+
+def _hmac(key: bytes, data: bytes) -> bytes:
+    return hmac.new(key, data, hashlib.sha256).digest()
+
+
+def encrypt(payload: bytes, p256dh: str, auth: str) -> bytes:
+    """RFC 8291: тело запроса aes128gcm (заголовок с солью и открытым ключом сервера + шифротекст)."""
+    ua_pub = unb64u(p256dh)
+    secret = unb64u(auth)
+    eph = ec.generate_private_key(ec.SECP256R1())
+    as_pub = _pub_bytes(eph.public_key())
+    shared = eph.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_pub))
+    prk_key = _hmac(secret, shared)
+    ikm = _hmac(prk_key, b"WebPush: info\x00" + ua_pub + as_pub + b"\x01")[:32]
+    salt = os.urandom(16)
+    prk = _hmac(salt, ikm)
+    cek = _hmac(prk, b"Content-Encoding: aes128gcm\x00\x01")[:16]
+    nonce = _hmac(prk, b"Content-Encoding: nonce\x00\x01")[:12]
+    ct = AESGCM(cek).encrypt(nonce, payload + b"\x02", None)
+    return salt + (4096).to_bytes(4, "big") + bytes([len(as_pub)]) + as_pub + ct
+
+
+async def _post(client: httpx.AsyncClient, sub: PushSubscription, priv, pub: str, data: dict) -> int:
+    body = encrypt(json.dumps(data, ensure_ascii=False).encode(), sub.p256dh, sub.auth)
+    r = await client.post(sub.endpoint, content=body, headers={
+        "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", "TTL": "86400",
+        "Urgency": "high", "Authorization": f"vapid t={_jwt(priv, sub.endpoint)}, k={pub}"})
+    return r.status_code
+
+
+def plain(html: str) -> str:
+    t = re.sub(r"<[^>]+>", "", html or "")
+    return t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&amp;", "&").strip()
+
+
+async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_html: str, url: str | None = None) -> int:
+    """Push на все устройства клиента. key — защита от повторной отправки (повтор задачи очереди)."""
+    subs = (await db.execute(select(PushSubscription).where(PushSubscription.customer_id == customer_id))).scalars().all()
+    if not subs:
+        return 0
+    if not await get_redis().set(f"push:{key}", 1, nx=True, ex=7 * 86400):
+        return 0
+    tenant = await db.get(Tenant, tenant_id)
+    keys = vapid(tenant)
+    if not keys:
+        return 0
+    priv, pub = keys
+    lines = plain(text_html).split("\n", 1)
+    data = {"title": lines[0][:120] or tenant.title, "body": (lines[1].strip() if len(lines) > 1 else "")[:400],
+            "url": url or "/", "tag": key.split(":")[0] + ":" + str(customer_id)}
+    sent = 0
+    async with httpx.AsyncClient(timeout=10) as client:
+        for s in subs:
+            try:
+                code = await _post(client, s, priv, pub, data)
+            except Exception as e:  # noqa: BLE001
+                log.info("push не отправлен: %s", e)
+                s.failed += 1
+                continue
+            if code in (404, 410):  # подписку отозвали — забываем устройство
+                await db.delete(s)
+            elif code >= 400:
+                s.failed += 1
+                log.info("push: ответ %s", code)
+            else:
+                sent += 1
+                s.failed = 0
+    await db.commit()
+    return sent
+
+
+def url_from(markup: dict | None) -> str | None:
+    """Ссылка «Открыть заказ / чат» из кнопок сообщения бота → куда вести по нажатию на push."""
+    for row in (markup or {}).get("inline_keyboard") or []:
+        for b in row:
+            u = (b.get("web_app") or {}).get("url") or b.get("url")
+            if u:
+                base = settings.public_url.rstrip("/")
+                return u[len(base):] or "/" if u.startswith(base) else u
+    return None
+
+
+# ---------------- API ----------------
+
+class SubIn(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=2000)
+    p256dh: str = Field(min_length=20, max_length=200)
+    auth: str = Field(min_length=8, max_length=100)
+    user_agent: str | None = Field(default=None, max_length=300)
+
+
+@router.get("/key")
+async def public_key(db: DB, tenant: CurrentTenant):
+    _, pub = vapid(tenant)
+    await db.commit()
+    return {"key": pub}
+
+
+@router.post("/subscribe")
+async def subscribe(body: SubIn, db: DB, tenant: CurrentTenant, customer: OptCustomer):
+    if not customer:
+        raise HTTPException(401, "Войдите, чтобы получать уведомления")
+    if not body.endpoint.startswith("https://"):
+        raise HTTPException(422, "Неверная подписка")
+    try:
+        if len(unb64u(body.p256dh)) != 65 or len(unb64u(body.auth)) != 16:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "Неверная подписка") from None
+    old = (await db.execute(select(PushSubscription).where(PushSubscription.endpoint == body.endpoint))).scalar_one_or_none()
+    if old:
+        await db.delete(old)
+        await db.flush()
+    db.add(PushSubscription(tenant_id=tenant.id, customer_id=customer.id, endpoint=body.endpoint,
+                            p256dh=body.p256dh, auth=body.auth, user_agent=body.user_agent))
+    # не больше MAX_PER_CUSTOMER устройств: старые подписки вытесняются
+    ids = (await db.execute(select(PushSubscription.id).where(PushSubscription.customer_id == customer.id)
+                            .order_by(PushSubscription.id.desc()).offset(MAX_PER_CUSTOMER - 1))).scalars().all()
+    if ids:
+        await db.execute(delete(PushSubscription).where(PushSubscription.id.in_(ids)))
+    await db.commit()
+    return {"ok": True}
+
+
+class UnsubIn(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=2000)
+
+
+@router.post("/unsubscribe")
+async def unsubscribe(body: UnsubIn, db: DB, customer: OptCustomer):
+    conds = [PushSubscription.endpoint == body.endpoint]
+    if customer:
+        conds.append(PushSubscription.customer_id == customer.id)
+    await db.execute(delete(PushSubscription).where(*conds))
+    await db.commit()
+    return {"ok": True}
+
+
+@router.post("/test")
+async def test(db: DB, tenant: CurrentTenant, customer: OptCustomer):
+    """Проверка: прислать push на все устройства клиента."""
+    if not customer:
+        raise HTTPException(401, "Требуется вход")
+    n = await send_customer(db, tenant.id, customer.id, f"test:{customer.id}:{int(time.time())}",
+                            f"{tenant.title}\nУведомления включены — сюда придут статусы заказов и ответы менеджера.", "/profile")
+    return {"sent": n}

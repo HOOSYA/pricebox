@@ -73,11 +73,14 @@ async def list_orders(
     status: list[str] = Query(default=[]), q: str | None = Query(None, max_length=100),
     date_from: date | None = None, date_to: date | None = None, customer_id: int | None = None,
     mine: bool = False, manager_id: int | None = None, unassigned: bool = False, claim: bool = False,
+    kind: str | None = Query(None, pattern="^(order|preorder)$"),
     limit: int = Query(30, ge=1, le=100), offset: int = Query(0, ge=0),
 ):
     conds = _order_filters(tenant.id, status, q, date_from, date_to, customer_id, staff, mine, manager_id, unassigned)
     if claim:
         conds.append(Order.claim_status == "open")
+    if kind:
+        conds.append(Order.kind == kind)
     total, amount = (await db.execute(select(func.count(), func.coalesce(func.sum(Order.total), 0)).where(*conds))).one()
     rows = (await db.execute(select(Order).where(*conds).order_by(Order.id.desc()).limit(limit).offset(offset))).scalars().all()
     tg = await service.telegram_of(db, list({o.customer_id for o in rows}))
@@ -233,9 +236,11 @@ async def edit_items(oid: int, body: ItemsIn, request: Request, db: DB, tenant: 
         else:
             raise HTTPException(422, "Укажите позицию")
     if new_wanted:
-        lines, missing = await service.price_lines(db, tenant, [(p, q) for p, q, _ in new_wanted])
+        fn = service.preorder_lines if o.kind == "preorder" else service.price_lines
+        lines, missing = await fn(db, tenant, [(p, q) for p, q, _ in new_wanted])
         if missing:
-            raise HTTPException(409, "Часть добавляемых товаров отсутствует в актуальном прайсе")
+            raise HTTPException(409, "Часть добавляемых товаров отсутствует в каталоге" if o.kind == "preorder"
+                                else "Часть добавляемых товаров отсутствует в актуальном прайсе")
         price_override = {p: up for p, _, up in new_wanted}
         existing_pids = {it.product_id: it for it in keep if it.product_id}
         for l in lines:
@@ -254,6 +259,35 @@ async def edit_items(oid: int, body: ItemsIn, request: Request, db: DB, tenant: 
                               source="admin", comment=body.comment or f"Изменён состав: {old_total:.2f} → {float(o.total):.2f} ₽"))
     await audit(db, tenant.id, staff.id, "order.items", "order", o.id,
                 {"before": before, "after": [(it.title, it.qty, float(it.unit_price)) for it in keep]}, request)
+    await db.commit()
+    await events.publish(o.tenant_id, o.customer_id, o.id, "items")
+    return await _order_detail(db, tenant, o)
+
+
+class DiscountIn(BaseModel):
+    discount_pct: Decimal = Field(ge=0, le=90)
+    for_customer: bool = False  # заодно сделать скидкой клиента (на будущие заказы)
+
+
+@router.put("/orders/{oid}/discount")
+async def set_order_discount(oid: int, body: DiscountIn, request: Request, db: DB, tenant: CurrentTenant, staff: SalesStaff):
+    """Скидка на заказ (%), не выше потолка магазина. Сумма пересчитывается, клиент видит её в заказе."""
+    o = await _order(db, tenant, oid, lock=True, staff=staff)
+    if o.status in service.CLOSED:
+        raise HTTPException(409, "Закрытый заказ не редактируется — сначала верните его в работу")
+    d = service.clamp_discount(tenant, body.discount_pct)
+    if d != body.discount_pct:
+        raise HTTPException(422, f"Скидка — не больше {service.max_discount(tenant):g}%")
+    old = float(o.discount_pct or 0)
+    o.discount_pct = d
+    service.recalc(o)
+    o.updated_at = service.utcnow()
+    if body.for_customer:
+        c = await db.get(Customer, o.customer_id)
+        c.discount_pct = d
+    db.add(OrderStatusHistory(order_id=o.id, from_status=o.status, to_status=o.status, staff_user_id=staff.id,
+                              source="admin", comment=f"Скидка {old:g}% → {float(d):g}%"))
+    await audit(db, tenant.id, staff.id, "order.discount", "order", o.id, {"from": old, "to": float(d)}, request)
     await db.commit()
     await events.publish(o.tenant_id, o.customer_id, o.id, "items")
     return await _order_detail(db, tenant, o)
@@ -413,6 +447,44 @@ async def list_customers(
     }
 
 
+# ---------------- Пропавшие клиенты ----------------
+LOST_MIN_DAYS = 10     # меньше этого не тревожимся, даже если клиент заказывает каждые 2 дня
+LOST_MAX_DAYS = 365    # совсем давние — уже не «пропали», а ушли
+
+
+async def lost_customers(db, tenant, staff: StaffUser, limit: int = 200) -> list[dict]:
+    """Клиенты, которые заказывали регулярно, но давно молчат: прошло больше двух их обычных интервалов
+    между заказами (и не меньше LOST_MIN_DAYS). Нужно хотя бы два заказа, чтобы знать «обычный» интервал."""
+    now = service.utcnow()
+    agg = (select(Order.customer_id.label("cid"), func.count().label("n"), func.min(Order.created_at).label("first"),
+                  func.max(Order.created_at).label("last"), func.sum(Order.total).label("spent"))
+           .where(Order.tenant_id == tenant.id, Order.status != "cancelled").group_by(Order.customer_id)
+           .having(func.count() >= 2).subquery())
+    staff_accounts = select(StaffUser.customer_id).where(StaffUser.tenant_id == tenant.id, StaffUser.customer_id.is_not(None))
+    rows = (await db.execute(
+        select(Customer, agg.c.n, agg.c.first, agg.c.last, agg.c.spent).join(agg, agg.c.cid == Customer.id)
+        .where(Customer.tenant_id == tenant.id, Customer.id.not_in(staff_accounts), *team.customer_scope(staff),
+               agg.c.last < now - timedelta(days=LOST_MIN_DAYS), agg.c.last > now - timedelta(days=LOST_MAX_DAYS)))).all()
+    mgr = await _staff_names(db, tenant)
+    out = []
+    for c, n, first, last, spent in rows:
+        usual = max(1.0, (last - first).total_seconds() / 86400 / (n - 1))
+        since = (now - last).total_seconds() / 86400
+        if since < max(LOST_MIN_DAYS, usual * 2):
+            continue
+        out.append({"id": c.id, "name": c.name, "company": c.company, "phone": c.phone, "orders": n,
+                    "spent": float(spent or 0), "last_order_at": last, "usual_days": round(usual),
+                    "days_since": int(since), "manager_id": c.manager_id, "manager": mgr.get(c.manager_id)})
+    out.sort(key=lambda x: -x["spent"])  # сначала те, кого терять дороже всего
+    return out[:limit]
+
+
+@router.get("/customers-lost")
+async def customers_lost(db: DB, tenant: CurrentTenant, staff: SalesStaff):
+    items = await lost_customers(db, tenant, staff)
+    return {"items": items, "total": len(items)}
+
+
 async def _customer(db, tenant, cid: int, staff: StaffUser | None = None) -> Customer:
     c = await db.get(Customer, cid)
     if not c or c.tenant_id != tenant.id or (staff and not team.can_see_customer(staff, c)):
@@ -445,6 +517,7 @@ async def _customer_detail(db, tenant, c: Customer) -> dict:
     return {
         "id": c.id, "name": c.name, "phone": c.phone, "email": c.email, "company": c.company, "notes": c.notes,
         "created_at": c.created_at, "last_seen_at": c.last_seen_at,
+        "discount_pct": float(c.discount_pct or 0), "max_discount": float(service.max_discount(tenant)),
         "manager_id": c.manager_id, "manager": staff.get(c.manager_id),
         "access": c.access, "access_at": c.access_at, "access_by": staff.get(c.access_by),
         "identities": _identities_out(ids),
@@ -506,6 +579,7 @@ class CustomerPatch(BaseModel):
     email: str | None = Field(default=None, max_length=254)
     company: str | None = Field(default=None, max_length=200)
     notes: str | None = Field(default=None, max_length=4000)
+    discount_pct: Decimal | None = Field(default=None, ge=0, le=90)
 
 
 @router.patch("/customers/{cid}")
@@ -524,7 +598,12 @@ async def patch_customer(cid: int, body: CustomerPatch, request: Request, db: DB
         c.company = body.company.strip() or None
     if body.notes is not None:
         c.notes = body.notes.strip() or None
-    await audit(db, tenant.id, staff.id, "customer.edit", "customer", c.id, body.model_dump(exclude_none=True), request)
+    if body.discount_pct is not None:
+        d = service.clamp_discount(tenant, body.discount_pct)
+        if d != body.discount_pct:
+            raise HTTPException(422, f"Скидка — не больше {service.max_discount(tenant):g}%")
+        c.discount_pct = d
+    await audit(db, tenant.id, staff.id, "customer.edit", "customer", c.id, body.model_dump(exclude_none=True, mode="json"), request)
     await db.commit()
     return await _customer_detail(db, tenant, c)
 
@@ -582,7 +661,25 @@ async def dashboard(db: DB, tenant: CurrentTenant, staff: CurrentStaff):
         "daily": [{"date": d, "orders": daily.get(d, (0, 0))[0], "amount": daily.get(d, (0, 0))[1]} for d in days],
         "recent": [service.order_out(o, full=False) for o in recent],
         "senior": await _senior_stats(db, tenant, today) if team.is_senior(staff) else None,
+        "lost": (await lost_customers(db, tenant, staff, limit=5) if team.has(staff, "orders") else []),
+        "preorder": await _preorder_brief(db, tenant, staff),
     }
+
+
+async def _preorder_brief(db, tenant, staff: StaffUser) -> dict | None:
+    """Плашка на главной: идёт ли предзаказ и сколько заказов в текущем круге."""
+    from app.modules import enabled
+    from app.orders import preorder as pre
+
+    if not enabled(tenant, "preorder"):
+        return None
+    st = pre.state(tenant)
+    n = 0
+    if st["round"]:
+        n = (await db.execute(select(func.count()).select_from(Order).where(
+            Order.tenant_id == tenant.id, Order.kind == "preorder", Order.preorder_round == st["round"],
+            Order.status != "cancelled", *team.order_scope(staff)))).scalar()
+    return {**st, "orders": n}
 
 
 async def _senior_stats(db, tenant, today: datetime) -> dict:

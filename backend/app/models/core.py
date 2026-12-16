@@ -1,6 +1,7 @@
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -65,6 +66,8 @@ class Customer(Base, Timestamped):
     # Дополнительные контакты: [{"kind": "email"|"phone", "value", "source", "verified"}]. Основные email/phone
     # при привязке новых способов входа не меняются — почта из VK и т. п. записывается сюда.
     contacts: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    # Персональная скидка (%), ставит менеджер; применяется к сумме заказа
+    discount_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=0, server_default="0")
 
 
 class AuthIdentity(Base, Timestamped):
@@ -144,4 +147,21 @@ class Cart(Base):
     customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"), primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
     lines: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    pre_lines: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")  # корзина предзаказа
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class PushSubscription(Base):
+    """Подписка браузера/установленного приложения на push-уведомления (Web Push, VAPID)."""
+
+    __tablename__ = "push_subscriptions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"), index=True)
+    staff_user_id: Mapped[int | None] = mapped_column(ForeignKey("staff_users.id", ondelete="CASCADE"), index=True)
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    p256dh: Mapped[str] = mapped_column(String(200))
+    auth: Mapped[str] = mapped_column(String(100))
+    user_agent: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    failed: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

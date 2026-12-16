@@ -23,12 +23,21 @@ class LineIn(BaseModel):
     qty: int = Field(ge=1, le=service.MAX_QTY)
 
 
+class CustomIn(BaseModel):
+    """Своя позиция предзаказа: чего нет в каталоге — клиент описывает словами, цену назовёт менеджер."""
+    title: str = Field(min_length=2, max_length=200)
+    qty: int = Field(ge=1, le=service.MAX_QTY)
+    unit: str = Field(default="pack", pattern="^(pack|piece)$")
+
+
 class QuoteIn(BaseModel):
     items: list[LineIn] = Field(max_length=service.MAX_LINES)
+    preorder: bool = False
 
 
 class OrderIn(BaseModel):
-    items: list[LineIn] = Field(min_length=1, max_length=service.MAX_LINES)
+    items: list[LineIn] = Field(default_factory=list, max_length=service.MAX_LINES)
+    custom: list[CustomIn] = Field(default_factory=list, max_length=service.MAX_CUSTOM)
     name: str = Field(min_length=1, max_length=200)
     phone: str = Field(min_length=5, max_length=32)
     company: str | None = Field(default=None, max_length=200)
@@ -36,6 +45,7 @@ class OrderIn(BaseModel):
     desired_date: date | None = None
     expected_total: Decimal | None = Field(default=None, ge=0)
     idempotency_key: str = Field(min_length=8, max_length=64)
+    kind: str = Field(default="order", pattern="^(order|preorder)$")
 
     @field_validator("idempotency_key")
     @classmethod
@@ -57,7 +67,7 @@ async def notify(order_id: int, kind: str) -> None:
 async def cart_quote(body: QuoteIn, db: DB, tenant: CurrentTenant, customer: OptCustomer):
     """Актуальные цены и наличие для корзины (клиент сверяет со своим снимком)."""
     await access.require_open(db, tenant, customer)
-    return await service.quote(db, tenant, [(x.product_id, x.qty) for x in body.items])
+    return await service.quote(db, tenant, [(x.product_id, x.qty) for x in body.items], preorder=body.preorder)
 
 
 @router.get("/ordering")
@@ -77,7 +87,8 @@ async def create_order(body: OrderIn, db: DB, tenant: CurrentTenant, customer: C
     order, created = await service.create_order(
         db, tenant, customer, items=[(x.product_id, x.qty) for x in body.items], contact=contact,
         comment=(body.comment or "").strip() or None, desired_date=body.desired_date,
-        idempotency_key=body.idempotency_key, expected_total=body.expected_total,
+        idempotency_key=body.idempotency_key, expected_total=body.expected_total, kind=body.kind,
+        custom=[(x.title, x.qty, x.unit) for x in body.custom],
     )
     await db.commit()
     await db.refresh(order)

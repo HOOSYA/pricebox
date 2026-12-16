@@ -33,7 +33,11 @@ class Order(Base, Timestamped):
     contact: Mapped[dict] = mapped_column(JSONB, default=dict)  # имя/телефон/компания на момент заказа
     comment: Mapped[str | None] = mapped_column(Text)
     desired_date: Mapped[date | None] = mapped_column(Date)
-    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0)
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0)  # к оплате — со скидкой
+    subtotal: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))  # сумма позиций без скидки
+    discount_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=0, server_default="0")
+    kind: Mapped[str] = mapped_column(String(10), default="order", server_default="order")  # order | preorder
+    preorder_round: Mapped[str | None] = mapped_column(String(32))  # начало круга предзаказа (ISO), для сводки
     price_version_id: Mapped[int | None] = mapped_column(ForeignKey("price_versions.id", ondelete="SET NULL"))
     idempotency_key: Mapped[str | None] = mapped_column(String(64))
     manager_id: Mapped[int | None] = mapped_column(ForeignKey("staff_users.id", ondelete="SET NULL"), index=True)

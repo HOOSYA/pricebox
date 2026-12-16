@@ -27,6 +27,9 @@ from app.notify import texts_api
 from app.orders import router as orders_router
 from app.orders import team_api as orders_team
 from app.orders import work_api as orders_work
+from app.orders import preorder_api
+from app.chats import replies as chat_replies
+from app.notify import push as push_api
 from app.pricing import router as pricing_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -85,6 +88,9 @@ app.include_router(backups_router.router)
 app.include_router(orders_admin.router)
 app.include_router(orders_team.router)
 app.include_router(orders_work.router)
+app.include_router(preorder_api.router)
+app.include_router(chat_replies.router)
+app.include_router(push_api.router)
 app.include_router(chats_router.router)
 app.include_router(chats_router.me)
 app.include_router(notify_router.router)

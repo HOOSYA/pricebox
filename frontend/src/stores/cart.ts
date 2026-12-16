@@ -14,25 +14,33 @@ export interface CartLine {
   price_per_stem: number | null
   qty: number
   price_version_id: number | null
+  /** Своя позиция предзаказа: клиент описал словами то, чего нет в каталоге (id < 0, цены нет) */
+  custom?: boolean
 }
 
-const KEY = 'cart_v1'
-/** Чья корзина в памяти устройства: id аккаунта или 'guest' (собрана до входа) */
-const OWNER = 'cart_owner'
 const MAX_QTY = 999
-let pushTimer: ReturnType<typeof setTimeout> | null = null
 
 /**
  * Корзина живёт на сервере — одна на аккаунт: сайт, Telegram, MAX, любое устройство.
  * На устройстве — копия для мгновенного показа и гостевая корзина до входа.
+ * Две корзины: обычный заказ по прайсу (cart) и предзаказ по полному каталогу (pre) — не смешиваются.
  */
-export const useCart = defineStore('cart', {
-  state: () => ({ lines: JSON.parse(localStorage.getItem(KEY) || '[]') as CartLine[], synced: false }),
+function makeCart(id: string, kind: 'order' | 'pre') {
+const KEY = kind === 'pre' ? 'precart_v1' : 'cart_v1'
+/** Чья корзина в памяти устройства: id аккаунта или 'guest' (собрана до входа) */
+const OWNER = kind === 'pre' ? 'precart_owner' : 'cart_owner'
+const PATH = kind === 'pre' ? '/cart?kind=pre' : '/cart'
+let pushTimer: ReturnType<typeof setTimeout> | null = null
+return defineStore(id, {
+  state: () => ({ lines: JSON.parse(localStorage.getItem(KEY) || '[]') as CartLine[], synced: false, kind }),
   getters: {
     count: (s) => s.lines.reduce((a, l) => a + l.qty, 0),
     positions: (s) => s.lines.length,
     total: (s) => Math.round(s.lines.reduce((a, l) => a + Math.round(l.unit_price * l.qty * 100), 0)) / 100,
     qtyOf: (s) => (id: number) => s.lines.find((l) => l.id === id)?.qty ?? 0,
+    /** Позиции из каталога — их сверяем с сервером; свои позиции проверять не с чем */
+    catalogLines: (s) => s.lines.filter((l) => !l.custom),
+    customLines: (s) => s.lines.filter((l) => l.custom),
   },
   actions: {
     persist() {
@@ -44,7 +52,7 @@ export const useCart = defineStore('cart', {
     async push() {
       pushTimer = null
       if (!tokens.customer) return
-      try { await api('/cart', { method: 'PUT', body: { lines: this.lines } }) } catch { /* сеть — отправим при следующем изменении */ }
+      try { await api(PATH, { method: 'PUT', body: { lines: this.lines } }) } catch { /* сеть — отправим при следующем изменении */ }
     },
     /** После входа: гостевая корзина складывается с сохранённой в аккаунте, иначе берём серверную. */
     async attach(customerId: number) {
@@ -53,8 +61,8 @@ export const useCart = defineStore('cart', {
       const guest = (owner === 'guest' || owner === null) && this.lines.length > 0
       try {
         const r = guest
-          ? await api<{ lines: CartLine[] }>('/cart', { method: 'PUT', body: { lines: this.lines, merge: true } })
-          : await api<{ lines: CartLine[] }>('/cart')
+          ? await api<{ lines: CartLine[] }>(PATH, { method: 'PUT', body: { lines: this.lines, merge: true } })
+          : await api<{ lines: CartLine[] }>(PATH)
         this.lines = r.lines
         this.synced = true
         localStorage.setItem(KEY, JSON.stringify(this.lines))
@@ -65,7 +73,7 @@ export const useCart = defineStore('cart', {
     async pull() {
       if (!tokens.customer || pushTimer) return
       try {
-        const r = await api<{ lines: CartLine[] }>('/cart')
+        const r = await api<{ lines: CartLine[] }>(PATH)
         this.lines = r.lines
         localStorage.setItem(KEY, JSON.stringify(this.lines))
       } catch { /* не критично */ }
@@ -89,6 +97,17 @@ export const useCart = defineStore('cart', {
       })
       this.persist()
     },
+    /** Своя позиция (только предзаказ). Такое же название — складываем количество. */
+    addCustom(title: string, qty: number, unit: 'pack' | 'piece') {
+      title = title.replace(/\s+/g, ' ').trim().slice(0, 200)
+      qty = Math.max(1, Math.min(MAX_QTY, Math.floor(qty) || 1))
+      if (title.length < 2) return
+      const same = this.lines.find((l) => l.custom && l.price_unit === unit && l.title.toLowerCase() === title.toLowerCase())
+      if (same) same.qty = Math.min(MAX_QTY, same.qty + qty)
+      else this.lines.push({ id: -Date.now(), custom: true, title, image: null, pack_qty: null, price_unit: unit,
+        unit_price: 0, price_per_stem: null, qty, price_version_id: null })
+      this.persist()
+    },
     setQty(id: number, qty: number) {
       const l = this.lines.find((x) => x.id === id)
       if (!l) return
@@ -104,9 +123,10 @@ export const useCart = defineStore('cart', {
       const byId = new Map(q.lines.map((l) => [l.product_id, l]))
       const next: CartLine[] = []
       for (const l of this.lines) {
+        if (l.custom) { next.push(l); continue }
         const s = byId.get(l.id)
-        if (!s) { changes.push(`«${l.title}» больше нет в прайсе — убрано из заказа`); continue }
-        if (Math.abs(s.unit_price - l.unit_price) >= 0.01) {
+        if (!s) { changes.push(`«${l.title}» больше нет в ${kind === 'pre' ? 'каталоге' : 'прайсе'} — убрано из заказа`); continue }
+        if (l.unit_price > 0 && Math.abs(s.unit_price - l.unit_price) >= 0.01) {
           changes.push(`«${s.title}»: цена изменилась ${l.unit_price.toLocaleString('ru-RU')} → ${s.unit_price.toLocaleString('ru-RU')} ₽`)
         }
         next.push({ ...l, title: s.title, image: s.image ?? l.image, pack_qty: s.pack_qty, price_unit: s.price_unit,
@@ -128,3 +148,9 @@ export const useCart = defineStore('cart', {
     },
   },
 })
+}
+
+export const useCart = makeCart('cart', 'order')
+/** Корзина предзаказа: позиции полного каталога, оформляется отдельно */
+export const usePreCart = makeCart('precart', 'pre')
+export type CartStore = ReturnType<typeof useCart>

@@ -4,10 +4,11 @@ import { useRoute } from 'vue-router'
 import { chatUnread, refreshChatUnread } from '@/composables/chat'
 import { tokens } from '@/api/client'
 import { useAuth } from '@/stores/auth'
-import { useCart } from '@/stores/cart'
+import { useCart, usePreCart } from '@/stores/cart'
 import Icon from './Icon.vue'
 
 const cart = useCart()
+const preCart = usePreCart()
 const auth = useAuth()
 const base = [
   { to: '/', icon: 'home', label: 'Главная' },
@@ -36,8 +37,8 @@ watch(() => route.path, () => refreshChatUnread())
           <span class="relative">
             <Icon :name="i.icon" :size="24" />
             <span v-if="i.to === '/chat' && chatUnread" class="absolute -right-2.5 -top-1.5 min-w-[18px] rounded-full bg-wine-700 px-1 text-center text-[10px] font-bold leading-[18px] text-white dark:bg-wine-500">{{ chatUnread }}</span>
-            <span v-if="i.to === '/cart' && cart.positions" class="absolute -right-2.5 -top-1.5 min-w-[18px] rounded-full bg-wine-700 px-1 text-center text-[10px] font-bold leading-[18px] text-white dark:bg-wine-500">
-              {{ cart.positions }}
+            <span v-if="i.to === '/cart' && cart.positions + preCart.positions" class="absolute -right-2.5 -top-1.5 min-w-[18px] rounded-full bg-wine-700 px-1 text-center text-[10px] font-bold leading-[18px] text-white dark:bg-wine-500">
+              {{ cart.positions + preCart.positions }}
             </span>
           </span>
           {{ i.label }}

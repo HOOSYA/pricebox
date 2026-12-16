@@ -121,7 +121,7 @@ async function cancel() {
   <main class="pt-safe pb-nav mx-auto max-w-xl px-4">
     <header class="flex items-center gap-2 py-5">
       <RouterLink to="/profile" class="grid h-10 w-10 place-items-center rounded-full hover:bg-wine-50 dark:hover:bg-night-line" aria-label="Назад"><Icon name="back" /></RouterLink>
-      <h1 class="h-serif text-3xl">Заказ<template v-if="order"> №{{ order.number }}</template></h1>
+      <h1 class="h-serif text-3xl">{{ order?.kind === 'preorder' ? 'Предзаказ' : 'Заказ' }}<template v-if="order"> №{{ order.number }}</template></h1>
     </header>
 
     <p v-if="error" class="card p-5 text-sm">{{ error }}</p>
@@ -194,9 +194,14 @@ async function cancel() {
             </div>
           </li>
         </ul>
-        <div class="mt-2 flex items-baseline justify-between border-t border-wine-100 pt-3 dark:border-night-line">
-          <span class="text-sm muted">Итого</span>
-          <span class="text-2xl font-bold tabular-nums text-wine-800 dark:text-wine-50">{{ money(order.total) }}</span>
+        <div class="mt-2 space-y-1 border-t border-wine-100 pt-3 dark:border-night-line">
+          <template v-if="order.discount_pct">
+            <p class="flex justify-between text-sm"><span class="muted">Сумма</span><span class="tabular-nums">{{ money(order.subtotal ?? order.total) }}</span></p>
+            <p class="flex justify-between text-sm text-emerald-700 dark:text-emerald-400"><span>Ваша скидка {{ order.discount_pct }}%</span>
+              <span class="tabular-nums">−{{ money((order.subtotal ?? order.total) - order.total) }}</span></p>
+          </template>
+          <p class="flex items-baseline justify-between"><span class="text-sm muted">Итого</span>
+            <span class="text-2xl font-bold tabular-nums text-wine-800 dark:text-wine-50">{{ money(order.total) }}</span></p>
         </div>
         <p class="mt-2 text-xs muted">Цены на момент оформления. Итоговую сумму подтверждает менеджер.</p>
       </section>

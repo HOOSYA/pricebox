@@ -92,6 +92,7 @@ defineExpose({ reload: load, total })
           @dragstart="drag = o" @dragend="drag = null; over = null" @click="drawer = o.id">
           <div class="flex items-center gap-2">
             <p class="font-semibold tabular-nums">№{{ o.number }}</p>
+            <span v-if="o.kind === 'preorder'" class="shrink-0 rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">предзаказ</span>
             <span v-if="due(o.desired_date)" class="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold" :class="due(o.desired_date)!.cls">{{ due(o.desired_date)!.t }}</span>
             <span class="ml-auto shrink-0 whitespace-nowrap text-sm font-semibold tabular-nums">{{ money(o.total) }}</span>
           </div>

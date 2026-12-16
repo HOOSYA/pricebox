@@ -102,6 +102,56 @@ async def price_lines(db: AsyncSession, tenant: Tenant, wanted: list[tuple[int, 
     return lines, missing
 
 
+async def preorder_lines(db: AsyncSession, tenant: Tenant, wanted: list[tuple[int, int]]) -> tuple[list[Line], list[int]]:
+    """Позиции предзаказа: любая карточка полного каталога, цена — из последнего прайса, где она была.
+    Карточка без известной цены (или цены в предзаказе скрыты) — цена 0, её назовёт менеджер."""
+    from app.orders import preorder as pre
+
+    qty: dict[int, int] = {}
+    for pid, n in wanted:
+        qty[pid] = min(MAX_QTY, qty.get(pid, 0) + int(n))
+    if not qty:
+        return [], []
+    lp, on, conds = pre.pool(tenant)
+    rows = (await db.execute(select(Product, lp).outerjoin(lp, on).where(*conds, Product.id.in_(list(qty))))).all()
+    found = {p.id: (p, pi) for p, pi in rows}
+    show = pre.settings_of(tenant)["show_prices"]
+    lines, missing = [], []
+    for pid, n in qty.items():
+        if n <= 0:
+            continue
+        if pid not in found:
+            missing.append(pid)
+            continue
+        p, pi = found[pid]
+        if pi is None:
+            pi = PriceItem(product_id=p.id, pack_qty=p.pack_qty, price_unit=p.price_unit or "stem")
+        up = (pack_price(pi) if show else None) or Decimal(0)
+        lines.append(Line(p, pi, n, up))
+    return lines, missing
+
+
+MAX_DISCOUNT = Decimal(15)
+MAX_CUSTOM = 30  # своих позиций в одном предзаказе
+
+
+def max_discount(tenant: Tenant | None) -> Decimal:
+    """Потолок персональной скидки (%), по умолчанию 15."""
+    try:
+        v = Decimal(str((tenant.settings or {}).get("max_discount", MAX_DISCOUNT))) if tenant else MAX_DISCOUNT
+    except Exception:  # noqa: BLE001
+        v = MAX_DISCOUNT
+    return min(Decimal(90), max(Decimal(0), v))
+
+
+def clamp_discount(tenant: Tenant | None, pct) -> Decimal:
+    return q2(min(max_discount(tenant), max(Decimal(0), Decimal(str(pct or 0)))))
+
+
+def with_discount(subtotal: Decimal, pct) -> Decimal:
+    return q2(Decimal(subtotal) * (Decimal(100) - Decimal(str(pct or 0))) / Decimal(100))
+
+
 def line_out(l: Line) -> dict:
     return {
         "product_id": l.product.id, "title": l.product.title, "image": media_url(_image_key(l.product)),
@@ -111,10 +161,10 @@ def line_out(l: Line) -> dict:
     }
 
 
-async def quote(db: AsyncSession, tenant: Tenant, wanted: list[tuple[int, int]]) -> dict:
-    lines, missing = await price_lines(db, tenant, wanted)
+async def quote(db: AsyncSession, tenant: Tenant, wanted: list[tuple[int, int]], preorder: bool = False) -> dict:
+    lines, missing = await (preorder_lines if preorder else price_lines)(db, tenant, wanted)
     return {
-        "version_id": tenant.current_price_version_id,
+        "version_id": None if preorder else tenant.current_price_version_id,
         "lines": [line_out(l) for l in lines],
         "missing": missing,
         "total": float(sum((l.total for l in lines), Decimal(0))),
@@ -168,6 +218,7 @@ async def ensure_ordering_open(db: AsyncSession, tenant: Tenant, customer: Custo
 async def create_order(
     db: AsyncSession, tenant: Tenant, customer: Customer, *, items: list[tuple[int, int]], contact: dict,
     comment: str | None, desired_date: date | None, idempotency_key: str, expected_total: Decimal | None,
+    kind: str = "order", custom: list[tuple[str, int, str]] | None = None,
 ) -> tuple[Order, bool]:
     """Создаёт заказ. Возвращает (заказ, создан_сейчас). Повтор с тем же ключом отдаёт уже созданный заказ."""
     await _lock_tenant(db, tenant.id)
@@ -178,34 +229,54 @@ async def create_order(
             raise HTTPException(409, "Повторите оформление заказа")
         return existing, False
 
-    if not items:
+    custom = [(" ".join(t.split())[:200], n, u) for t, n, u in custom or [] if len(t.strip()) >= 2]
+    if custom and kind != "preorder":
+        raise HTTPException(422, "Свои позиции можно добавить только в предзаказ")
+    if len(custom) > MAX_CUSTOM:
+        raise HTTPException(422, f"Не больше {MAX_CUSTOM} своих позиций")
+    if not items and not custom:
         raise HTTPException(422, "Корзина пуста")
     if len(items) > MAX_LINES:
         raise HTTPException(422, f"Не больше {MAX_LINES} позиций в одном заказе")
     validate_desired_date(desired_date)
-    await ensure_ordering_open(db, tenant, customer)
+    pre_round = None
+    if kind == "preorder":
+        from app.orders import preorder as pre
+
+        st = pre.state(tenant)
+        if not st["open"]:
+            raise HTTPException(409, {"code": "preorder_closed", "message": st["message"] or "Предзаказ сейчас закрыт",
+                                      "preorder": st})
+        pre_round = st["round"]
+    else:
+        await ensure_ordering_open(db, tenant, customer)
 
     # Читаем прайс после блокировки: публикация нового прайса тоже меняет строку арендатора,
     # поэтому заказ считается строго по одной целостной версии.
     await db.refresh(tenant)
-    lines, missing = await price_lines(db, tenant, items)
+    lines, missing = await (preorder_lines if kind == "preorder" else price_lines)(db, tenant, items)
     total = sum((l.total for l in lines), Decimal(0))
-    if missing or not lines or (expected_total is not None and abs(q2(expected_total) - q2(total)) > Decimal("0.05")):
-        q = {"version_id": tenant.current_price_version_id, "lines": [line_out(l) for l in lines],
-             "missing": missing, "total": float(total)}
+    if missing or not (lines or custom) or (expected_total is not None and abs(q2(expected_total) - q2(total)) > Decimal("0.05")):
+        q = {"version_id": None if kind == "preorder" else tenant.current_price_version_id,
+             "lines": [line_out(l) for l in lines], "missing": missing, "total": float(total)}
         raise HTTPException(409, {"code": "cart_changed",
                                   "message": "Цены или наличие изменились — проверьте корзину", "quote": q})
 
+    disc = clamp_discount(tenant, customer.discount_pct)
     order = Order(
         tenant_id=tenant.id, number=await next_number(db, tenant), customer_id=customer.id, status="new",
-        contact=contact, comment=comment, desired_date=desired_date, total=q2(total),
-        price_version_id=tenant.current_price_version_id, idempotency_key=idempotency_key,
+        contact=contact, comment=comment, desired_date=desired_date, subtotal=q2(total), discount_pct=disc,
+        total=with_discount(total, disc), kind=kind, preorder_round=pre_round,
+        price_version_id=None if kind == "preorder" else tenant.current_price_version_id, idempotency_key=idempotency_key,
         manager_id=await active_manager_id(db, customer),  # заказ сразу уходит закреплённому менеджеру
     )
     order.items = [
         OrderItem(product_id=l.product.id, title=l.product.title, pack_qty=l.pi.pack_qty, price_unit=l.pi.price_unit,
                   unit_price=l.unit_price, qty=l.qty, line_total=l.total, image_key=_image_key(l.product))
         for l in lines
+    ] + [  # своих позиций нет в каталоге: без карточки и цены, цену поставит менеджер в заказе
+        OrderItem(product_id=None, title=t, pack_qty=None, price_unit=u, unit_price=Decimal(0), qty=n, line_total=Decimal(0))
+        for t, n, u in custom
     ]
     marks = await supply_marks(db, tenant.id, [l.product.id for l in lines])
     for it in order.items:  # закупка уже отметила товар (не приехал, брак, пересорт) — позиция сразу с отметкой
@@ -261,7 +332,8 @@ def recalc(order: Order) -> None:
     """Сумма заказа — без убранных позиций (не приехал и клиент отказался от замены и т.п.)."""
     for it in order.items:
         it.line_total = q2(it.unit_price * it.qty)
-    order.total = q2(sum((it.line_total for it in order.items if it.status != "removed"), Decimal(0)))
+    order.subtotal = q2(sum((it.line_total for it in order.items if it.status != "removed"), Decimal(0)))
+    order.total = with_discount(order.subtotal, order.discount_pct)
 
 
 async def telegram_of(db: AsyncSession, customer_ids: list[int]) -> dict[int, dict]:
@@ -315,6 +387,8 @@ def order_out(o: Order, *, telegram: dict | None = None, full: bool = True) -> d
     d = {
         "id": o.id, "number": o.number, "status": o.status, "status_label": ORDER_STATUSES.get(o.status, o.status),
         "created_at": o.created_at, "updated_at": o.updated_at, "total": float(o.total),
+        "subtotal": float(o.subtotal if o.subtotal is not None else o.total), "discount_pct": float(o.discount_pct or 0),
+        "kind": o.kind or "order", "preorder_round": o.preorder_round,
         "contact": o.contact or {}, "comment": o.comment, "desired_date": o.desired_date,
         "customer_id": o.customer_id, "positions": len([it for it in o.items if it.status != "removed"]), "telegram": telegram,
         "decisions": sum(1 for it in o.items if it.status == "replace" and (it.replacement or {}).get("state") == "proposed"),

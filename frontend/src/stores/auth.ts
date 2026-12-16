@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { api, ApiError, tokens } from '@/api/client'
 import type { AuthResult, Customer, LoginProvider, Providers } from '@/api/types'
 import { tg } from '@/composables/telegram'
-import { useCart } from '@/stores/cart'
+import { useCart, usePreCart } from '@/stores/cart'
 
 /** Новый способ входа, ожидающий выбора «создать аккаунт / у меня уже есть» (живёт 20 минут на сервере) */
 export interface PendingTicket { ticket: string; provider: LoginProvider; provider_label: string; name: string; hint: string | null }
@@ -40,13 +40,13 @@ export const useAuth = defineStore('auth', {
       this.ready = true
       // Корзина и профиль с другого устройства — при возврате на вкладку
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible' && this.customer) { useCart().pull(); this.refresh() }
+        if (document.visibilityState === 'visible' && this.customer) { useCart().pull(); usePreCart().pull(); this.refresh() }
       })
     },
     setCustomer(c: Customer) {
       const first = !this.customer || this.customer.id !== c.id
       this.customer = c
-      if (first) useCart().attach(c.id)
+      if (first) { useCart().attach(c.id); usePreCart().attach(c.id) }
     },
     /** Перечитать профиль (статус одобрения мог поменяться) */
     async refresh() {
@@ -169,6 +169,7 @@ export const useAuth = defineStore('auth', {
         this.customer = null
         this.setTicket(null)
         useCart().detach()
+        usePreCart().detach()
       }
     },
   },

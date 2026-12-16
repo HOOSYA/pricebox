@@ -47,10 +47,13 @@ def store_upload(data: bytes, file_name: str) -> tuple[str, str]:
 # ---------- разбор и сопоставление ----------
 
 async def _current_codes(db: AsyncSession, tenant: Tenant) -> dict[int, str]:
-    if not tenant.current_price_version_id:
-        return {}
-    rows = await db.execute(select(PriceItem.product_id, PriceItem.supplier_code)
-                            .where(PriceItem.version_id == tenant.current_price_version_id))
+    """Код поставщика каждой карточки — из последнего опубликованного прайса, где она была: позиция,
+    пропавшая на одну поставку, при возвращении находит свою карточку, а не заводит новую."""
+    rows = await db.execute(
+        select(PriceItem.product_id, PriceItem.supplier_code).join(PriceVersion, PriceVersion.id == PriceItem.version_id)
+        .where(PriceVersion.tenant_id == tenant.id, PriceVersion.status.in_(("published", "archived")),
+               PriceItem.supplier_code.is_not(None))
+        .distinct(PriceItem.product_id).order_by(PriceItem.product_id, PriceItem.version_id.desc()))
     return {pid: code for pid, code in rows.all() if code}
 
 
@@ -208,6 +211,16 @@ def _library_credit(image_key: str) -> tuple[str | None, str | None]:
     return f"library/{im['photo']}", f"{im['author']} · {im['license']} · {im['source']}"[:500]
 
 
+def unit_price(pi: PriceItem) -> Decimal | None:
+    """Цена единицы заказа (упаковки/банча) — как в заказе (orders.service.pack_price)."""
+    q = Decimal("0.01")
+    if pi.price_per_pack is not None:
+        return Decimal(pi.price_per_pack).quantize(q)
+    if pi.price_per_stem is not None:
+        return (Decimal(pi.price_per_stem) * (pi.pack_qty or 1)).quantize(q)
+    return None
+
+
 async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> PriceVersion:
     """Атомарная публикация: всё в одной транзакции, при ошибке каталог остаётся прежним."""
     tenant_id = (await db.execute(select(PriceVersion.tenant_id).where(PriceVersion.id == version_id))).scalar_one()
@@ -287,6 +300,23 @@ async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> Pr
         )
     if not items:
         raise ImportError_("В прайсе нет позиций для публикации")
+    # Пометки для клиентов: цена изменилась по сравнению с прошлым прайсом, позиция вернулась после перерыва
+    prev_vid = tenant.current_price_version_id if tenant.current_price_version_id != v.id else None
+    prev = {}
+    if prev_vid:
+        prev = {pi.product_id: pi for pi in (await db.execute(
+            select(PriceItem).where(PriceItem.version_id == prev_vid, PriceItem.product_id.in_(list(items))))).scalars()}
+    cheaper = back = 0
+    for pid, it in items.items():
+        it["prev_price"], it["is_back"] = None, False
+        if pid in prev:
+            old, cur = unit_price(prev[pid]), unit_price(PriceItem(**it))
+            if old is not None and cur is not None and old != cur:
+                it["prev_price"] = old
+                cheaper += cur < old
+        elif prev_vid and not it["is_new"]:
+            it["is_back"] = True
+            back += 1
     await db.execute(delete(PriceItem).where(PriceItem.version_id == v.id))
     await db.execute(pg_insert(PriceItem), list(items.values()))
 
@@ -298,6 +328,7 @@ async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> Pr
 
     stats = await preview_stats(db, v, tenant)
     stats["new"] = created
+    stats["cheaper"], stats["back"] = cheaper, back
     stats["published_items"] = len(items)
     if tenant.current_price_version_id and tenant.current_price_version_id != v.id:
         await db.execute(update(PriceVersion).where(PriceVersion.id == tenant.current_price_version_id)

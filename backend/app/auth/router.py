@@ -40,7 +40,8 @@ me_router = APIRouter(prefix="/api/me", tags=["me"])
 def customer_out(c: Customer, identities: list[AuthIdentity] | None = None) -> dict:
     d = {"id": c.id, "name": c.name, "phone": c.phone, "email": c.email, "company": c.company,
          "access": c.access or "approved",  # approved | pending | rejected — см. app.customers.access
-         "contacts": [x for x in (c.contacts or []) if isinstance(x, dict)]}
+         "contacts": [x for x in (c.contacts or []) if isinstance(x, dict)],
+         "discount_pct": float(c.discount_pct or 0)}  # персональная скидка — видна в корзине и заказе
     if identities is not None:
         d["providers"] = sorted({i.provider for i in identities if i.verified_at or i.secret_hash})
     return d

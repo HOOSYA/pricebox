@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/stores/auth'
-import { useCart } from '@/stores/cart'
+import { useCart, usePreCart } from '@/stores/cart'
+import { closesText, usePreorder } from '@/composables/preorder'
+import { discountOf } from '@/composables/discount'
 import { useInfo } from '@/stores/info'
 import { api, ApiError } from '@/api/client'
 import type { Order, Quote } from '@/api/types'
@@ -15,7 +17,13 @@ import { useAccess } from '@/composables/access'
 import AccessBanner from '@/components/AccessBanner.vue'
 
 const auth = useAuth()
-const cart = useCart()
+const route = useRoute()
+// ?pre=1 — оформление предзаказа: своя корзина, без желаемой даты, расписание приёма заказов не действует
+const pre = route.query.pre === '1'
+const cart = pre ? usePreCart() : useCart()
+const { preorder, reload: reloadPreorder } = usePreorder()
+const disc = computed(() => discountOf(auth.customer?.discount_pct, cart.total))
+const back = pre ? '/cart?pre=1' : '/cart'
 const info = useInfo()
 const router = useRouter()
 const access = useAccess()
@@ -26,7 +34,7 @@ const error = ref('')
 const changes = ref<string[]>([])
 const editContacts = ref(false)
 
-const KEY = 'checkout_key'
+const KEY = pre ? 'checkout_key_pre' : 'checkout_key'
 function idemKey() {
   let k = sessionStorage.getItem(KEY)
   if (!k) {
@@ -54,10 +62,11 @@ const contactsOk = computed(() => form.name.trim().length > 0 && form.phone.repl
 
 const { state: ordering, load: loadOrdering } = useOrdering()
 onMounted(async () => {
-  loadOrdering()
-  if (!cart.positions) return
+  if (!pre) loadOrdering()
+  else reloadPreorder()
+  if (!cart.catalogLines.length) return
   try {
-    const q = await api<Quote>('/cart/quote', { method: 'POST', body: { items: cart.lines.map((l) => ({ product_id: l.id, qty: l.qty })) } })
+    const q = await api<Quote>('/cart/quote', { method: 'POST', body: { items: cart.catalogLines.map((l) => ({ product_id: l.id, qty: l.qty })), preorder: pre } })
     changes.value = cart.applyQuote(q)
   } catch { /* проверим при отправке */ }
 })
@@ -70,10 +79,11 @@ async function submit() {
     const order = await api<Order>('/orders', {
       method: 'POST',
       body: {
-        items: cart.lines.map((l) => ({ product_id: l.id, qty: l.qty })),
+        items: cart.catalogLines.map((l) => ({ product_id: l.id, qty: l.qty })),
+        custom: pre ? cart.customLines.map((l) => ({ title: l.title, qty: l.qty, unit: l.price_unit === 'piece' ? 'piece' : 'pack' })) : [],
         name: form.name.trim(), phone: form.phone.trim(), company: form.company.trim() || null,
-        comment: form.comment.trim() || null, desired_date: form.desired_date || null,
-        expected_total: cart.total, idempotency_key: idemKey(),
+        comment: form.comment.trim() || null, desired_date: pre ? null : form.desired_date || null,
+        expected_total: cart.total, idempotency_key: idemKey(), kind: pre ? 'preorder' : 'order',
       },
     })
     // Корзина очищается только после того, как сервер сохранил заказ
@@ -86,12 +96,15 @@ async function submit() {
     haptic('error')
     if (e instanceof ApiError && e.status === 409 && e.data?.code === 'cart_changed') {
       changes.value = cart.applyQuote(e.data.quote as Quote)
-      error.value = cart.positions ? 'Цены или наличие изменились. Проверьте заказ и отправьте ещё раз.' : 'Позиций из заказа больше нет в прайсе.'
+      error.value = cart.positions ? 'Цены или наличие изменились. Проверьте заказ и отправьте ещё раз.' : `Позиций из заказа больше нет в ${pre ? 'каталоге' : 'прайсе'}.`
+    } else if (e instanceof ApiError && e.status === 409 && e.data?.code === 'preorder_closed') {
+      reloadPreorder()
+      error.value = 'Предзаказ закрылся. Позиции сохранены — оформите, когда он снова откроется.'
     } else if (e instanceof ApiError && e.status === 409 && e.data?.code === 'ordering_closed') {
       ordering.value = e.data.ordering as typeof ordering.value
       error.value = ''
     } else if (e instanceof ApiError && e.status === 401) {
-      router.push({ path: '/login', query: { next: '/checkout' } })
+      router.push({ path: '/login', query: { next: route.fullPath } })
     } else {
       error.value = (e as Error).message || 'Не удалось отправить заказ. Проверьте соединение и попробуйте ещё раз.'
     }
@@ -104,8 +117,8 @@ async function submit() {
 <template>
   <main class="pt-safe pb-nav mx-auto max-w-xl px-4">
     <header class="flex items-center gap-2 py-5">
-      <RouterLink to="/cart" class="grid h-10 w-10 place-items-center rounded-full hover:bg-wine-50 dark:hover:bg-night-line" aria-label="Назад"><Icon name="back" /></RouterLink>
-      <h1 class="h-serif text-3xl">Оформление</h1>
+      <RouterLink :to="back" class="grid h-10 w-10 place-items-center rounded-full hover:bg-wine-50 dark:hover:bg-night-line" aria-label="Назад"><Icon name="back" /></RouterLink>
+      <h1 class="h-serif text-3xl">{{ pre ? 'Предзаказ' : 'Оформление' }}</h1>
     </header>
 
     <div v-if="!cart.positions" class="card px-6 py-14 text-center">
@@ -118,16 +131,23 @@ async function submit() {
       <Icon name="user" :size="40" class="mx-auto text-wine-300" />
       <p class="mt-3 font-semibold">Войдите, чтобы отправить заказ</p>
       <p class="mt-1 text-sm muted">Так менеджер сможет связаться с вами, а заказы сохранятся в профиле. Корзина никуда не денется.</p>
-      <RouterLink :to="{ path: '/login', query: { next: '/checkout' } }" class="btn-primary mt-5 w-full">Войти</RouterLink>
+      <RouterLink :to="{ path: '/login', query: { next: route.fullPath } }" class="btn-primary mt-5 w-full">Войти</RouterLink>
     </div>
 
     <!-- Включено одобрение регистраций, а аккаунт ещё не одобрен — заказ недоступен -->
     <AccessBanner v-else-if="!access.open.value" />
 
     <form v-else class="space-y-4" @submit.prevent="submit">
-      <OrderingClosed v-if="ordering && !ordering.open" :state="ordering" />
+      <OrderingClosed v-if="!pre && ordering && !ordering.open" :state="ordering" />
+      <p v-if="pre && preorder.open && preorder.closes_at" class="flex items-center gap-2 px-1 text-sm muted">
+        <Icon name="calendar" :size="16" />Предзаказ принимаем {{ closesText(preorder.closes_at) }}
+      </p>
+      <div v-if="pre && !preorder.open" class="card border-l-4 border-amber-400 p-4 text-sm">
+        <p class="font-semibold">Предзаказ сейчас закрыт</p>
+        <p class="mt-0.5 muted">Позиции сохранены — оформить можно, когда он снова откроется.</p>
+      </div>
       <div v-if="changes.length" class="card border-l-4 border-amber-400 p-4 text-sm">
-        <p class="flex items-center gap-2 font-semibold"><Icon name="alert" :size="18" class="text-amber-500" />Прайс обновился</p>
+        <p class="flex items-center gap-2 font-semibold"><Icon name="alert" :size="18" class="text-amber-500" />{{ pre ? 'Каталог обновился' : 'Прайс обновился' }}</p>
         <ul class="mt-1.5 space-y-0.5 muted"><li v-for="c in changes" :key="c">{{ c }}</li></ul>
       </div>
 
@@ -135,21 +155,26 @@ async function submit() {
       <section class="card p-5">
         <div class="mb-2 flex items-center justify-between">
           <p class="text-sm font-semibold">{{ cart.positions }} {{ plural(cart.positions, 'позиция', 'позиции', 'позиций') }}</p>
-          <RouterLink to="/cart" class="text-sm font-semibold text-wine-700 dark:text-wine-300">Изменить</RouterLink>
+          <RouterLink :to="back" class="text-sm font-semibold text-wine-700 dark:text-wine-300">Изменить</RouterLink>
         </div>
         <ul class="divide-y divide-wine-50 dark:divide-night-line">
           <li v-for="l in cart.lines" :key="l.id" class="flex items-center gap-3 py-2">
             <img v-if="l.image" :src="l.image" alt="" class="h-12 w-10 shrink-0 rounded-xl object-cover" loading="lazy" />
             <div class="min-w-0 flex-1">
               <p class="truncate text-sm font-medium">{{ l.title }}</p>
-              <p class="text-xs tabular-nums muted">{{ l.qty }} × {{ money(l.unit_price) }}</p>
+              <p class="text-xs tabular-nums muted">{{ l.qty }} {{ l.custom && l.price_unit === 'piece' ? 'шт.' : 'упак.' }}<template v-if="l.custom"> · своя позиция</template><template v-if="l.unit_price"> × {{ money(l.unit_price) }}</template><template v-else> · цену назовёт менеджер</template></p>
             </div>
-            <p class="text-sm font-semibold tabular-nums">{{ money(l.unit_price * l.qty) }}</p>
+            <p v-if="l.unit_price" class="text-sm font-semibold tabular-nums">{{ money(l.unit_price * l.qty) }}</p>
           </li>
         </ul>
-        <div class="mt-2 flex items-baseline justify-between border-t border-wine-100 pt-3 dark:border-night-line">
-          <span class="text-sm muted">Итого</span>
-          <span class="text-2xl font-bold tabular-nums text-wine-800 dark:text-wine-50">{{ money(cart.total) }}</span>
+        <div v-if="cart.total > 0" class="mt-2 space-y-1 border-t border-wine-100 pt-3 dark:border-night-line">
+          <template v-if="disc.pct">
+            <p class="flex justify-between text-sm"><span class="muted">Сумма</span><span class="tabular-nums">{{ money(cart.total) }}</span></p>
+            <p class="flex justify-between text-sm text-emerald-700 dark:text-emerald-400"><span>Ваша скидка {{ disc.pct }}%</span><span class="tabular-nums">−{{ money(disc.amount) }}</span></p>
+          </template>
+          <p class="flex items-baseline justify-between"><span class="text-sm muted">Итого</span>
+            <span class="text-2xl font-bold tabular-nums text-wine-800 dark:text-wine-50">{{ money(disc.total) }}</span></p>
+          <p v-if="cart.customLines.length" class="text-right text-xs muted">без своих позиций — их цену назовёт менеджер</p>
         </div>
       </section>
 
@@ -174,18 +199,18 @@ async function submit() {
       </section>
 
       <section class="card space-y-3 p-4">
-        <label class="block"><span class="mb-1 block text-xs font-medium muted">Желаемая дата получения</span>
+        <label v-if="!pre" class="block"><span class="mb-1 block text-xs font-medium muted">Желаемая дата получения</span>
           <input v-model="form.desired_date" class="input min-w-0 appearance-none" type="date" :min="minDate" :max="maxDate" /></label>
         <label class="block"><span class="mb-1 block text-xs font-medium muted">Комментарий к заказу</span>
           <textarea v-model="form.comment" class="input h-24 resize-none py-3" maxlength="2000" placeholder="Например: удобное время звонка, пожелания по сборке" /></label>
       </section>
 
       <p class="px-1 text-xs leading-relaxed muted">
-        Заказ — это заявка менеджеру. Наличие и условия менеджер подтвердит после оформления. Оплата на сайте не требуется.
+        {{ pre ? 'Предзаказ' : 'Заказ' }} — это заявка менеджеру. Наличие и условия менеджер подтвердит после оформления. Оплата на сайте не требуется.
       </p>
       <p v-if="error" class="rounded-2xl bg-wine-50 p-3 text-sm font-medium text-wine-800 dark:bg-night-line dark:text-wine-100">{{ error }}</p>
-      <button class="btn-primary h-14 w-full text-base" :disabled="busy || !cart.positions || (!!ordering && !ordering.open)">
-        <Icon v-if="!busy" name="send" :size="20" />{{ busy ? 'Отправляем…' : `Отправить заказ · ${money(cart.total)}` }}
+      <button class="btn-primary h-14 w-full text-base" :disabled="busy || !cart.positions || (pre ? !preorder.open : !!ordering && !ordering.open)">
+        <Icon v-if="!busy" name="send" :size="20" />{{ busy ? 'Отправляем…' : (pre ? 'Отправить предзаказ' : 'Отправить заказ') + (disc.total > 0 ? ` · ${money(disc.total)}` : '') }}
       </button>
     </form>
   </main>

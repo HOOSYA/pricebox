@@ -68,6 +68,7 @@ export interface CustomerRow {
 export const ACCESS_LABEL: Record<string, string> = { approved: 'Одобрен', pending: 'Ждёт одобрения', rejected: 'Отклонён' }
 export interface CustomerFull {
   id: number; name: string; phone: string | null; email: string | null; company: string | null; notes: string | null
+  discount_pct?: number; max_discount?: number
   created_at: string; last_seen_at: string | null; identities: Record<string, Identity>
   contacts?: { kind: 'email' | 'phone'; value: string; source: string; verified: boolean }[]
   manager_id: number | null; manager: string | null
@@ -133,3 +134,9 @@ export function team(): Promise<Team> {
   return teamPromise
 }
 export const salesStaff = (t: Team | null) => (t?.staff ?? []).filter((s) => s.role !== 'purchasing')
+
+/** Клиент, который заказывал регулярно, но давно молчит */
+export interface LostCustomer {
+  id: number; name: string; company: string | null; phone: string | null; orders: number; spent: number
+  last_order_at: string; usual_days: number; days_since: number; manager_id: number | null; manager: string | null
+}

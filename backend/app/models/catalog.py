@@ -51,6 +51,7 @@ class Product(Base, Timestamped):
     locked_fields: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
     is_active: Mapped[bool] = mapped_column(Boolean, default=False)  # есть в текущем прайсе (ставит публикация)
     hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # скрыт вручную
+    no_preorder: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # не показывать в предзаказе
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     search_text: Mapped[str] = mapped_column(Text, default="")  # нормализованный текст для поиска
 
@@ -138,6 +139,8 @@ class PriceItem(Base):
     price_per_stem: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     price_per_pack: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     is_new: Mapped[bool] = mapped_column(Boolean, default=False)  # впервые появился в этой версии
+    prev_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))  # цена единицы заказа в прошлом прайсе, если изменилась
+    is_back: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # снова в продаже после перерыва
 
 
 class ImportProfile(Base, Timestamped):

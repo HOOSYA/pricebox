@@ -5,7 +5,8 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { tokens } from '@/api/client'
 import { useAuth } from '@/stores/auth'
-import { useCart } from '@/stores/cart'
+import { useCart, usePreCart } from '@/stores/cart'
+import { usePreorder } from '@/composables/preorder'
 import { useInfo } from '@/stores/info'
 import { useTheme } from '@/composables/theme'
 import Icon from './Icon.vue'
@@ -13,15 +14,18 @@ import BrandLogo from './BrandLogo.vue'
 
 const auth = useAuth()
 const cart = useCart()
+const preCart = usePreCart()
+const { preorder } = usePreorder()
 const info = useInfo()
 const router = useRouter()
 const busy = ref(false)
 const { isDark, toggle } = useTheme()
 const isStaff = computed(() => !!auth.customer?.staff_role || !!tokens.staff)
-const links = [
+const links = computed(() => [
   { to: '/', label: 'Главная', exact: true },
   { to: '/catalog', label: 'Каталог' },
-]
+  ...(preorder.value.open ? [{ to: '/preorder', label: 'Предзаказ' }] : []),
+])
 async function manage() {
   busy.value = true
   try { await router.push('/admin') } finally { busy.value = false }
@@ -48,7 +52,7 @@ async function manage() {
           :disabled="busy" @click="manage"><Icon name="settings" :size="18" />Управление</button>
         <RouterLink to="/cart" class="relative inline-flex h-10 items-center gap-2 rounded-xl bg-wine-700 px-4 text-sm font-semibold text-white transition hover:bg-wine-800 dark:bg-wine-600">
           <Icon name="bag" :size="18" />Заказ
-          <span v-if="cart.positions" class="grid h-5 min-w-5 place-items-center rounded-full bg-white px-1 text-[11px] font-bold text-wine-800">{{ cart.positions }}</span>
+          <span v-if="cart.positions + preCart.positions" class="grid h-5 min-w-5 place-items-center rounded-full bg-white px-1 text-[11px] font-bold text-wine-800">{{ cart.positions + preCart.positions }}</span>
         </RouterLink>
         <RouterLink v-if="auth.customer && !isStaff" to="/chat" class="relative grid h-10 w-10 place-items-center rounded-xl text-wine-800 transition hover:bg-wine-50 dark:text-wine-100 dark:hover:bg-night-line"
           title="Чат с менеджером" aria-label="Чат с менеджером" active-class="!bg-wine-50 dark:!bg-night-line"><Icon name="chat" :size="20" />

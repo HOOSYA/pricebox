@@ -8,6 +8,7 @@ export const router = createRouter({
   routes: [
     { path: '/', component: HomePage },
     { path: '/catalog', component: () => import('@/pages/CatalogPage.vue') },
+    { path: '/preorder', component: () => import('@/pages/PreorderPage.vue') },
     { path: '/cart', component: () => import('@/pages/CartPage.vue') },
     { path: '/checkout', component: () => import('@/pages/CheckoutPage.vue') },
     { path: '/orders/:id', component: () => import('@/pages/OrderPage.vue'), props: true },
@@ -40,6 +41,7 @@ export const router = createRouter({
         { path: 'prices/:id', component: () => import('@/pages/admin/AdminPriceVersion.vue'), props: true, meta: { admin: true } },
         { path: 'orders', component: () => import('@/pages/admin/AdminOrders.vue'), meta: { admin: true } },
         { path: 'supply', component: () => import('@/pages/admin/AdminSupply.vue'), meta: { admin: true } },
+        { path: 'preorder', component: () => import('@/pages/admin/AdminPreorder.vue'), meta: { admin: true } },
         { path: 'orders/:id', component: () => import('@/pages/admin/AdminOrder.vue'), props: true, meta: { admin: true } },
         { path: 'chats/:cid?', component: () => import('@/pages/admin/AdminChats.vue'), meta: { admin: true, full: true } },
         { path: 'customers', component: () => import('@/pages/admin/AdminCustomers.vue'), meta: { admin: true } },
