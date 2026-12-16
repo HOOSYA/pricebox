@@ -28,13 +28,23 @@ async function begin() {
     else emit('done', res)
   } catch (e) { if (!ctrl?.signal.aborted) error.value = (e as Error).message }
 }
+const fallback = ref(false)
 function open() {
-  // Внутри Mini App Telegram ссылки t.me открываются средствами Telegram, иначе — новая вкладка/приложение
+  // Внутри Mini App Telegram ссылки t.me открываются средствами Telegram
   const w = tg()
-  if (props.provider === 'telegram' && w?.openTelegramLink) w.openTelegramLink(url.value)
-  else window.open(url.value, '_blank', 'noopener')
+  if (props.provider === 'telegram' && w?.openTelegramLink) return w.openTelegramLink(url.value)
+  // На телефоне — сразу в приложение Telegram (tg://), без промежуточной страницы t.me: из установленного
+  // на экран сайта она открывалась во встроенном браузере и после возврата оставалась белым экраном
+  const m = url.value.match(/^https:\/\/t\.me\/(\w+)\?start=([\w-]+)$/)
+  if (m && matchMedia('(pointer: coarse)').matches) {
+    location.href = `tg://resolve?domain=${m[1]}&start=${m[2]}`
+    setTimeout(() => (fallback.value = true), 1200)
+    return
+  }
+  window.open(url.value, '_blank', 'noopener')
 }
-function cancel() { ctrl?.abort(); emit('cancel') }
+function openPage() { window.open(url.value, '_blank', 'noopener') }
+function cancel() { ctrl?.abort(); auth.botForget(); emit('cancel') }
 onMounted(begin)
 onBeforeUnmount(() => ctrl?.abort())
 </script>
@@ -61,6 +71,8 @@ onBeforeUnmount(() => ctrl?.abort())
     <template v-else>
       <button class="btn mt-4 w-full text-white" :class="provider === 'telegram' ? 'bg-[#229ED9]' : 'bg-gradient-to-r from-[#3E8BFF] to-[#8A3FFC]'"
         :disabled="!url" @click="open">Открыть {{ NAME[provider] }}</button>
+      <button v-if="fallback" type="button" class="mt-2 w-full text-center text-xs font-medium text-wine-700 underline dark:text-wine-300" @click="openPage">
+        Telegram не открылся? Открыть страницу бота</button>
       <p v-if="state === 'wait'" class="mt-3 flex items-center justify-center gap-2 text-xs muted">
         <span class="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />Ждём подтверждения в боте…
       </p>

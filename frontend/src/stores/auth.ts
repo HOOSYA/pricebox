@@ -9,6 +9,27 @@ export interface PendingTicket { ticket: string; provider: LoginProvider; provid
 
 const TICKET_KEY = 'auth_ticket'
 const BOT_POLL_MS = 1500
+/** Ожидание подтверждения в боте — на устройстве: телефон может выгрузить приложение, пока человек в Telegram/MAX */
+const BOT_KEY = 'auth_bot_wait'
+interface PendingBot { code: string; exp: number }
+let resumeCtrl: AbortController | null = null
+
+function pendingBot(): PendingBot | null {
+  try {
+    const p = JSON.parse(localStorage.getItem(BOT_KEY) || 'null') as PendingBot | null
+    return p && p.exp > Date.now() ? p : null
+  } catch { return null }
+}
+/** Пауза между опросами; при возврате в приложение — сразу, не дожидаясь таймера */
+function nap(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const done = () => { clearTimeout(t); document.removeEventListener('visibilitychange', onVis); signal.removeEventListener('abort', done); resolve() }
+    const onVis = () => { if (document.visibilityState === 'visible') done() }
+    const t = setTimeout(done, ms)
+    document.addEventListener('visibilitychange', onVis)
+    signal.addEventListener('abort', done)
+  })
+}
 
 export const useAuth = defineStore('auth', {
   state: () => ({
@@ -38,6 +59,7 @@ export const useAuth = defineStore('auth', {
         catch { /* MAX не включён */ }
       }
       this.ready = true
+      this.resumeBot()
       // Корзина и профиль с другого устройства — при возврате на вкладку
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible' && this.customer) { useCart().pull(); usePreCart().pull(); this.refresh() }
@@ -96,12 +118,32 @@ export const useAuth = defineStore('auth', {
     },
     /** Вход/привязка через бота (Telegram, MAX): ссылка на бота + ожидание подтверждения кнопкой в боте */
     async botStart(provider: 'telegram' | 'max', link = false) {
-      return api<{ code: string; url: string; expires_in: number }>('/auth/bot/start', { method: 'POST', body: { provider, link } })
+      resumeCtrl?.abort()
+      const r = await api<{ code: string; url: string; expires_in: number }>('/auth/bot/start', { method: 'POST', body: { provider, link } })
+      localStorage.setItem(BOT_KEY, JSON.stringify({ code: r.code, exp: Date.now() + r.expires_in * 1000 }))
+      return r
+    },
+    botForget() { resumeCtrl?.abort(); localStorage.removeItem(BOT_KEY) },
+    /** Приложение перезапустилось, пока человек подтверждал вход в боте, — дожидаемся подтверждения сами */
+    async resumeBot() {
+      const p = pendingBot()
+      if (!p) { localStorage.removeItem(BOT_KEY); return }
+      resumeCtrl?.abort()
+      const ctrl = (resumeCtrl = new AbortController())
+      try {
+        const res = await this.botWait(p.code, ctrl.signal, 0)
+        if (res === 'new' && location.pathname !== '/login') {
+          const { router } = await import('@/router')
+          router.push('/login')
+        }
+      } catch { localStorage.removeItem(BOT_KEY) }
     },
     /** Опрос до подтверждения; signal — отмена (ушли со страницы, нажали «Отмена») */
-    async botWait(code: string, signal: AbortSignal): Promise<AuthResult['status'] | 'expired' | 'cancelled'> {
+    async botWait(code: string, signal: AbortSignal, firstDelay = BOT_POLL_MS): Promise<AuthResult['status'] | 'expired' | 'cancelled'> {
+      let delay = firstDelay
       while (!signal.aborted) {
-        await new Promise((r) => setTimeout(r, BOT_POLL_MS))
+        if (delay) await nap(delay, signal)
+        delay = BOT_POLL_MS
         if (signal.aborted) break
         let r: AuthResult | { status: 'wait' | 'expired' | 'cancelled' }
         try { r = await api('/auth/bot/poll', { query: { code }, signal }) } catch (e) {
@@ -110,6 +152,7 @@ export const useAuth = defineStore('auth', {
           continue // сеть моргнула — продолжаем ждать
         }
         if (r.status === 'wait') continue
+        localStorage.removeItem(BOT_KEY)
         if (r.status === 'expired' || r.status === 'cancelled') return r.status
         return this.handle(r as AuthResult)
       }

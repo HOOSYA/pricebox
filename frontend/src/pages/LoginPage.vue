@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/stores/auth'
 import Icon from '@/components/Icon.vue'
@@ -35,6 +35,8 @@ async function resend() {
 onMounted(() => {
   if (auth.isAuthed && !auth.ticket) router.replace(next.value)
 })
+// Вход завершился сам (подтвердили в боте, пока приложение было свёрнуто или перезапускалось)
+watch(() => auth.isAuthed, (v) => { if (v && !auth.ticket) router.replace(next.value) })
 </script>
 
 <template>
