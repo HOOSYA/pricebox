@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import modules
+from app.catalog import photos
 from app.catalog.text import search_text
 from app.core.security import utcnow
 from app.models import (
@@ -250,7 +251,9 @@ async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> Pr
             cat_ids, _ = guess_categories(p, r.group_name, r.raw_name, categories, modules.first(tenant, "parse"))
             for i, cid in enumerate(cat_ids):
                 db.add(ProductCategory(product_id=prod.id, category_id=cid, is_primary=i == 0))
-            if p.image_key:
+            await db.refresh(prod, ["images"])
+            borrowed = await photos.borrow(db, tenant.id, prod)  # своё фото родственной карточки важнее фото вида
+            if p.image_key and not borrowed:
                 key, credit = _library_credit(p.image_key)
                 if key:
                     db.add(ProductImage(tenant_id=tenant.id, product_id=prod.id, storage_key=key, is_main=True,

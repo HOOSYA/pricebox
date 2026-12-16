@@ -153,6 +153,66 @@ async def main(path):
         r = adm.patch(f"/admin/catalog/products/{pid}", json={"unlock": ["title"]})
         check("title" not in r.json()["locked_fields"], "поле можно вернуть под управление прайса")
 
+        print("3a. Фото: родственные карточки, пакетная загрузка, соседние карточки в поиске")
+        roses = adm.get("/admin/catalog/products", params={"q": "роза", "limit": 100}).json()["items"]
+        fam_of = None
+        for it in roses:
+            d = adm.get(f"/admin/catalog/products/{it['id']}").json()
+            if len(d["family"]) >= 1:
+                fam_of = d
+                break
+        check(fam_of is not None, "у розы есть карточки того же сорта другой длины")
+        a, fam = fam_of["id"], [x["id"] for x in fam_of["family"]]
+        check(all(x["title"] != fam_of["title"] for x in fam_of["family"]), f"родственные: {[x['title'] for x in fam_of['family']]}")
+        r = adm.post(f"/admin/catalog/products/{a}/images", files=[("files", ("f.jpg", jpeg(), "image/jpeg"))],
+                     data={"also": ",".join(map(str, fam))})
+        check(r.status_code == 200 and all(x["same_photo"] for x in r.json()["family"]), "одно фото сразу на все длины сорта")
+        key = r.json()["images"][0]["card"]
+        sib = adm.get(f"/admin/catalog/products/{fam[0]}").json()
+        check(sib["images"][0]["card"] == key and not sib["images"][0]["placeholder"] and sib["images"][0]["is_main"],
+              "у родственной карточки то же фото главным, фото вида убрано")
+        f = "/data/media/" + key.split("/media/uploads/")[1]
+        adm.delete(f"/admin/catalog/products/{a}/images/{r.json()['images'][0]['id']}")
+        check(os.path.exists(f), "удаление у одной карточки не стирает файл, пока он нужен другой")
+        # новая карточка того же сорта (как после смены названия в прайсе) берёт своё фото, а не фото вида
+        from app.catalog import photos as ph
+        from app.models import Product as P_
+        async with SessionLocal() as db:
+            src = await db.get(P_, fam[0])
+            twin = P_(tenant_id=src.tenant_id, title=src.title + " 999", aliases=[], price_unit=src.price_unit,
+                      attributes=dict(src.attributes or {}), locked_fields=[], is_active=True, search_text="")
+            db.add(twin)
+            await db.flush()
+            await db.refresh(twin, ["images"])
+            check(await ph.borrow(db, src.tenant_id, twin) and twin.images and not twin.images[0].is_placeholder,
+                  "новая карточка сорта получила своё фото родственной")
+            await db.rollback()
+        two = [x["id"] for x in roses if x["id"] not in [a, *fam]][:2]
+        r = adm.post("/admin/catalog/images/bulk", files=[("files", ("b.jpg", jpeg(), "image/jpeg"))],
+                     data={"product_ids": ",".join(map(str, two))})
+        check(r.status_code == 200 and r.json()["products"] == 2, "пакетная загрузка: одно фото для выбранных")
+        check(all(adm.get(f"/admin/catalog/products/{x}").json()["photos"] == 1 for x in two), "у обеих карточек своё фото")
+        before = adm.get(f"/admin/catalog/products/{two[0]}").json()["images"][0]["card"]
+        r = adm.post(f"/admin/catalog/products/{two[0]}/images", files=[("files", ("c.jpg", jpeg(700, 900), "image/jpeg"))], data={"main": "true"})
+        d = r.json()
+        check(r.status_code == 200 and d["images"][0]["card"] != before and d["images"][0]["is_main"] and d["photos"] == 2,
+              "замена из списка: новое фото главное, старое осталось в галерее")
+        # из списка: родственные без своего фото получают то же фото сами
+        lone = next(x for x in roses if x["id"] not in [a, *fam, *two]
+                    and adm.get(f"/admin/catalog/products/{x['id']}").json()["family"])
+        sibs = adm.get(f"/admin/catalog/products/{lone['id']}").json()["family"]
+        r = adm.post(f"/admin/catalog/products/{lone['id']}/images", files=[("files", ("l.jpg", jpeg(), "image/jpeg"))],
+                     data={"main": "true", "family": "true"})
+        bare = [x["id"] for x in sibs if not x["photos"]]
+        check(r.status_code == 200 and sorted(r.json()["also_ids"]) == sorted(bare), f"фото из списка ушло и на {len(bare)} длины того же сорта без фото")
+        lst = adm.get("/admin/catalog/products", params={"q": "роза", "limit": 100}).json()["items"]
+        mid = lst[5]["id"]
+        nav = adm.get(f"/admin/catalog/products/{mid}/nav", params={"q": "роза"}).json()
+        check(nav["prev"] == lst[4]["id"] and nav["next"] == lst[6]["id"] and nav["position"] == 6,
+              f"следующая и предыдущая — по тому же поиску, место {nav['position']} из {nav['total']}")
+        nav = adm.get(f"/admin/catalog/products/{two[0]}/nav", params={"q": "роза", "state": "nophoto"}).json()
+        check(nav["next"] is not None and nav["next"] not in two, "в «Без своего фото» следующая — дальше по списку, а не с начала")
+
         print("4. Категории")
         cats = adm.post("/admin/catalog/categories", json={"name": "Свадебные", "keywords": ["свадеб"]}).json()
         new = next(c for c in cats if c["name"] == "Свадебные")
@@ -284,8 +344,9 @@ async def main(path):
                                       "reply_to_message": {"message_id": mid}}})
         check(not any(str(p.get("chat_id")) == "9001" for _, p in sent), "посторонний не может писать клиенту через бота")
         async with SessionLocal() as db:
-            notes = (await db.execute(select(CustomerNote.text).where(CustomerNote.customer_id == cust9001.id))).scalars().all()
-            check(any("пионы" in n for n in notes) and any("Да, будут" in n for n in notes), "переписка сохранена в CRM")
+            from app.models import OrderMessage
+            notes = (await db.execute(select(OrderMessage.text).where(OrderMessage.customer_id == cust9001.id))).scalars().all()
+            check(any("пионы" in n for n in notes) and any("Да, будут" in n for n in notes), "переписка сохранена в общем чате клиента")
         await r.delete("tg:talk:9001", "tg:talkack:9001", "tg:talk:9002")
         settings.telegram_bot_token = ""
         integrations.invalidate()

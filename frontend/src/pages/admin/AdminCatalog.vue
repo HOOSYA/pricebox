@@ -3,6 +3,8 @@ import { MAX_DEPTH, flatten, height, subtreeIds } from '@/api/catTree'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { adminApi } from '@/api/admin'
+import { tokens } from '@/api/client'
+import PhotoPicker from '@/components/admin/PhotoPicker.vue'
 import { money } from '@/api/format'
 import Icon from '@/components/Icon.vue'
 
@@ -41,7 +43,67 @@ watch(() => f.q, () => { clearTimeout(t); t = window.setTimeout(() => { sync(); 
 watch(() => [f.category, f.state], () => { sync(); load() })
 watch(tab, sync)
 function sync() { router.replace({ query: { tab: tab.value === 'categories' ? 'categories' : undefined, q: f.q || undefined, category: f.category || undefined, state: f.state !== 'price' ? f.state : undefined } }) }
-onMounted(() => { load(); loadCats() })
+onMounted(async () => { await load(); loadCats(); backToLast() })
+// Вернулись из карточки — прокрутить к ней (догружая список), а не к началу
+async function backToLast() {
+  const id = Number(sessionStorage.getItem('admin:catalog:last') || 0)
+  if (!id) return
+  for (let n = 0; n < 8 && !items.value.some((x) => x.id === id) && items.value.length < total.value; n++) await load(true)
+  await new Promise((r) => requestAnimationFrame(r))
+  document.querySelector(`[data-card="${id}"]`)?.scrollIntoView({ block: 'center' })
+}
+
+// Карточка открывается с тем же поиском и фильтром — в ней работают «назад» и «следующая»
+const ctxQuery = computed(() => ({ q: f.q || undefined, category: f.category || undefined, state: f.state !== 'price' ? f.state : undefined }))
+const cardTo = (id: number) => ({ path: `/admin/catalog/${id}`, query: ctxQuery.value })
+
+// ---- фото прямо из списка: на одну карточку (значок камеры) или одно фото на несколько выбранных
+const picker = ref<InstanceType<typeof PhotoPicker> | null>(null)
+const selecting = ref(false)
+const selected = ref<number[]>([])
+const target = ref<number[]>([])
+const uploading = ref(false)
+const flash = ref('')
+function toggleSel(id: number) { const i = selected.value.indexOf(id); i >= 0 ? selected.value.splice(i, 1) : selected.value.push(id) }
+function stopSelecting() { selecting.value = false; selected.value = [] }
+function photoFor(ids: number[], camera = false) {
+  target.value = [...ids]; flash.value = ''
+  camera ? picker.value?.camera() : picker.value?.gallery()
+}
+async function uploadPicked(files: File[], fx: number, fy: number) {
+  const ids = target.value
+  if (!ids.length) return
+  uploading.value = true; error.value = ''
+  try {
+    const fd = new FormData()
+    for (const file of files) fd.append('files', file)
+    fd.append('focus_x', String(fx)); fd.append('focus_y', String(fy))
+    fd.append('main', 'true')  // из списка — замена: новое фото становится главным
+    fd.append('family', 'true')  // и та же роза другой длины без своего фото получит это фото
+    let url = `/api/admin/catalog/products/${ids[0]}/images`
+    if (ids.length > 1) { url = '/api/admin/catalog/images/bulk'; fd.append('product_ids', ids.join(',')) }
+    const res = await fetch(url, { method: 'POST', body: fd, headers: { Authorization: `Bearer ${tokens.staff}` } })
+    const j = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(typeof j.detail === 'string' ? j.detail : `Ошибка ${res.status}`)
+    const extra: number[] = j.also_ids ?? []
+    flash.value = ids.length > 1 ? `Фото поставлено на ${ids.length} карточек`
+      : 'Фото загружено' + (extra.length ? ` — и ещё на ${extra.length} ${extra.length === 1 ? 'карточку' : 'карточки'} того же сорта без своего фото` : '')
+    stopSelecting()
+    await refresh([...ids, ...extra])
+  } catch (e) { error.value = (e as Error).message } finally { uploading.value = false }
+}
+/** Обновить карточки на месте: список не перезагружается и не прыгает в начало */
+async function refresh(ids: number[]) {
+  for (const id of ids) {
+    const i = items.value.findIndex((x) => x.id === id)
+    if (i < 0) continue
+    try {
+      const d = await adminApi<Row>(`/admin/catalog/products/${id}`)
+      items.value[i] = { ...items.value[i], image: d.image, photos: d.photos }
+    } catch { /* карточка обновится при следующей загрузке списка */ }
+  }
+  nophoto.value = Math.max(0, nophoto.value - ids.length)
+}
 
 const STATES = [{ k: 'price', l: 'В прайсе' }, { k: 'nophoto', l: 'Без своего фото' }, { k: 'hidden', l: 'Скрытые' }, { k: 'out', l: 'Нет в прайсе' }, { k: 'all', l: 'Все' }]
 
@@ -104,17 +166,34 @@ async function delCat(c: Cat) {
         {{ s.l }}<span v-if="s.k === 'nophoto' && nophoto" class="rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-amber-950">{{ nophoto }}</span>
       </button>
     </div>
-    <p class="mt-3 text-sm muted">{{ total }} карточек</p>
+    <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+      <p class="text-sm muted">{{ total }} карточек</p>
+      <button v-if="!selecting" class="btn-ghost h-9 text-sm" @click="selecting = true"><Icon name="camera" :size="16" />Одно фото на несколько</button>
+    </div>
+    <div v-if="selecting" class="sticky top-2 z-20 mt-2 flex flex-wrap items-center gap-2 rounded-2xl bg-wine-800 p-2 pl-4 text-sm text-white shadow-lift">
+      <span class="min-w-0 flex-1">{{ selected.length ? `Выбрано: ${selected.length}` : 'Отметьте карточки' }}</span>
+      <button class="grid h-9 w-9 place-items-center rounded-full bg-white/15" aria-label="Отмена" @click="stopSelecting"><Icon name="x" :size="16" /></button>
+      <button class="btn h-9 bg-white px-3 text-sm text-wine-800 sm:hidden" :disabled="!selected.length || uploading" @click="photoFor(selected, true)"><Icon name="camera" :size="16" /></button>
+      <button class="btn h-9 bg-white px-3 text-sm text-wine-800" :disabled="!selected.length || uploading" @click="photoFor(selected)">{{ uploading ? 'Загрузка…' : 'Фото' }}</button>
+    </div>
+    <PhotoPicker ref="picker" :busy="uploading" :multiple="false" :title="target.length > 1 ? `Фото для ${target.length} карточек` : 'Кадр для карточки'" @pick="uploadPicked" />
+    <p v-if="flash" class="mt-3 rounded-2xl bg-emerald-50 p-3 text-sm font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200">{{ flash }}</p>
     <p v-if="error" class="card mt-3 p-4 text-sm">{{ error }}</p>
 
     <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
-      <RouterLink v-for="p in items" :key="p.id" :to="`/admin/catalog/${p.id}`" class="card group flex flex-col overflow-hidden transition hover:shadow-lift" :class="p.hidden ? 'opacity-60' : ''">
+      <RouterLink v-for="p in items" :key="p.id" :to="cardTo(p.id)" :data-card="p.id" class="card group relative flex flex-col overflow-hidden transition hover:shadow-lift"
+        :class="[p.hidden ? 'opacity-60' : '', selecting && selected.includes(p.id) ? 'ring-4 ring-wine-600' : '']">
+        <!-- в режиме выбора нажатие отмечает карточку, а не открывает её -->
+        <button v-if="selecting" type="button" class="absolute inset-0 z-10" :aria-label="`Выбрать «${p.title}»`" @click.prevent.stop="toggleSel(p.id)" />
         <div class="relative aspect-[4/5] w-full shrink-0 overflow-hidden bg-wine-50 dark:bg-night-line">
           <img v-if="p.image" :src="p.image.thumb" :alt="p.title" class="absolute inset-0 h-full w-full object-cover" loading="lazy" />
           <span v-if="!p.photos" class="absolute left-2 top-2 rounded-full bg-amber-400/95 px-2 py-0.5 text-[10px] font-bold text-amber-950">фото вида</span>
           <span v-if="p.hidden" class="absolute right-2 top-2 rounded-full bg-stone-800/80 px-2 py-0.5 text-[10px] font-bold text-white">скрыт</span>
           <span v-else-if="!p.in_price" class="absolute right-2 top-2 rounded-full bg-stone-500/80 px-2 py-0.5 text-[10px] font-bold text-white">нет в прайсе</span>
-          <span class="absolute bottom-2 right-2 grid h-8 w-8 place-items-center rounded-full bg-white/90 text-wine-800 opacity-0 shadow transition group-hover:opacity-100"><Icon name="edit" :size="16" /></span>
+          <span v-if="selecting" class="absolute bottom-2 right-2 grid h-8 w-8 place-items-center rounded-full border-2 border-white shadow"
+            :class="selected.includes(p.id) ? 'bg-wine-700 text-white' : 'bg-white/70'"><Icon v-if="selected.includes(p.id)" name="check" :size="16" /></span>
+          <button v-else type="button" class="absolute bottom-2 right-2 grid h-10 w-10 place-items-center rounded-full bg-white/95 text-wine-800 shadow transition hover:scale-105"
+            :title="p.photos ? 'Заменить фото' : 'Загрузить фото'" :disabled="uploading" @click.prevent.stop="photoFor([p.id])"><Icon name="camera" :size="18" /></button>
         </div>
         <div class="flex flex-1 flex-col p-3">
           <p class="line-clamp-2 min-h-[2.5em] text-sm font-semibold leading-tight">{{ p.title }}</p>

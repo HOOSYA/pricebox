@@ -238,7 +238,9 @@ def _code(v) -> str | None:
 
 
 def extract_items(rows: list[list], st: Structure) -> list[RawItem]:
-    """Строки товаров. Строка с названием без цен и кода — заголовок группы (например «альстрамерия»)."""
+    """Строки товаров. Строка с названием без цен и разбанчовки — заголовок группы (например «альстрамерия»).
+    Код в такой строке не мешает: у поставщика бывает сдвиг колонки кодов, и код соседней строки попадает
+    в заголовок (прайс 16.12: «хризантема стандартная» с кодом) — иначе все следующие группы терялись."""
     c = st.column_map
     items: list[RawItem] = []
     group = None
@@ -251,12 +253,12 @@ def extract_items(rows: list[list], st: Structure) -> list[RawItem]:
         name = " ".join(str(name).split()) if name not in (None, "") else ""
         ps, pp = to_number(_cell(row, c.get("price_stem"))), to_number(_cell(row, c.get("price_pack")))
         code = _code(_cell(row, c.get("code")))
-        if name and ps is None and pp is None and not code:
+        qty = to_number(_cell(row, c.get("pack_qty")))
+        if name and ps is None and pp is None and qty is None:
             group = name
             continue
         if not name or (ps is None and pp is None):
             continue  # служебная строка (итоги, примечания)
-        qty = to_number(_cell(row, c.get("pack_qty")))
         length = to_number(_cell(row, c.get("length")))
         it = RawItem(
             sheet=st.sheet, row_index=i, raw={"cells": [v for v in row], "headers": st.headers},

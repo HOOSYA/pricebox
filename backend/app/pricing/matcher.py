@@ -2,7 +2,9 @@
 
 Уровни уверенности (0–100):
   100  — решение из базы сопоставлений (ручное, «запомнить»)
-  99   — тот же код поставщика, что у карточки в прошлом прайсе, и не противоречат вид/длина
+  99   — тот же код поставщика, что у карточки в прошлом прайсе, и совпадает название (вид, сорт, цвет, длина)
+Поставщик может переназначать коды между прайсами (код «статицы розовой» становится кодом «статицы синей»),
+поэтому один код без совпадения названия ничего не решает: строка сопоставляется как обычно, по названию.
   ≤ 94 — эвристика, если не выполнены жёсткие условия автосопоставления
 Автосопоставление (≥ порога auto) возможно, только если совпали вид, сорт и длина —
 похожести названия недостаточно.
@@ -46,6 +48,11 @@ def product_ref(p, supplier_code: str | None) -> ProductRef:
     )
 
 
+def same_name(a: str, b: str) -> bool:
+    """Одно и то же название с точностью до порядка слов и транслитерации («роза ред наоми» = «роза red naomi»)."""
+    return bool(a and b) and fuzz.token_sort_ratio(translit(a), translit(b)) >= 95
+
+
 def score(parsed: Parsed, code: str | None, p: ProductRef) -> tuple[int, dict]:
     r: dict = {}
     species_ok = not parsed.species or not p.species or parsed.species == p.species
@@ -54,10 +61,10 @@ def score(parsed: Parsed, code: str | None, p: ProductRef) -> tuple[int, dict]:
     r["length"] = "ok" if length_ok else f"{p.stem_length_cm} → {parsed.stem_length_cm}"
 
     if code and p.supplier_code and code == p.supplier_code:
-        r["code"] = "same"
-        if species_ok and length_ok:
+        if species_ok and length_ok and same_name(parsed.name_norm, p.name_norm):
+            r["code"] = "same"
             return 99, r
-        return 70, r  # код совпал, но характеристики противоречат — на проверку
+        r["code"] = "same, другое название"  # код переназначен поставщиком — решаем по названию
     if not species_ok:
         return 0, r
 
@@ -96,6 +103,8 @@ def match_all(
     proposals: list[list[tuple[int, int, dict]]] = []
     for code, parsed in rows:
         mem = memory.get(f"code:{code}") if code else None
+        if mem and mem in by_id and not same_name(parsed.name_norm, by_id[mem].name_norm):
+            mem = None  # запомненный код теперь у другого товара
         mem = mem or memory.get(f"name:{parsed.name_norm}")
         if mem and mem in by_id:
             proposals.append([(100, mem, {"memory": True})])
@@ -106,7 +115,7 @@ def match_all(
             sc, why = score(parsed, code, p)
             if sc >= 40:
                 scored.append((sc, p.id, why))
-        scored.sort(key=lambda x: -x[0])
+        scored.sort(key=lambda x: (-x[0], x[1]))  # при равной уверенности — старшая карточка (меньший id)
         proposals.append(scored[:5])
 
     # Жадное назначение по убыванию уверенности: карточка достаётся лучшей строке

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { flatten } from '@/api/catTree'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { adminApi } from '@/api/admin'
 import { tokens } from '@/api/client'
 import { dateTime, money, perUnit, vocab } from '@/api/format'
 import Icon from '@/components/Icon.vue'
-import BottomSheet from '@/components/BottomSheet.vue'
+import PhotoPicker from '@/components/admin/PhotoPicker.vue'
 
 interface Img { id: number; thumb: string; card: string; full: string; is_main: boolean; placeholder: boolean; credit: string | null }
 interface P {
@@ -17,6 +18,7 @@ interface P {
   price_item: { raw_name: string; supplier_code: string | null; pack_qty: number | null; price_unit: string; price_per_stem: number | null; price_per_pack: number | null } | null
   price_history: { at: string; file: string; price_per_stem: number | null; pack: number | null }[]
   match_keys: string[]
+  family: { id: number; title: string; stem_length_cm: number | null; photos: number; same_photo: boolean }[]
 }
 interface Cat { id: number; name: string; parent_id: number | null }
 
@@ -41,8 +43,24 @@ function fill(x: P) {
 async function load() {
   try { fill(await adminApi<P>(`/admin/catalog/products/${props.id}`)) } catch (e) { error.value = (e as Error).message }
 }
-onMounted(async () => { load(); cats.value = await adminApi<Cat[]>('/admin/catalog/categories') })
-watch(() => props.id, () => { nextNoPhoto.value = null; load() })
+onMounted(async () => { load(); loadNav(); cats.value = await adminApi<Cat[]>('/admin/catalog/categories') })
+watch(() => props.id, () => { flash.value = ''; error.value = ''; load(); loadNav() })
+// каталог при возврате прокрутит к последней открытой карточке
+watch(() => props.id, (id) => sessionStorage.setItem('admin:catalog:last', String(id)), { immediate: true })
+
+// Список, из которого открыта карточка (поиск, категория, фильтр) — «назад» и «следующая» работают по нему
+const route = useRoute()
+const ctx = computed(() => {
+  const q: Record<string, string> = {}
+  for (const k of ['q', 'category', 'state']) if (route.query[k]) q[k] = String(route.query[k])
+  return q
+})
+const backTo = computed(() => ({ path: '/admin/catalog', query: ctx.value }))
+const nav = ref<{ next: number | null; prev: number | null; position: number; total: number } | null>(null)
+async function loadNav() {
+  try { nav.value = await adminApi(`/admin/catalog/products/${props.id}/nav`, { query: ctx.value }) } catch { nav.value = null }
+}
+const cardTo = (id: number) => ({ path: `/admin/catalog/${id}`, query: ctx.value })
 
 async function call(fn: () => Promise<P>, ok?: string) {
   busy.value = true; error.value = ''; flash.value = ''
@@ -65,81 +83,27 @@ const LOCK_LABEL = computed<Record<string, string>>(() => ({ title: 'назва�
   pack_qty: vocab.value.pack_qty_short.toLowerCase(), price_unit: 'единица', description: 'описание', categories: 'категории', images: 'фото' }))
 
 // ---------- фото
-const fileInput = ref<HTMLInputElement | null>(null)
-const cameraInput = ref<HTMLInputElement | null>(null)
-// Следующая карточка без своего фото — чтобы фотографировать товары подряд
-const nextNoPhoto = ref<number | null>(null)
-async function loadNext() {
-  try {
-    const r = await adminApi<{ items: { id: number }[] }>('/admin/catalog/products', { query: { state: 'nophoto', limit: 2 } })
-    nextNoPhoto.value = r.items.find((x) => x.id !== Number(props.id))?.id ?? null
-  } catch { nextNoPhoto.value = null }
-}
-// Фото с камеры телефона (5–10 МБ) уменьшаем до 2400 px прямо на устройстве: быстрее по мобильному интернету
-async function shrink(file: File): Promise<File> {
-  const MAX = 2400
-  try {
-    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' } as ImageBitmapOptions)
-    const k = Math.min(1, MAX / Math.max(bmp.width, bmp.height))
-    if (k === 1 && file.size < 2_000_000 && /jpe?g|png|webp/.test(file.type)) { bmp.close(); return file }
-    const c = document.createElement('canvas')
-    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k)
-    c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height)
-    bmp.close()
-    const blob = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/jpeg', 0.88))
-    return blob ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file
-  } catch { return file }
-}
-const pending = ref<{ file: File; url: string; w: number; h: number } | null>(null)
-const focus = reactive({ x: 0.5, y: 0.5 })
-function pick() { fileInput.value?.click() }
-async function onFiles(e: Event) {
-  const files = Array.from((e.target as HTMLInputElement).files ?? [])
-  ;(e.target as HTMLInputElement).value = ''
-  if (!files.length) return
-  if (files.length > 1) return upload(files, 0.5, 0.5)
-  const url = URL.createObjectURL(files[0])
-  const img = new Image()
-  img.onload = () => { pending.value = { file: files[0], url, w: img.naturalWidth, h: img.naturalHeight }; focus.x = 0.5; focus.y = 0.5 }
-  img.onerror = () => { error.value = 'Не удалось открыть файл как изображение' }
-  img.src = url
-}
-// Рамка 4:5 в долях от картинки
-const frame = computed(() => {
-  const pnd = pending.value
-  if (!pnd) return null
-  const fw = pnd.w * 5 / 4 <= pnd.h ? 1 : (pnd.h * 4 / 5) / pnd.w
-  const fh = pnd.w * 5 / 4 <= pnd.h ? (pnd.w * 5 / 4) / pnd.h : 1
-  const left = Math.min(Math.max(focus.x - fw / 2, 0), 1 - fw)
-  const top = Math.min(Math.max(focus.y - fh / 2, 0), 1 - fh)
-  return { left, top, fw, fh }
-})
-function setFocus(ev: MouseEvent | TouchEvent) {
-  const el = ev.currentTarget as HTMLElement
-  const r = el.getBoundingClientRect()
-  const pt = 'touches' in ev ? ev.touches[0] : ev
-  focus.x = Math.min(Math.max((pt.clientX - r.left) / r.width, 0), 1)
-  focus.y = Math.min(Math.max((pt.clientY - r.top) / r.height, 0), 1)
-}
+const picker = ref<InstanceType<typeof PhotoPicker> | null>(null)
+// «То же фото» для родственных карточек (тот же сорт другой длины): по умолчанию — тем, у кого своего фото нет
+const also = ref<number[]>([])
+watch(() => p.value?.id, () => { also.value = (p.value?.family ?? []).filter((x) => !x.photos).map((x) => x.id) })
+const famLabel = (x: P['family'][number]) => x.stem_length_cm ? `${x.stem_length_cm} см` : x.title
+function toggleAlso(id: number) { const i = also.value.indexOf(id); i >= 0 ? also.value.splice(i, 1) : also.value.push(id) }
 async function upload(files: File[], fx: number, fy: number) {
   busy.value = true; error.value = ''; flash.value = ''
   try {
     const fd = new FormData()
-    for (const f of await Promise.all(files.map(shrink))) fd.append('files', f)
+    for (const f of files) fd.append('files', f)
     fd.append('focus_x', String(fx)); fd.append('focus_y', String(fy))
+    if (also.value.length) fd.append('also', also.value.join(','))
     const res = await fetch(`/api/admin/catalog/products/${props.id}/images`, { method: 'POST', body: fd, headers: { Authorization: `Bearer ${tokens.staff}` } })
     const j = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(typeof j.detail === 'string' ? j.detail : `Ошибка ${res.status}`)
     fill(j as P)
-    flash.value = files.length > 1 ? `Загружено фото: ${files.length}` : 'Фото загружено'
-    loadNext()
+    const n = also.value.length
+    flash.value = (files.length > 1 ? `Загружено фото: ${files.length}` : 'Фото загружено') + (n ? ` — и ещё для ${n} ${n === 1 ? 'карточки' : 'карточек'} того же сорта` : '')
+    loadNav()
   } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
-}
-async function confirmUpload() {
-  const pnd = pending.value!
-  pending.value = null
-  await upload([pnd.file], focus.x, focus.y)
-  URL.revokeObjectURL(pnd.url)
 }
 const setMain = (i: Img) => call(() => adminApi<P>(`/admin/catalog/products/${props.id}/images/${i.id}`, { method: 'PATCH', body: { main: true } }), 'Главное фото изменено')
 const delImg = (i: Img) => confirm('Удалить фото?') && call(() => adminApi<P>(`/admin/catalog/products/${props.id}/images/${i.id}`, { method: 'DELETE' }), 'Фото удалено')
@@ -147,7 +111,14 @@ const UNIT = computed(() => vocab.value.units)
 </script>
 
 <template>
-  <RouterLink to="/admin/catalog" class="inline-flex items-center gap-1 text-sm font-medium muted hover:text-wine-700"><Icon name="back" :size="16" />Каталог</RouterLink>
+  <div class="flex items-center justify-between gap-2">
+    <RouterLink :to="backTo" class="inline-flex items-center gap-1 text-sm font-medium muted hover:text-wine-700"><Icon name="back" :size="16" />Каталог<span v-if="ctx.q" class="max-w-[10rem] truncate">: «{{ ctx.q }}»</span></RouterLink>
+    <div v-if="nav && nav.total" class="flex items-center gap-1">
+      <RouterLink v-if="nav.prev" :to="cardTo(nav.prev)" class="grid h-9 w-9 place-items-center rounded-full bg-white shadow-card dark:bg-night-card" aria-label="Предыдущая карточка"><Icon name="back" :size="16" /></RouterLink>
+      <span class="px-1 text-xs tabular-nums muted">{{ Math.min(nav.position, nav.total) }} из {{ nav.total }}</span>
+      <RouterLink v-if="nav.next" :to="cardTo(nav.next)" class="grid h-9 w-9 place-items-center rounded-full bg-white shadow-card dark:bg-night-card" aria-label="Следующая карточка"><Icon name="chevron" :size="16" /></RouterLink>
+    </div>
+  </div>
   <p v-if="error" class="mt-3 rounded-2xl bg-wine-50 p-3 text-sm font-medium text-wine-800 dark:bg-night-line dark:text-wine-100">{{ error }}</p>
   <p v-if="flash" class="mt-3 rounded-2xl bg-emerald-50 p-3 text-sm font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200">{{ flash }}</p>
 
@@ -168,16 +139,29 @@ const UNIT = computed(() => vocab.value.units)
             <div class="min-w-0 flex-1"><p class="font-semibold">Фотографии</p><p class="text-xs muted">Кадрируются в 4:5, сжимаются в WebP. Первое своё фото заменяет фото вида.</p></div>
             <div class="flex w-full gap-2 sm:w-auto">
               <!-- На телефоне «Снять фото» сразу открывает камеру -->
-              <button class="btn-primary h-11 flex-1 whitespace-nowrap px-3 text-sm sm:hidden" :disabled="busy" @click="cameraInput?.click()"><Icon name="plus" :size="16" />Снять фото</button>
-              <button class="btn h-11 flex-1 whitespace-nowrap bg-wine-50 px-3 text-sm sm:px-5 text-wine-800 dark:bg-night-line dark:text-wine-100 sm:btn-primary sm:h-10 sm:flex-none" :disabled="busy" @click="pick">
+              <button class="btn-primary h-11 flex-1 whitespace-nowrap px-3 text-sm sm:hidden" :disabled="busy" @click="picker?.camera()"><Icon name="plus" :size="16" />Снять фото</button>
+              <button class="btn h-11 flex-1 whitespace-nowrap bg-wine-50 px-3 text-sm sm:px-5 text-wine-800 dark:bg-night-line dark:text-wine-100 sm:btn-primary sm:h-10 sm:flex-none" :disabled="busy" @click="picker?.gallery()">
                 <span class="sm:hidden">Из галереи</span><span class="hidden items-center gap-2 sm:inline-flex"><Icon name="plus" :size="16" />Загрузить</span></button>
             </div>
-            <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp,image/heic" multiple class="hidden" @change="onFiles" />
-            <input ref="cameraInput" type="file" accept="image/*" capture="environment" class="hidden" @change="onFiles" />
+            <PhotoPicker ref="picker" :busy="busy" @pick="upload">
+              <p v-if="also.length" class="mb-3 rounded-2xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200">
+                Это же фото получат: {{ p.family.filter((x) => also.includes(x.id)).map(famLabel).join(', ') }}</p>
+            </PhotoPicker>
           </div>
-          <RouterLink v-if="nextNoPhoto && p.images.some((i) => !i.placeholder)" :to="`/admin/catalog/${nextNoPhoto}`"
+          <!-- Тот же сорт другой длины: одно фото на все -->
+          <div v-if="p.family.length" class="mt-3 rounded-2xl bg-wine-50/60 p-3 dark:bg-night-line/50">
+            <p class="text-xs font-medium muted">Это же фото поставить и на:</p>
+            <div class="mt-2 flex flex-wrap gap-1.5">
+              <button v-for="x in p.family" :key="x.id" type="button" class="chip h-8 gap-1 px-3 text-xs" :class="also.includes(x.id) ? 'chip-active' : ''"
+                :title="x.title" @click="toggleAlso(x.id)">
+                <Icon v-if="also.includes(x.id)" name="check" :size="12" />{{ famLabel(x) }}
+                <span v-if="x.same_photo" class="opacity-70">· то же фото</span><span v-else-if="x.photos" class="opacity-70">· своё фото</span>
+              </button>
+            </div>
+          </div>
+          <RouterLink v-if="nav?.next && p.images.some((i) => !i.placeholder)" :to="cardTo(nav.next)"
             class="mt-3 flex items-center justify-between rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200">
-            Фото есть ✓ Следующая карточка без фото<Icon name="chevron" :size="18" /></RouterLink>
+            Фото есть ✓ Следующая карточка<Icon name="chevron" :size="18" /></RouterLink>
           <div class="mt-4 grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-5">
             <div v-for="i in p.images" :key="i.id" class="group relative aspect-[4/5] overflow-hidden rounded-2xl bg-wine-50 dark:bg-night-line" :class="i.is_main ? 'ring-2 ring-wine-600' : ''">
               <img :src="i.thumb" alt="" class="absolute inset-0 h-full w-full object-cover" />
@@ -188,7 +172,7 @@ const UNIT = computed(() => vocab.value.units)
                 <button class="grid h-7 w-7 place-items-center rounded-full bg-white/95 text-wine-800 shadow" title="Удалить" @click="delImg(i)"><Icon name="trash" :size="14" /></button>
               </div>
             </div>
-            <button class="grid aspect-[4/5] place-items-center rounded-2xl border-2 border-dashed border-wine-200 text-wine-400 transition hover:border-wine-400 hover:text-wine-600 dark:border-night-line" :disabled="busy" @click="pick">
+            <button class="grid aspect-[4/5] place-items-center rounded-2xl border-2 border-dashed border-wine-200 text-wine-400 transition hover:border-wine-400 hover:text-wine-600 dark:border-night-line" :disabled="busy" @click="picker?.gallery()">
               <span class="text-center text-xs"><Icon name="plus" class="mx-auto" />{{ busy ? 'Загрузка…' : 'Добавить' }}</span>
             </button>
           </div>
@@ -282,17 +266,5 @@ const UNIT = computed(() => vocab.value.units)
       </aside>
     </div>
 
-    <BottomSheet :open="!!pending" title="Кадр для карточки" wide @close="pending = null">
-      <p class="mb-3 text-sm muted">Нажмите на главное в кадре — рамка 4:5 сдвинется к этой точке. Так фото будет выглядеть в каталоге.</p>
-      <div v-if="pending && frame" class="relative mx-auto w-fit max-w-full touch-none select-none overflow-hidden rounded-2xl" @click="setFocus" @touchstart.prevent="setFocus" @touchmove.prevent="setFocus">
-        <img :src="pending.url" alt="" class="block max-h-[55dvh] max-w-full" draggable="false" />
-        <div class="pointer-events-none absolute border-2 border-white shadow-[0_0_0_9999px_rgba(20,11,14,.55)]"
-          :style="{ left: frame.left * 100 + '%', top: frame.top * 100 + '%', width: frame.fw * 100 + '%', height: frame.fh * 100 + '%' }" />
-      </div>
-      <div class="mt-4 flex gap-2">
-        <button class="btn-ghost flex-1" @click="pending = null">Отмена</button>
-        <button class="btn-primary flex-1" :disabled="busy" @click="confirmUpload">Загрузить</button>
-      </div>
-    </BottomSheet>
   </template>
 </template>

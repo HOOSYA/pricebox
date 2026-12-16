@@ -55,7 +55,7 @@ class Product(Base, Timestamped):
     search_text: Mapped[str] = mapped_column(Text, default="")  # нормализованный текст для поиска
 
     images: Mapped[list["ProductImage"]] = relationship(
-        order_by="(ProductImage.is_main.desc(), ProductImage.sort)", lazy="selectin", cascade="all, delete-orphan"
+        order_by="(ProductImage.is_placeholder, ProductImage.is_main.desc(), ProductImage.sort)", lazy="selectin", cascade="all, delete-orphan"
     )
     category_links: Mapped[list["ProductCategory"]] = relationship(lazy="selectin", cascade="all, delete-orphan")
 

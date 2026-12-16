@@ -13,7 +13,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from app.catalog import tree
+from app.catalog import photos, tree
 from app.catalog.public import media_url
 from app.catalog.text import norm, search_text
 from app.cli import slugify
@@ -67,6 +67,19 @@ async def list_products(
     limit: int = Query(48, ge=1, le=100), offset: int = Query(0, ge=0),
 ):
     vid = tenant.current_price_version_id
+    base = _filtered(tenant, q, category, state)
+    total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar()
+    rows = (await db.execute(base.order_by(Product.title, Product.id).limit(limit).offset(offset))).all()
+    nophoto = (await db.execute(select(func.count()).select_from(Product)
+                                .join(PriceItem, (PriceItem.product_id == Product.id) & (PriceItem.version_id == (vid or 0)))
+                                .where(Product.tenant_id == tenant.id, Product.id.not_in(
+                                    select(ProductImage.product_id).where(ProductImage.is_placeholder.is_(False)))))).scalar()
+    return {"items": [_brief(p, pi) for p, pi in rows], "total": total, "nophoto": nophoto}
+
+
+def _filtered(tenant, q: str | None, category: int | None, state: str):
+    """Карточки списка админки с фильтрами (поиск, категория, состояние) — порядок: название, id."""
+    vid = tenant.current_price_version_id
     base = (select(Product, PriceItem)
             .outerjoin(PriceItem, (PriceItem.product_id == Product.id) & (PriceItem.version_id == (vid or 0)))
             .where(Product.tenant_id == tenant.id))
@@ -85,13 +98,27 @@ async def list_products(
     elif state == "nophoto":
         has = select(ProductImage.product_id).where(ProductImage.is_placeholder.is_(False))
         base = base.where(PriceItem.product_id.is_not(None), Product.id.not_in(has))
-    total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar()
-    rows = (await db.execute(base.order_by(Product.title).limit(limit).offset(offset))).all()
-    nophoto = (await db.execute(select(func.count()).select_from(Product)
-                                .join(PriceItem, (PriceItem.product_id == Product.id) & (PriceItem.version_id == (vid or 0)))
-                                .where(Product.tenant_id == tenant.id, Product.id.not_in(
-                                    select(ProductImage.product_id).where(ProductImage.is_placeholder.is_(False)))))).scalar()
-    return {"items": [_brief(p, pi) for p, pi in rows], "total": total, "nophoto": nophoto}
+    return base
+
+
+@router.get("/products/{pid}/nav")
+async def product_nav(
+    pid: int, db: DB, tenant: CurrentTenant, staff: CurrentStaff,
+    q: str | None = Query(None, max_length=100), category: int | None = None,
+    state: str = Query("price", pattern="^(price|all|hidden|out|nophoto)$"),
+):
+    """Соседние карточки в том же списке (поиск, категория, фильтр), что был открыт в каталоге.
+    Если карточка уже выпала из списка (например, получила фото в «Без своего фото») — считаем от её места."""
+    p = await _product(db, tenant, pid)
+    base = _filtered(tenant, q, category, state).subquery()
+    t, i = base.c.title, base.c.id
+    after = (t > p.title) | ((t == p.title) & (i > p.id))
+    before = (t < p.title) | ((t == p.title) & (i < p.id))
+    nxt = (await db.execute(select(i).where(after).order_by(t, i).limit(1))).scalar()
+    prv = (await db.execute(select(i).where(before).order_by(t.desc(), i.desc()).limit(1))).scalar()
+    pos = (await db.execute(select(func.count()).select_from(base).where(before))).scalar()
+    total = (await db.execute(select(func.count()).select_from(base))).scalar()
+    return {"next": nxt, "prev": prv, "position": pos + 1, "total": total}
 
 
 async def _product(db, tenant, pid: int) -> Product:
@@ -123,6 +150,9 @@ async def _detail(db, tenant, p: Product) -> dict:
         "price_history": [{"at": at, "file": fn, "price_per_stem": float(x.price_per_stem) if x.price_per_stem is not None else None,
                            "pack": float(pack_price(x)) if pack_price(x) is not None else None} for at, fn, x in hist],
         "match_keys": [m.source_key for m in mem],
+        "family": [{"id": x.id, "title": x.title, "stem_length_cm": x.stem_length_cm, "photos": len(photos.own(x)),
+                    "same_photo": bool({i.storage_key for i in photos.own(x)} & {i.storage_key for i in photos.own(p)})}
+                   for x in await photos.family(db, tenant.id, p)],
     })
     return d
 
@@ -240,24 +270,19 @@ def _process(data: bytes, focus_x: float, focus_y: float) -> tuple[dict[str, byt
     return out, tw, th
 
 
-@router.post("/products/{pid}/images")
-async def upload_images(pid: int, request: Request, db: DB, tenant: CurrentTenant, staff: CatalogAdmin,
-                        files: list[UploadFile] = File(...), focus_x: float = Form(0.5), focus_y: float = Form(0.5)):
-    p = await _product(db, tenant, pid)
+async def _store(files: list[UploadFile], tenant_id: int, folder: str, fx: float, fy: float) -> list[ProductImage]:
+    """Проверить, обрезать и сохранить файлы; вернуть несохранённые в БД ProductImage-образцы."""
     if len(files) > 10:
         raise HTTPException(422, "Не больше 10 фото за раз")
-    if len([i for i in p.images if not i.is_placeholder]) + len(files) > 20:
-        raise HTTPException(422, "В галерее не больше 20 фото")
-    fx, fy = min(max(focus_x, 0), 1), min(max(focus_y, 0), 1)
-    had_real = any(not i.is_placeholder for i in p.images)
-    created = []
+    fx, fy = min(max(fx, 0), 1), min(max(fy, 0), 1)
+    out = []
     for f in files:
         data = await f.read(MAX_PHOTO_MB * 1024 * 1024 + 1)
         if len(data) > MAX_PHOTO_MB * 1024 * 1024:
             raise HTTPException(413, f"Фото больше {MAX_PHOTO_MB} МБ")
         variants, w, h = _process(data, fx, fy)
         digest = hashlib.sha256(data).hexdigest()[:16]
-        rel_dir = f"uploads/t{tenant.id}/p{p.id}"
+        rel_dir = f"uploads/t{tenant_id}/{folder}"
         os.makedirs(os.path.join(MEDIA_DIR, rel_dir[len('uploads/'):]), exist_ok=True)
         keys = {}
         for name, blob in variants.items():
@@ -265,25 +290,71 @@ async def upload_images(pid: int, request: Request, db: DB, tenant: CurrentTenan
             with open(os.path.join(MEDIA_DIR, key[len("uploads/"):]), "wb") as fh:
                 fh.write(blob)
             keys[name] = key
-        img = ProductImage(tenant_id=tenant.id, product_id=p.id, storage_key=keys["full"], variants=keys, width=w, height=h,
-                           sort=len(p.images) + len(created), is_main=False, is_placeholder=False)
-        created.append(img)
-        db.add(img)
-    # Первое собственное фото становится главным; фото-заглушки вида больше не нужны
-    if not had_real and created:
-        for i in list(p.images):
-            if i.is_placeholder:
-                await db.delete(i)
-        for i in p.images:
-            i.is_main = False
-        created[0].is_main = True
-    locked = set(p.locked_fields or [])
-    locked.add("images")
-    p.locked_fields = sorted(locked)
-    await audit(db, tenant.id, staff.id, "product.images_add", "product", p.id, {"count": len(created)}, request)
+        out.append(ProductImage(tenant_id=tenant_id, storage_key=keys["full"], variants=keys, width=w, height=h))
+    return out
+
+
+def _attach(p: Product, imgs: list[ProductImage], main: bool = False) -> int:
+    """Добавить фото карточке: первое своё становится главным, фото вида убираются; фото — ручная правка."""
+    if len(photos.own(p)) + len(imgs) > 20:
+        raise HTTPException(422, f"«{p.title}»: в галерее не больше 20 фото")
+    n = photos.share(imgs, p, main)
+    p.locked_fields = sorted(set(p.locked_fields or []) | {"images"})
+    return n
+
+
+async def _products(db, tenant, ids: list[int]) -> list[Product]:
+    ids = list(dict.fromkeys(ids))[:200]
+    rows = (await db.execute(select(Product).where(Product.tenant_id == tenant.id, Product.id.in_(ids)))).scalars().all()
+    if len(rows) != len(ids):
+        raise HTTPException(404, "Карточка не найдена")
+    return sorted(rows, key=lambda x: ids.index(x.id))
+
+
+def _ids(raw: str) -> list[int]:
+    try:
+        return [int(x) for x in raw.replace(" ", "").split(",") if x]
+    except ValueError:
+        raise HTTPException(422, "Неверный список карточек") from None
+
+
+@router.post("/products/{pid}/images")
+async def upload_images(pid: int, request: Request, db: DB, tenant: CurrentTenant, staff: CatalogAdmin,
+                        files: list[UploadFile] = File(...), focus_x: float = Form(0.5), focus_y: float = Form(0.5),
+                        also: str = Form(""), main: bool = Form(False), family: bool = Form(False)):
+    """Фото карточки; also — id других карточек (например, той же розы другой длины), которым нужно то же фото;
+    family=true — то же фото всем родственным карточкам, у которых своего фото ещё нет (загрузка из списка)."""
+    p = await _product(db, tenant, pid)
+    others = [x for x in await _products(db, tenant, _ids(also)) if x.id != p.id] if also else []
+    if family:
+        others += [x for x in await photos.family(db, tenant.id, p) if not photos.own(x) and x not in others]
+    imgs = await _store(files, tenant.id, f"p{p.id}", focus_x, focus_y)
+    n = _attach(p, imgs, main)
+    for x in others:
+        _attach(x, imgs)
+    await audit(db, tenant.id, staff.id, "product.images_add", "product", p.id,
+                {"count": n, "also": [x.id for x in others]}, request)
     await db.commit()
     await invalidate_catalog(tenant.id)
-    return await _detail(db, tenant, p)
+    return {**await _detail(db, tenant, p), "also_ids": [x.id for x in others]}
+
+
+@router.post("/images/bulk")
+async def upload_bulk(request: Request, db: DB, tenant: CurrentTenant, staff: CatalogAdmin,
+                      files: list[UploadFile] = File(...), product_ids: str = Form(...),
+                      focus_x: float = Form(0.5), focus_y: float = Form(0.5), main: bool = Form(True)):
+    """Одно и то же фото сразу нескольким карточкам (выбраны в каталоге); по умолчанию — главным."""
+    prods = await _products(db, tenant, _ids(product_ids))
+    if not prods:
+        raise HTTPException(422, "Не выбраны карточки")
+    imgs = await _store(files, tenant.id, f"p{prods[0].id}", focus_x, focus_y)
+    for x in prods:
+        _attach(x, imgs, main)
+    await audit(db, tenant.id, staff.id, "product.images_bulk", "product", prods[0].id,
+                {"products": [x.id for x in prods], "count": len(imgs)}, request)
+    await db.commit()
+    await invalidate_catalog(tenant.id)
+    return {"products": len(prods)}
 
 
 class ImagePatch(BaseModel):
@@ -319,8 +390,9 @@ async def delete_image(pid: int, iid: int, request: Request, db: DB, tenant: Cur
     await db.refresh(p, ["images"])
     if was_main and p.images:
         p.images[0].is_main = True
-    # файлы удаляем только свои (uploads/), фото-база видов общая
-    for key in (img.variants or {}).values():
+    # файлы удаляем только свои (uploads/) и только если фото не используется другими карточками
+    shared = await photos.file_in_use(db, img.storage_key)
+    for key in ([] if shared else (img.variants or {}).values()):
         if key.startswith("uploads/"):
             try:
                 os.remove(os.path.join(MEDIA_DIR, key[len("uploads/"):]))

@@ -8,9 +8,10 @@ from app.pricing import parser
 from app.pricing.matcher import ProductRef, decide, match_all
 from functools import partial
 
+from app.modules.flowers.hooks import PARSE as FLOWERS
 from app.pricing.normalize import parse_item as _parse_item
 
-parse_item = partial(_parse_item, flowers=True)  # эти тесты — про модуль «Цветы»
+parse_item = partial(_parse_item, ext=FLOWERS)  # эти тесты — про модуль «Цветы»
 
 PRICE = os.environ.get("PRICE_FILE", "/tmp/price.xls")
 need_price = pytest.mark.skipif(not os.path.exists(PRICE), reason="нет файла прайса")
@@ -99,6 +100,19 @@ def test_code_and_memory():
     m = match_all([(None, parse_item(raw("совсем другое название", "эустома")))], [p],
                   {"name:совсем другое название": 1})[0]
     assert (m.product_id, m.confidence) == (1, 100)
+
+
+def test_reassigned_supplier_code():
+    """Поставщик отдал код «статицы розовой» «статице синей» (прайс 16.12): карточка розовой не должна
+    получить цену синей, а розовая с новым кодом — стать дублем."""
+    pink = ref_from(1, raw("статица розовая"), code="C1")
+    rows = [("C1", parse_item(raw("статица синяя"))), ("C2", parse_item(raw("статица розовая")))]
+    blue, new_pink = match_all(rows, [pink], {})
+    assert blue.product_id is None or decide(blue.confidence, blue.product_id, 95, 60) == "new"
+    assert (new_pink.product_id, decide(new_pink.confidence, new_pink.product_id, 95, 60)) == (1, "auto")
+    # запомненный код тоже не решает, если название другое
+    m = match_all([("C1", parse_item(raw("статица синяя")))], [pink], {"code:C1": 1})[0]
+    assert m.confidence < 95
 
 
 def test_one_card_one_row():
