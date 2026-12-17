@@ -26,9 +26,30 @@ function qs(params?: Query) {
   return s ? `?${s}` : ''
 }
 
+export const OFFLINE = 'Нет связи с сервером — проверьте интернет и попробуйте ещё раз'
+
+/** fetch с ограничением по времени: на плохой связи запрос иначе «висит» бесконечно, и спасал только перезапуск.
+ *  Отмена снаружи (signal) пробрасывается как есть, истёкшее время — как ошибка сети. */
+async function fetchT(url: string, init: RequestInit, ms: number, outer?: AbortSignal): Promise<Response> {
+  const ctrl = new AbortController()
+  const onAbort = () => ctrl.abort()
+  if (outer?.aborted) ctrl.abort()
+  outer?.addEventListener('abort', onAbort)
+  const t = setTimeout(() => ctrl.abort(), ms)
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal })
+  } catch (e) {
+    if (outer?.aborted) throw e
+    throw new ApiError(0, OFFLINE)
+  } finally {
+    clearTimeout(t)
+    outer?.removeEventListener('abort', onAbort)
+  }
+}
+
 export async function api<T>(
   path: string,
-  opts: { method?: string; body?: unknown; query?: Query; staff?: boolean; signal?: AbortSignal } = {},
+  opts: { method?: string; body?: unknown; query?: Query; staff?: boolean; signal?: AbortSignal; timeout?: number } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   const token = opts.staff ? tokens.staff : tokens.customer
@@ -39,7 +60,21 @@ export async function api<T>(
     headers['Content-Type'] = 'application/json'
     body = JSON.stringify(opts.body)
   }
-  const res = await fetch(`/api${path}${qs(opts.query)}`, { method: opts.method ?? 'GET', headers, body, signal: opts.signal })
+  const method = opts.method ?? 'GET'
+  const url = `/api${path}${qs(opts.query)}`
+  const init: RequestInit = { method, headers, body }
+  let res: Response
+  if (method === 'GET') {
+    // Чтение безопасно повторить: первая попытка 12 с, при обрыве — ещё одна, подольше
+    try { res = await fetchT(url, init, opts.timeout ?? 12_000, opts.signal) } catch (e) {
+      if (!(e instanceof ApiError) || opts.signal?.aborted) throw e
+      await new Promise((r) => setTimeout(r, 600))
+      res = await fetchT(url, init, (opts.timeout ?? 12_000) * 2, opts.signal)
+    }
+  } else {
+    // Изменения не повторяем сами (заказ мог уже уйти) — только ограничиваем ожидание
+    res = await fetchT(url, init, opts.timeout ?? (body instanceof FormData ? 180_000 : 30_000), opts.signal)
+  }
   if (!res.ok) {
     let msg = `Ошибка ${res.status}`
     let data: any = null
@@ -53,4 +88,28 @@ export async function api<T>(
     throw new ApiError(res.status, msg, data)
   }
   return res.status === 204 ? (undefined as T) : res.json()
+}
+
+/** Загрузка файлов с процентом (fetch не умеет показывать прогресс отправки). onProgress — 0…100. */
+export function upload<T>(path: string, form: FormData, opts: { staff?: boolean; onProgress?: (pct: number) => void; signal?: AbortSignal } = {}): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', `/api${path}`)
+    const token = opts.staff ? tokens.staff : tokens.customer
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    xhr.setRequestHeader('Accept', 'application/json')
+    xhr.timeout = 300_000
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) opts.onProgress?.(Math.min(100, Math.round((e.loaded / e.total) * 100))) }
+    xhr.onload = () => {
+      let j: any = null
+      try { j = JSON.parse(xhr.responseText) } catch { /* не json */ }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(j as T)
+      const msg = typeof j?.detail === 'string' ? j.detail : j?.detail?.message || `Ошибка ${xhr.status}`
+      reject(new ApiError(xhr.status, msg, typeof j?.detail === 'object' ? j.detail : null))
+    }
+    xhr.onerror = xhr.ontimeout = () => reject(new ApiError(0, OFFLINE))
+    xhr.onabort = () => reject(new DOMException('Отменено', 'AbortError'))
+    opts.signal?.addEventListener('abort', () => xhr.abort())
+    xhr.send(form)
+  })
 }

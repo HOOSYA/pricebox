@@ -1,6 +1,6 @@
 export type PriceUnit = 'stem' | 'bunch' | 'pack' | 'piece'
 
-export interface ProductImage { thumb: string | null; card: string | null; placeholder: boolean }
+export interface ProductImage { thumb: string | null; card: string | null; md?: string | null; placeholder: boolean }
 
 export interface Product {
   id: number

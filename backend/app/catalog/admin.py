@@ -13,7 +13,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from app.catalog import photos, tree
+from app.catalog import images, photos, tree
 from app.catalog.public import media_url
 from app.catalog.text import norm, search_text
 from app.cli import slugify
@@ -28,7 +28,7 @@ router = APIRouter(prefix="/api/admin/catalog", tags=["admin-catalog"])
 MEDIA_DIR = "/data/media"
 MAX_PHOTO_MB = 15
 MAX_PIXELS = 40_000_000
-VARIANTS = {"thumb": (240, 300), "card": (640, 800), "full": (1280, 1600)}
+VARIANTS = images.VARIANTS
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
 EDITABLE = ("title", "kind", "variety", "country", "color", "stem_length_cm", "pack_qty", "price_unit", "description")
 
@@ -41,9 +41,9 @@ async def invalidate_catalog(tenant_id: int) -> None:
 
 
 def _img_out(i: ProductImage) -> dict:
-    v = i.variants or {}
-    return {"id": i.id, "thumb": media_url(v.get("thumb") or i.storage_key), "card": media_url(v.get("card") or i.storage_key),
-            "full": media_url(v.get("full") or i.storage_key), "is_main": i.is_main, "placeholder": i.is_placeholder,
+    v, k = i.variants, i.storage_key
+    return {"id": i.id, "thumb": media_url(images.variant(v, k, "thumb")), "md": media_url(images.variant(v, k, "md")),
+            "card": media_url(images.variant(v, k, "card")), "full": media_url(images.variant(v, k, "full")), "is_main": i.is_main, "placeholder": i.is_placeholder,
             "credit": i.credit, "width": i.width, "height": i.height}
 
 
@@ -265,12 +265,8 @@ def _process(data: bytes, focus_x: float, focus_y: float) -> tuple[dict[str, byt
     top = int(min(max(cy - th / 2, 0), h - th))
     im = im.crop((left, top, left + tw, top + th))
     out = {}
-    for name, (mw, mh) in VARIANTS.items():
-        v = im.copy()
-        v.thumbnail((mw, mh), Image.LANCZOS)
-        buf = io.BytesIO()
-        v.save(buf, "WEBP", quality=82 if name != "thumb" else 78, method=6)
-        out[name] = buf.getvalue()
+    for name in VARIANTS:
+        out[name] = images.encode(im, name)
     return out, tw, th
 
 

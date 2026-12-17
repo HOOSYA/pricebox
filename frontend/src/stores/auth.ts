@@ -148,7 +148,7 @@ export const useAuth = defineStore('auth', {
         let r: AuthResult | { status: 'wait' | 'expired' | 'cancelled' }
         try { r = await api('/auth/bot/poll', { query: { code }, signal }) } catch (e) {
           if (signal.aborted) break
-          if (e instanceof ApiError && e.status < 500 && e.status !== 429) throw e
+          if (e instanceof ApiError && e.status > 0 && e.status < 500 && e.status !== 429) throw e
           continue // сеть моргнула — продолжаем ждать
         }
         if (r.status === 'wait') continue

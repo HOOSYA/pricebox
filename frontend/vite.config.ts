@@ -19,6 +19,8 @@ export default defineConfig({
         cleanupOutdatedCaches: true,
         navigateFallbackDenylist: [/^\/api/, /^\/media/],
         runtimeCaching: [
+          // значок для заставки запуска и ярлыка — из кэша, без ожидания сети
+          { urlPattern: /\/api\/public\/icon\//, handler: 'StaleWhileRevalidate', options: { cacheName: 'icons' } },
           { urlPattern: /\/media\//, handler: 'CacheFirst',
             options: { cacheName: 'media', expiration: { maxEntries: 600, maxAgeSeconds: 60 * 60 * 24 * 30 } } },
           { urlPattern: /\/api\/(public|catalog)\//, handler: 'NetworkFirst',

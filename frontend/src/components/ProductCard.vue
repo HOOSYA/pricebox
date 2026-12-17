@@ -37,7 +37,9 @@ function add() { haptic('success'); qty.value = 1 }
 <template>
   <article class="card flex flex-col overflow-hidden">
     <div class="relative aspect-[4/5] w-full shrink-0 overflow-hidden bg-wine-50 dark:bg-night-line">
-      <img v-if="p.image?.card" :src="p.image.card" :alt="p.title" loading="lazy" decoding="async" style="filter: saturate(1.08) contrast(1.02)"
+      <!-- телефон (две колонки) берёт средний размер ~420 px, широкий экран — card 640 px -->
+      <img v-if="p.image?.card" :src="p.image.card" :srcset="p.image.md && p.image.md !== p.image.card ? `${p.image.md} 420w, ${p.image.card} 640w` : undefined"
+        sizes="(min-width: 1024px) 280px, (min-width: 640px) 33vw, 36vw" :alt="p.title" loading="lazy" decoding="async" style="filter: saturate(1.08) contrast(1.02)"
         width="400" height="500" class="absolute inset-0 h-full w-full object-cover" />
       <div v-else class="absolute inset-0 grid place-items-center text-wine-300 dark:text-wine-800"><Icon :name="itemIcon" :size="48" /></div>
       <div class="absolute left-2 top-2 flex flex-col items-start gap-1">

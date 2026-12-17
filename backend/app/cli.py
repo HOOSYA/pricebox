@@ -352,6 +352,30 @@ async def reset_access(tg_id: str, apply: bool):
         print("готово: войдите на сайт или в Mini App через Telegram — аккаунт сразу станет владельцем")
 
 
+async def photos_family(apply: bool):
+    """Карточкам без своего фото — фото того же сорта (другой длины или линейки). Без --apply — только список."""
+    from sqlalchemy.orm import selectinload
+
+    from app.catalog import photos
+    from app.models import Product
+
+    async with SessionLocal() as db:
+        ps = (await db.execute(select(Product).options(selectinload(Product.images)))).scalars().all()
+        n = 0
+        for p in ps:
+            if photos.own(p):
+                continue
+            if await photos.borrow(db, p.tenant_id, p):
+                n += 1
+                print("  +", p.title)
+        print(f"карточек получат фото сорта: {n}")
+        if apply:
+            await db.commit()
+            print("сохранено")
+        else:
+            await db.rollback()
+
+
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:] or ["help"]
     if cmd == "init-tenant":
@@ -376,6 +400,12 @@ if __name__ == "__main__":
         asyncio.run(cleanup_crm("--apply" in args))
     elif cmd == "restructure-categories":
         asyncio.run(restructure_categories("--apply" in args))
+    elif cmd == "photos-family":
+        asyncio.run(photos_family("--apply" in args))
+    elif cmd == "images-md":
+        from app.catalog.images import backfill_md
+
+        asyncio.run(backfill_md("--apply" in args))
     elif cmd == "recategorize":
         asyncio.run(recategorize("--apply" in args))
     else:

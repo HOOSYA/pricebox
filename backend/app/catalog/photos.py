@@ -18,9 +18,15 @@ def family_key(p: Product) -> tuple | None:
     a = p.attributes or {}
     variety = _no_numbers(a.get("variety_norm") or "")  # без модуля «Цветы» длина остаётся в сорте: «голден 70»
     if variety:
-        return ("v", a.get("species") or "", a.get("line") or "", variety)
+        # Линейка поставщика («экуанрос» / «экуанрос премиум» / «стар розес») на фото не влияет: Kahala есть Kahala.
+        # Сборные «микс» в разных линейках — разные букеты, их различаем по линейке.
+        line = (a.get("line") or "") if GENERIC.intersection(variety.split()) else ""
+        return ("v", a.get("species") or "", line, variety)
     name = _no_numbers(a.get("name_norm") or (p.title or "").lower())
     return ("n", name) if name else None
+
+
+GENERIC = {"микс", "mix", "ассорти", "асорти", "mixed"}
 
 
 def _no_numbers(s: str) -> str:
@@ -37,7 +43,6 @@ async def family(db, tenant_id: int, p: Product) -> list[Product]:
     if key[0] == "v":
         # грубый отбор по виду и линейке, точное сравнение сорта — тем же family_key
         q = q.where(func.coalesce(attr["species"].astext, "") == key[1],
-                    func.coalesce(attr["line"].astext, "") == key[2],
                     attr["variety_norm"].astext.like(key[3].split()[0] + "%"))
     else:
         # грубый отбор в БД по первому слову, точная проверка — тем же family_key

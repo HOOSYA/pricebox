@@ -58,7 +58,9 @@ def _image_key(p: Product) -> str | None:
     if not p.images:
         return None
     im = p.images[0]
-    return (im.variants or {}).get("thumb") or im.storage_key
+    from app.catalog import images
+
+    return images.variant(im.variants, im.storage_key, "thumb")
 
 
 @dataclass

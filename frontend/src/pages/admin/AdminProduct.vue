@@ -4,7 +4,7 @@ import { flatten } from '@/api/catTree'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { adminApi } from '@/api/admin'
-import { tokens } from '@/api/client'
+import { upload as sendFiles } from '@/api/client'
 import { dateTime, money, perUnit, vocab } from '@/api/format'
 import Icon from '@/components/Icon.vue'
 import PhotoPicker from '@/components/admin/PhotoPicker.vue'
@@ -92,21 +92,19 @@ const also = ref<number[]>([])
 watch(() => p.value?.id, () => { also.value = (p.value?.family ?? []).filter((x) => !x.photos).map((x) => x.id) })
 const famLabel = (x: P['family'][number]) => x.stem_length_cm ? `${x.stem_length_cm} см` : x.title
 function toggleAlso(id: number) { const i = also.value.indexOf(id); i >= 0 ? also.value.splice(i, 1) : also.value.push(id) }
+const upPct = ref<number | null>(null)  // процент отправки фото; 100 — сервер обрабатывает
 async function upload(files: File[], fx: number, fy: number) {
-  busy.value = true; error.value = ''; flash.value = ''
+  busy.value = true; error.value = ''; flash.value = ''; upPct.value = 0
   try {
     const fd = new FormData()
     for (const f of files) fd.append('files', f)
     fd.append('focus_x', String(fx)); fd.append('focus_y', String(fy))
     if (also.value.length) fd.append('also', also.value.join(','))
-    const res = await fetch(`/api/admin/catalog/products/${props.id}/images`, { method: 'POST', body: fd, headers: { Authorization: `Bearer ${tokens.staff}` } })
-    const j = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(typeof j.detail === 'string' ? j.detail : `Ошибка ${res.status}`)
-    fill(j as P)
+    fill(await sendFiles<P>(`/admin/catalog/products/${props.id}/images`, fd, { staff: true, onProgress: (x) => (upPct.value = x) }))
     const n = also.value.length
     flash.value = (files.length > 1 ? `Загружено фото: ${files.length}` : 'Фото загружено') + (n ? ` — и ещё для ${n} ${n === 1 ? 'карточки' : 'карточек'} того же сорта` : '')
     loadNav()
-  } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
+  } catch (e) { error.value = (e as Error).message } finally { busy.value = false; upPct.value = null }
 }
 const setMain = (i: Img) => call(() => adminApi<P>(`/admin/catalog/products/${props.id}/images/${i.id}`, { method: 'PATCH', body: { main: true } }), 'Главное фото изменено')
 const delImg = (i: Img) => confirm('Удалить фото?') && call(() => adminApi<P>(`/admin/catalog/products/${props.id}/images/${i.id}`, { method: 'DELETE' }), 'Фото удалено')
@@ -151,6 +149,12 @@ const UNIT = computed(() => vocab.value.units)
                 Это же фото получат: {{ p.family.filter((x) => also.includes(x.id)).map(famLabel).join(', ') }}</p>
             </PhotoPicker>
           </div>
+          <div v-if="upPct !== null" class="mt-3" role="progressbar" :aria-valuenow="upPct" aria-valuemin="0" aria-valuemax="100">
+            <div class="flex justify-between text-xs font-semibold text-wine-800 dark:text-wine-100">
+              <span>{{ upPct < 100 ? 'Загружаем фото…' : 'Обрабатываем на сервере…' }}</span><span class="tabular-nums">{{ upPct }}%</span></div>
+            <div class="mt-1 h-2 overflow-hidden rounded-full bg-wine-100 dark:bg-night-line">
+              <div class="h-full rounded-full bg-wine-700 transition-all" :class="{ 'animate-pulse': upPct >= 100 }" :style="{ width: upPct + '%' }" /></div>
+          </div>
           <!-- Тот же сорт другой длины: одно фото на все -->
           <div v-if="p.family.length" class="mt-3 rounded-2xl bg-wine-50/60 p-3 dark:bg-night-line/50">
             <p class="text-xs font-medium muted">Это же фото поставить и на:</p>
@@ -176,7 +180,7 @@ const UNIT = computed(() => vocab.value.units)
               </div>
             </div>
             <button class="grid aspect-[4/5] place-items-center rounded-2xl border-2 border-dashed border-wine-200 text-wine-400 transition hover:border-wine-400 hover:text-wine-600 dark:border-night-line" :disabled="busy" @click="picker?.gallery()">
-              <span class="text-center text-xs"><Icon name="plus" class="mx-auto" />{{ busy ? 'Загрузка…' : 'Добавить' }}</span>
+              <span class="text-center text-xs"><Icon name="plus" class="mx-auto" />{{ upPct !== null ? `${upPct}%` : 'Добавить' }}</span>
             </button>
           </div>
           <p v-if="p.images.some((i) => i.credit)" class="mt-3 break-all text-[11px] muted">Фото вида: {{ p.images.find((i) => i.credit)?.credit }}</p>

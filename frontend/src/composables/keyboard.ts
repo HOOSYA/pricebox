@@ -34,8 +34,12 @@ export function installKeyboard() {
     clearTimeout(t)
     // focusout → focusin при переходе между полями: не моргаем меню
     t = window.setTimeout(() => {
+      const was = kbOpen.value
       kbOpen.value = isTyping(document.activeElement)
       root.classList.toggle('kb-open', kbOpen.value)
+      // iPhone: после закрытия клавиатуры видимая область остаётся сдвинутой, и нижнее меню «отклеивается»
+      // и ездит по странице до следующей прокрутки. Возвращаем страницу на место.
+      if (was && !kbOpen.value) setTimeout(() => { if ((vv?.offsetTop ?? 0) > 0 || window.scrollY < 0) window.scrollTo(window.scrollX, window.scrollY) ; sync() }, 250)
     }, 60)
   }
   document.addEventListener('focusin', update)

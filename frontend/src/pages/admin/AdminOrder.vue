@@ -34,6 +34,7 @@ watch(() => props.id, load)
 // Решения клиента, сообщения и действия коллег появляются без перезагрузки
 const chatTick = ref(0)
 useLive('/admin/events', true, (e) => {
+  if (e.kind === 'reconnect') { if (!editing.value) load(); chatTick.value++; return }
   if (e.order_id !== Number(props.id)) return
   if (e.kind === 'message') { chatTick.value++; return }
   if (e.kind !== 'read' && !editing.value) load()

@@ -157,7 +157,7 @@ let lt: number | undefined
 useLive(props.staff ? '/admin/events' : '/me/events', !!props.staff, (e) => {
   const cid = (e as unknown as { cid?: number }).cid
   if (props.staff && cid && cid !== props.customerId) return
-  if (e.kind === 'message' || e.kind === 'read' || e.kind === 'items') { clearTimeout(lt); lt = window.setTimeout(load, 250) }
+  if (['message', 'read', 'items', 'reconnect'].includes(e.kind)) { clearTimeout(lt); lt = window.setTimeout(load, 250) }
 })
 let poll: number | undefined
 onMounted(() => { load(); poll = window.setInterval(() => { if (!document.hidden) load() }, 30_000) })

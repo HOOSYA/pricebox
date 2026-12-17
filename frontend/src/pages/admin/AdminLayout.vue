@@ -58,7 +58,7 @@ onMounted(async () => {
 onUnmounted(() => clearInterval(timer))
 // Новое сообщение клиента — счётчик «Чаты» сразу
 let lt: number | undefined
-useLive('/admin/events', true, (e) => { if (e.kind === 'message' || e.kind === 'read') { clearTimeout(lt); lt = window.setTimeout(() => { if (isSales.value) adminApi<{ unread: number }>('/admin/chats/unread').then((r) => (chats.value = r.unread)).catch(() => {}) }, 400) } })
+useLive('/admin/events', true, (e) => { if (e.kind === 'message' || e.kind === 'read' || e.kind === 'reconnect') { clearTimeout(lt); lt = window.setTimeout(() => { if (isSales.value) adminApi<{ unread: number }>('/admin/chats/unread').then((r) => (chats.value = r.unread)).catch(() => {}) }, 400) } })
 router.afterEach(() => { if (tokens.staff) poll() })
 // «В магазин» — обычный интерфейс покупателя; вход в управление сохраняется, вернуться можно кнопкой «Управление»
 const toShop = () => router.push('/')
@@ -101,7 +101,7 @@ function logout() { api('/auth/logout', { method: 'POST', staff: true }).finally
     <main class="min-w-0 flex-1 overflow-x-clip px-4 pt-4 sm:px-8 sm:py-6 lg:pb-6" :style="{ paddingBottom: 'calc(72px + var(--safe-bottom))' }"><RouterView /></main>
 
     <!-- Нижнее меню на телефоне -->
-    <nav class="hide-on-kb fixed inset-x-0 bottom-0 z-40 border-t border-wine-100/70 bg-white/90 backdrop-blur-xl dark:border-night-line dark:bg-night-card/90 lg:hidden"
+    <nav class="hide-on-kb fixed inset-x-0 bottom-0 z-40 transform-gpu border-t border-wine-100/70 bg-white/90 backdrop-blur-xl dark:border-night-line dark:bg-night-card/90 lg:hidden"
       :style="{ paddingBottom: 'var(--safe-bottom)' }" aria-label="Разделы управления">
       <ul class="flex h-16 items-stretch">
         <li v-for="n in tabs" :key="n.to" class="min-w-0 flex-1">

@@ -28,7 +28,7 @@ watch(() => route.path, () => refreshChatUnread())
 </script>
 
 <template>
-  <nav class="hide-on-kb fixed inset-x-0 bottom-0 z-40 lg:hidden border-t border-wine-100/70 bg-cream/90 backdrop-blur-xl dark:border-night-line dark:bg-night/90"
+  <nav class="hide-on-kb fixed inset-x-0 bottom-0 z-40 transform-gpu lg:hidden border-t border-wine-100/70 bg-cream/90 backdrop-blur-xl dark:border-night-line dark:bg-night/90"
     :style="{ paddingBottom: 'var(--safe-bottom)' }" aria-label="Основная навигация">
     <ul class="mx-auto flex h-[var(--nav-h)] max-w-xl items-stretch">
       <li v-for="i in items" :key="i.to" class="flex-1">

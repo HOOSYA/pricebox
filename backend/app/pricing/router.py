@@ -4,6 +4,7 @@ from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
+from app.catalog import images
 from app.catalog.public import media_url
 from app.catalog.text import norm
 from app.core.audit import audit
@@ -113,7 +114,7 @@ def product_brief(p: Product | None) -> dict | None:
     img = p.images[0] if p.images else None
     return {"id": p.id, "title": p.title, "variety": p.variety, "stem_length_cm": p.stem_length_cm,
             "pack_qty": p.pack_qty, "is_active": p.is_active, "aliases": (p.aliases or [])[-3:],
-            "image": media_url(img.storage_key) if img else None, "image_placeholder": bool(img and img.is_placeholder)}
+            "image": media_url(images.variant(img.variants, img.storage_key, "thumb")) if img else None, "image_placeholder": bool(img and img.is_placeholder)}
 
 
 def row_out(r: PriceRow, pi: PriceItem | None, prods: dict[int, Product]) -> dict:

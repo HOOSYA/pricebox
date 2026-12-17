@@ -36,6 +36,7 @@ onMounted(load)
 // Статус, позиции и сообщения обновляются сами, без перезагрузки страницы
 const chatTick = ref(0)
 useLive('/me/events', false, (e) => {
+  if (e.kind === 'reconnect') { load(); chatTick.value++; return }  // связь вернулась — события могли пропасть
   if (e.order_id !== Number(props.id)) return
   if (e.kind === 'message') chatTick.value++
   else if (e.kind !== 'read') { load(); chatTick.value++ }

@@ -8,6 +8,7 @@ from app.auth import router as auth_router
 from app.auth import staff as staff_router
 from app.auth import dev_settings, dev_users
 from app.catalog import admin as catalog_admin
+from app.catalog import images as catalog_images
 from app.catalog import public as catalog_public
 from app.chats import router as chats_router
 from app.core.config import settings
@@ -62,6 +63,7 @@ async def _site_sync():
     import asyncio
 
     asyncio.get_running_loop().create_task(site_router.sync_on_start())
+    asyncio.get_running_loop().create_task(catalog_images.prepare_library())  # фото видов — лёгкими размерами
 
 
 @app.get("/api/health")

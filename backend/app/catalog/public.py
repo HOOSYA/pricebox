@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy import and_, case, func, select
 
-from app.catalog import showcase, tree
+from app.catalog import images, showcase, tree
 from app.catalog.text import norm
 from app import modules
 from app.core.brand import brand_of
@@ -61,8 +61,9 @@ def product_out(p: Product, pi: PriceItem | None, preorder: bool = False) -> dic
         "is_back": bool(pi is not None and pi.is_back and not preorder),  # снова в продаже
         "category_ids": [c.category_id for c in p.category_links],
         "image": {
-            "thumb": media_url((main.variants or {}).get("thumb") or main.storage_key),
-            "card": media_url((main.variants or {}).get("card") or main.storage_key),
+            "thumb": media_url(images.variant(main.variants, main.storage_key, "thumb")),
+            "md": media_url(images.variant(main.variants, main.storage_key, "md")),
+            "card": media_url(images.variant(main.variants, main.storage_key, "card")),
             "placeholder": main.is_placeholder,
         } if main else None,
         "attributes": p.attributes or {},
@@ -205,7 +206,7 @@ async def categories(db: DB, tenant: CurrentTenant):
                 .order_by(ProductCategory.category_id, ProductImage.is_placeholder, ProductImage.is_main.desc(),
                           ProductImage.sort, Product.id)
             )
-            covers = {cid: (v or {}).get("thumb") or (v or {}).get("card") or key for cid, v, key in rows.all()}
+            covers = {cid: images.variant(v, key, "thumb") for cid, v, key in rows.all()}
             by_id = {c.id: c for c in cats}
             for c in sorted(cats, key=lambda c: -tree.depth(c, by_id)):  # снизу вверх: обложка с самого глубокого уровня
                 if c.parent_id and c.id in covers:
@@ -397,8 +398,8 @@ async def product(pid: int, db: DB, tenant: CurrentTenant, customer: OptCustomer
     if not await access.is_open(db, tenant, customer):
         hide_prices(d)
     d["description"] = p.description
-    d["gallery"] = [{"card": media_url((i.variants or {}).get("card") or i.storage_key),
-                     "full": media_url((i.variants or {}).get("full") or i.storage_key)} for i in p.images]
+    d["gallery"] = [{"card": media_url(images.variant(i.variants, i.storage_key, "card")),
+                     "full": media_url(images.variant(i.variants, i.storage_key, "full"))} for i in p.images]
     return d
 
 
@@ -416,5 +417,5 @@ async def credits():
     for key, x in sorted((m.get("images") or {}).items(), key=lambda kv: kv[1].get("title") or kv[0]):
         out.append({"key": key, "title": x.get("title"), "author": x.get("author"), "license": x.get("license"),
                     "license_url": x.get("license_url"), "source": x.get("source"),
-                    "thumb": media_url("/media/library/" + x["photo"]) if x.get("photo") else None})
+                    "thumb": media_url(images.variant(None, "library/" + x["photo"], "thumb")) if x.get("photo") else None})
     return out

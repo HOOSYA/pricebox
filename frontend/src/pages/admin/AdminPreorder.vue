@@ -36,7 +36,7 @@ async function load() {
   } catch (e) { error.value = (e as Error).message }
 }
 onMounted(load)
-useLive('/admin/events', true, (e) => { if (e.kind === 'new' && !sheet.value) load() })
+useLive('/admin/events', true, (e) => { if ((e.kind === 'new' || e.kind === 'reconnect') && !sheet.value) load() })
 function pick(r: string) { round.value = r; load() }
 
 const lines = computed(() => {

@@ -4,7 +4,8 @@ import App from './App.vue'
 import { router } from './router'
 import { initTheme } from './composables/theme'
 import { installKeyboard } from './composables/keyboard'
-import { waitForTelegram } from './composables/telegram'
+import { inMessenger, waitForTelegram } from './composables/telegram'
+import { installPullRefresh } from './composables/pullRefresh'
 import { useAuth } from './stores/auth'
 import './styles/main.css'
 import { registerSW } from 'virtual:pwa-register'
@@ -39,4 +40,6 @@ app.mount('#app')
 waitForTelegram().then(() => {
   initTheme()
   useAuth().init()
+  // В Telegram и MAX свайп вниз сворачивает мини-приложение — там своё поведение
+  if (!inMessenger()) installPullRefresh()
 })
