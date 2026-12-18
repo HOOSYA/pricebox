@@ -17,7 +17,7 @@ const tm = ref<Team | null>(null)
 const who = ref<string>('')
 const error = ref('')
 /** Только ожидающие одобрения регистрации */
-const onlyPending = ref(false)
+const onlyPending = ref(router.currentRoute.value.query.pending === '1')
 const pending = ref(0)
 
 async function load(append = false) {

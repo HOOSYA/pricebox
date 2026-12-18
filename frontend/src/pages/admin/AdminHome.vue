@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { adminApi, STATUS_LABEL, type AdminOrder, type LostCustomer, type PriceStats, type PriceVersion } from '@/api/admin'
 import { ORDER_STATUS } from '@/api/types'
 import { dateTime, money, plural } from '@/api/format'
 import Icon from '@/components/Icon.vue'
 import ManagerRatings from '@/components/admin/ManagerRatings.vue'
 import { useInfo } from '@/stores/info'
+import { useLive } from '@/composables/live'
 
 const info = useInfo()
 
@@ -21,6 +22,15 @@ interface Dash {
   senior: Senior | null
   lost?: LostCustomer[]
   preorder?: { open: boolean; closes_at: string | null; next_open: string | null; orders: number } | null
+  todo?: Todo | null
+}
+interface TodoOrder { id: number; number: number; name: string; total: number; at: string }
+interface Todo {
+  new: { n: number; items: TodoOrder[] }
+  claims: { n: number; items: TodoOrder[] }
+  chats: { n: number; items: { id: number; name: string; since: string; n: number; text: string }[] }
+  pending: number
+  unassigned: number
 }
 interface Period { orders: number; amount: number; avg: number; cancelled: number; new_customers: number; buyers: number }
 interface Senior {
@@ -30,7 +40,29 @@ interface Senior {
 }
 const d = ref<Dash | null>(null)
 const error = ref('')
-onMounted(async () => { try { d.value = await adminApi<Dash>('/admin/dashboard') } catch (e) { error.value = (e as Error).message } })
+async function load() { try { d.value = await adminApi<Dash>('/admin/dashboard'); error.value = '' } catch (e) { if (!d.value) error.value = (e as Error).message } }
+onMounted(load)
+// Новый заказ, сообщение, смена статуса — сводка обновляется сама (не чаще раза в 1.5 с)
+let lt = 0
+useLive('/admin/events', true, () => { clearTimeout(lt); lt = window.setTimeout(load, 1500) })
+// «ждёт 12 мин»: пересчитывается раз в минуту
+const now = ref(Date.now())
+let tick = 0
+onMounted(() => { tick = window.setInterval(() => (now.value = Date.now()), 60_000) })
+onUnmounted(() => clearInterval(tick))
+function ago(iso: string) {
+  const m = Math.max(0, Math.round((now.value - new Date(iso).getTime()) / 60_000))
+  if (m < 1) return 'только что'
+  if (m < 60) return `${m} мин`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h} ч${m % 60 && h < 3 ? ` ${m % 60} мин` : ''}`
+  return `${Math.floor(h / 24)} дн`
+}
+const late = (iso: string, min: number) => now.value - new Date(iso).getTime() > min * 60_000
+const todoCount = computed(() => {
+  const t = d.value?.todo
+  return t ? t.new.n + t.claims.n + t.chats.n + t.pending + t.unassigned : 0
+})
 
 const preWhen = (iso: string | null) => iso ? new Date(iso).toLocaleString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
 const draft = computed(() => d.value?.last_import && ['review', 'mapping', 'parsing'].includes(d.value.last_import.status) ? d.value.last_import : null)
@@ -53,6 +85,72 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
 <template>
   <h1 class="h-serif text-3xl">Панель управления</h1>
   <p v-if="error" class="card mt-6 p-5 text-sm">{{ error }}</p>
+
+  <!-- Нужно сделать: всё, что ждёт менеджера прямо сейчас -->
+  <section v-if="d?.todo" class="mt-5">
+    <div v-if="!todoCount" class="card flex items-center gap-3 p-4">
+      <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-emerald-600 text-white"><Icon name="check" :size="20" /></span>
+      <div><p class="font-semibold">Всё сделано</p><p class="text-sm muted">Новых заказов, сообщений и претензий нет</p></div>
+    </div>
+    <template v-else>
+      <p class="px-1 text-sm font-semibold muted">Нужно сделать · {{ todoCount }}</p>
+      <div class="mt-2 grid gap-3 lg:grid-cols-2">
+        <div v-if="d.todo.new.n" class="card overflow-hidden">
+          <RouterLink :to="{ path: '/admin/orders', query: { status: 'new' } }" class="flex items-center gap-3 p-4 pb-2">
+            <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-wine-600 text-white"><Icon name="list" :size="20" /></span>
+            <p class="min-w-0 flex-1 font-semibold">Новые заказы <span class="tabular-nums">{{ d.todo.new.n }}</span></p>
+            <Icon name="chevron" class="shrink-0 muted" />
+          </RouterLink>
+          <RouterLink v-for="o in d.todo.new.items" :key="o.id" :to="`/admin/orders/${o.id}`" class="todo-row">
+            <span class="min-w-0 flex-1 truncate">№{{ o.number }} · {{ o.name }}</span>
+            <span class="shrink-0 tabular-nums muted">{{ money(o.total) }}</span>
+            <span class="todo-age" :class="late(o.at, 30) ? 'todo-late' : ''">{{ ago(o.at) }}</span>
+          </RouterLink>
+          <div class="h-2" />
+        </div>
+
+        <div v-if="d.todo.chats.n" class="card overflow-hidden">
+          <RouterLink :to="{ path: '/admin/chats', query: { filter: 'unread' } }" class="flex items-center gap-3 p-4 pb-2">
+            <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-sky-600 text-white"><Icon name="chat" :size="20" /></span>
+            <p class="min-w-0 flex-1 font-semibold">Ждут ответа <span class="tabular-nums">{{ d.todo.chats.n }}</span></p>
+            <Icon name="chevron" class="shrink-0 muted" />
+          </RouterLink>
+          <RouterLink v-for="c in d.todo.chats.items" :key="c.id" :to="`/admin/chats/${c.id}`" class="todo-row">
+            <span class="min-w-0 flex-1">
+              <span class="block truncate">{{ c.name }}<span v-if="c.n > 1" class="muted"> · {{ c.n }}</span></span>
+              <span v-if="c.text" class="block truncate text-xs muted">{{ c.text }}</span>
+            </span>
+            <span class="todo-age" :class="late(c.since, 15) ? 'todo-late' : ''">{{ ago(c.since) }}</span>
+          </RouterLink>
+          <div class="h-2" />
+        </div>
+
+        <div v-if="d.todo.claims.n" class="card overflow-hidden">
+          <RouterLink :to="{ path: '/admin/orders', query: { status: 'claim' } }" class="flex items-center gap-3 p-4 pb-2">
+            <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-amber-500 text-white"><Icon name="alert" :size="20" /></span>
+            <p class="min-w-0 flex-1 font-semibold">Претензии <span class="tabular-nums">{{ d.todo.claims.n }}</span></p>
+            <Icon name="chevron" class="shrink-0 muted" />
+          </RouterLink>
+          <RouterLink v-for="o in d.todo.claims.items" :key="o.id" :to="`/admin/orders/${o.id}`" class="todo-row">
+            <span class="min-w-0 flex-1 truncate">№{{ o.number }} · {{ o.name }}</span>
+            <span class="todo-age" :class="late(o.at, 24 * 60) ? 'todo-late' : ''">{{ ago(o.at) }}</span>
+          </RouterLink>
+          <div class="h-2" />
+        </div>
+
+        <div v-if="d.todo.pending || d.todo.unassigned" class="grid gap-3" :class="d.todo.pending && d.todo.unassigned ? 'grid-cols-2' : ''">
+          <RouterLink v-if="d.todo.pending" :to="{ path: '/admin/customers', query: { pending: '1' } }" class="card flex items-center gap-3 p-4">
+            <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-100"><Icon name="users" :size="20" /></span>
+            <div class="min-w-0 flex-1"><p class="font-semibold">Регистрации <span class="tabular-nums">{{ d.todo.pending }}</span></p><p class="truncate text-xs muted">ждут одобрения</p></div>
+          </RouterLink>
+          <RouterLink v-if="d.todo.unassigned" :to="{ path: '/admin/orders', query: { who: 'none' } }" class="card flex items-center gap-3 p-4">
+            <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-wine-50 text-wine-700 dark:bg-night-line dark:text-wine-200"><Icon name="user" :size="20" /></span>
+            <div class="min-w-0 flex-1"><p class="font-semibold">Без менеджера <span class="tabular-nums">{{ d.todo.unassigned }}</span></p><p class="truncate text-xs muted">активные заказы</p></div>
+          </RouterLink>
+        </div>
+      </div>
+    </template>
+  </section>
 
   <RouterLink v-if="draft" :to="`/admin/prices/${draft.id}`" class="card mt-6 flex items-center gap-4 border-l-4 border-wine-600 p-5">
     <Icon name="sparkle" class="text-wine-600" />
@@ -234,3 +332,9 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
     <RouterLink to="/admin/customers" class="btn-ghost"><Icon name="users" :size="18" />База клиентов</RouterLink>
   </section>
 </template>
+
+<style scoped>
+.todo-row { @apply flex min-h-[44px] items-center gap-3 px-4 py-2 text-sm transition active:bg-wine-50 dark:active:bg-night-line; }
+.todo-age { @apply shrink-0 rounded-full bg-wine-50 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-wine-800 dark:bg-night-line dark:text-wine-200; }
+.todo-late { @apply bg-red-600 text-white dark:bg-red-600 dark:text-white; }
+</style>

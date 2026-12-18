@@ -663,6 +663,63 @@ async def dashboard(db: DB, tenant: CurrentTenant, staff: CurrentStaff):
         "senior": await _senior_stats(db, tenant, today) if team.is_senior(staff) else None,
         "lost": (await lost_customers(db, tenant, staff, limit=5) if team.has(staff, "orders") else []),
         "preorder": await _preorder_brief(db, tenant, staff),
+        "todo": await _todo(db, tenant, staff) if team.has(staff, "orders") else None,
+    }
+
+
+async def _todo(db, tenant, staff: StaffUser) -> dict:
+    """«Нужно сделать»: что ждёт менеджера прямо сейчас — с тем, сколько уже ждёт, и первыми строками."""
+    t = and_(Order.tenant_id == tenant.id, *team.order_scope(staff))
+    cs = team.customer_scope(staff)
+
+    def brief(o: Order) -> dict:
+        return {"id": o.id, "number": o.number, "name": (o.contact or {}).get("name") or "Без имени",
+                "total": float(o.total), "at": o.created_at}
+
+    new_q = select(Order).where(t, Order.status == "new")
+    new_n = await db.scalar(select(func.count()).select_from(new_q.subquery()))
+    new_rows = (await db.execute(new_q.order_by(Order.id.asc()).limit(3))).scalars().all()
+
+    claims_q = select(Order).where(t, Order.claim_status == "open")
+    claims_n = await db.scalar(select(func.count()).select_from(claims_q.subquery()))
+    claim_rows = (await db.execute(claims_q.order_by(Order.claim_at.asc().nulls_last()).limit(3))).scalars().all()
+
+    # Неотвеченные диалоги: у клиента есть непрочитанные сообщения; самый давний — сверху
+    staff_accounts = select(StaffUser.customer_id).where(StaffUser.tenant_id == tenant.id, StaffUser.customer_id.is_not(None))
+    um = (select(OrderMessage.customer_id.label("cid"), func.min(OrderMessage.created_at).label("since"),
+                 func.max(OrderMessage.id).label("last_id"), func.count().label("n"))
+          .where(OrderMessage.tenant_id == tenant.id, OrderMessage.author == "customer", OrderMessage.read_at.is_(None))
+          .group_by(OrderMessage.customer_id).subquery())
+    chat_base = (select(Customer, um.c.since, um.c.last_id, um.c.n).join(um, um.c.cid == Customer.id)
+                 .where(Customer.tenant_id == tenant.id, Customer.id.not_in(staff_accounts), *cs))
+    chats_n = await db.scalar(select(func.count()).select_from(chat_base.subquery()))
+    chat_rows = (await db.execute(chat_base.order_by(um.c.since.asc()).limit(3))).all()
+    texts = {m.id: m for m in (await db.execute(select(OrderMessage).where(
+        OrderMessage.id.in_([r[2] for r in chat_rows])))).scalars()} if chat_rows else {}
+
+    pending = 0
+    if team.has(staff, "approve"):
+        pending = await db.scalar(select(func.count()).select_from(Customer).where(
+            Customer.tenant_id == tenant.id, Customer.access == "pending", *cs)) or 0
+    unassigned = 0
+    if team.is_senior(staff):
+        unassigned = await db.scalar(select(func.count()).select_from(Order).where(
+            Order.tenant_id == tenant.id, Order.manager_id.is_(None), Order.status.in_(list(service.ACTIVE)))) or 0
+
+    def preview(m: OrderMessage | None) -> str:
+        if not m:
+            return ""
+        txt = (m.text or "").strip().replace("\n", " ")
+        return (txt[:80] + "…") if len(txt) > 80 else (txt or "Фото")
+
+    return {
+        "new": {"n": new_n or 0, "items": [brief(o) for o in new_rows]},
+        "claims": {"n": claims_n or 0, "items": [{**brief(o), "at": o.claim_at or o.created_at} for o in claim_rows]},
+        "chats": {"n": chats_n or 0, "items": [
+            {"id": c.id, "name": c.name or c.company or "Без имени", "since": since, "n": int(n), "text": preview(texts.get(lid))}
+            for c, since, lid, n in chat_rows]},
+        "pending": pending,
+        "unassigned": unassigned,
     }
 
 
