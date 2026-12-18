@@ -92,6 +92,12 @@ def parse_item(it: RawItem, ext=None) -> Parsed:
         core = [w for w in norm(rest).split() if w not in noise]
     vn = translit(" ".join(core))
     line = " ".join(w for w in norm(it.group or "").split() if w not in noise)
+    if line and ext and species:
+        # Заголовок чужого вида (статица под «Роза Экуанрос Премиум» — ошибка в прайсе) — не линейка этой позиции,
+        # иначе в следующем прайсе под правильным заголовком «линейка» не совпадёт и появится дубль карточки
+        g_species = ext.classify(it.group or "", it.group or "")[0]
+        if g_species and g_species != species:
+            line = ""
 
     qty = it.pack_qty or tail_qty  # разбанчовка из колонки, иначе явное «10шт» в названии
     ps, pp = it.price_stem, it.price_pack

@@ -141,6 +141,15 @@ async function stop(m: MailingRow) {
   await adminApi(`/admin/mailing/history/${m.id}/stop`, { method: 'POST' }); await loadHistory()
 }
 
+async function removeMailing(m: MailingRow) {
+  if (!confirm(`Удалить «${m.subject}» из истории?`)) return
+  await adminApi(`/admin/mailing/history/${m.id}`, { method: 'DELETE' }); detail.value = null; await loadHistory()
+}
+async function clearHistory() {
+  if (!confirm('Очистить историю прошлых рассылок? Список адресов останется.')) return
+  await adminApi('/admin/mailing/history', { method: 'DELETE' }); await loadHistory()
+}
+
 // ---- Предпросмотр
 const previewHtml = ref('')
 const previewOpen = ref(false)
@@ -279,7 +288,10 @@ const pct = (m: MailingRow) => Math.round(((m.sent + m.failed) / Math.max(1, m.t
       </section>
 
       <section v-if="history.length" class="card p-5">
-        <p class="font-semibold">Прошлые рассылки</p>
+        <div class="flex items-center justify-between gap-3">
+          <p class="font-semibold">Прошлые рассылки</p>
+          <button class="text-xs font-semibold text-wine-700 underline dark:text-wine-300" @click="clearHistory">Очистить</button>
+        </div>
         <ul class="mt-2 divide-y divide-wine-50 dark:divide-night-line">
           <li v-for="m in history" :key="m.id">
             <button class="flex w-full items-center gap-3 py-2.5 text-left" @click="openDetail(m)">
@@ -355,6 +367,7 @@ const pct = (m: MailingRow) => Math.round(((m.sent + m.failed) / Math.max(1, m.t
           <span class="shrink-0 text-xs font-semibold" :class="RCPT[r.status].cls">{{ RCPT[r.status].l }}</span>
         </li>
       </ul>
+      <button v-if="detail.status !== 'sending'" class="btn-ghost mt-4 w-full text-red-700 dark:text-red-300" @click="removeMailing(detail)">Удалить из истории</button>
     </template>
   </BottomSheet>
 </template>

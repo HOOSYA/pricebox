@@ -273,6 +273,30 @@ async def stop(mid: int, db: DB, tenant: CurrentTenant, staff: CurrentStaff):
     return await _mailing_out(db, m, await _names(db, tenant.id))
 
 
+@router.delete("/history/{mid}", status_code=204)
+async def delete_one(mid: int, db: DB, tenant: CurrentTenant, staff: CurrentStaff):
+    """Удалить рассылку из истории (идущую — нельзя, сначала остановить)."""
+    _need(staff)
+    m = await db.get(Mailing, mid)
+    if not m or m.tenant_id != tenant.id or (not team.has(staff, "all_clients") and m.staff_id != staff.id):
+        raise HTTPException(404, "Рассылка не найдена")
+    if m.status == "sending":
+        raise HTTPException(409, "Рассылка ещё идёт — сначала остановите её")
+    await db.delete(m)
+    await db.commit()
+
+
+@router.delete("/history", status_code=204)
+async def clear_history(db: DB, tenant: CurrentTenant, staff: CurrentStaff):
+    """Очистить историю: все завершённые рассылки (свои; старшему — все)."""
+    _need(staff)
+    conds = [Mailing.tenant_id == tenant.id, Mailing.status != "sending"]
+    if not team.has(staff, "all_clients"):
+        conds.append(Mailing.staff_id == staff.id)
+    await db.execute(delete(Mailing).where(*conds))
+    await db.commit()
+
+
 # ---------------- Ссылки из письма ----------------
 
 class TokenIn(BaseModel):

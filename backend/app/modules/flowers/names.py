@@ -33,6 +33,7 @@ SUBCATEGORIES = [
     (("rose",), r"стар\s*роз", "Стар Розес", "Роза эквадорская"),
     (("rose",), r"\bимпорт", "Импорт", "Роза эквадорская"),
     (("rose",), r"\bтерра\b", "Терра", "Роза эквадорская"),
+    (("rose",), r"ан+и\s*роз|anni?\s*roses", "Аннирозес", "Роза эквадорская"),
     (("lily_asiatic", "lily_oriental", "lily_longiflorum"), r"азиат", "Азиатские", "Лилии"),
     (("lily_asiatic", "lily_oriental", "lily_longiflorum"), r"\bевро", "Евро", "Лилии"),
 ]

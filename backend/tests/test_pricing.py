@@ -198,3 +198,26 @@ def test_category_memory_key():
     from app.catalog import catmemory
     assert catmemory.key_of("rose", "explorer 50", None) == catmemory.key_of("rose", "explorer 70", None) == "rose|explorer"
     assert catmemory.key_of(None, None, "экзотика каланхое 40 см") == "n|экзотика каланхое"
+
+
+def test_foreign_group_is_not_line():
+    # статица под заголовком роз — ошибка прайса: заголовок не становится «линейкой» (иначе дубль в след. прайсе)
+    wrong = parse_item(raw("статица розовая", group="роза экуанрос премиум", qty=5, ps=50))
+    right = parse_item(raw("статица розовая", group="статица", qty=5, ps=50))
+    assert wrong.species == "statice" and wrong.line == ""
+    assert right.line == "статица"
+    rose = parse_item(raw("роза аннирозес Explorer 50", group="роза аннирозес", qty=25, ps=90))
+    assert rose.line == "роза аннирозес"
+
+
+def test_photo_family_typo():
+    from app.catalog.photos import same_family
+    assert same_family(("v", "rose", "", "канделигхт"), ("v", "rose", "", "кандлелигхт"))
+    assert not same_family(("v", "rose", "", "мандала"), ("v", "rose", "", "пинк мандала"))
+    assert not same_family(("v", "rose", "", "ред"), ("v", "rose", "", "рэд"))  # короткие слова — только точно
+    assert not same_family(("v", "rose", "", "мандала"), ("v", "tulip", "", "мандала"))
+
+
+def test_anniroses_subcategory():
+    from app.modules.flowers.names import category_path
+    assert category_path("rose", "роза аннирозес премиум Mandala 50") == ("Аннирозес", "Роза эквадорская")

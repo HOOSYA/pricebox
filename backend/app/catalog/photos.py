@@ -8,6 +8,7 @@
 """
 import re
 
+from rapidfuzz import fuzz
 from sqlalchemy import func, select
 
 from app.models import Product, ProductImage
@@ -41,15 +42,26 @@ async def family(db, tenant_id: int, p: Product) -> list[Product]:
     q = select(Product).where(Product.tenant_id == tenant_id, Product.id != p.id)
     attr = Product.attributes
     if key[0] == "v":
-        # грубый отбор по виду и линейке, точное сравнение сорта — тем же family_key
+        # грубый отбор по виду и началу сорта (3 буквы — опечатка дальше не мешает), точно — same_family
         q = q.where(func.coalesce(attr["species"].astext, "") == key[1],
-                    attr["variety_norm"].astext.like(key[3].split()[0] + "%"))
+                    attr["variety_norm"].astext.like(key[3].split()[0][:3] + "%"))
     else:
         # грубый отбор в БД по первому слову, точная проверка — тем же family_key
         first = key[1].split()[0]
         q = q.where(func.lower(Product.title).like(f"{first}%"))
-    rows = (await db.execute(q.order_by(Product.title, Product.id).limit(200))).scalars().all()
-    return [x for x in rows if family_key(x) == key]
+    rows = (await db.execute(q.order_by(Product.title, Product.id).limit(300))).scalars().all()
+    return [x for x in rows if same_family(family_key(x), key)]
+
+
+def same_family(a: tuple | None, b: tuple | None) -> bool:
+    """Тот же сорт с точностью до опечатки в слове: «Candelight» у одной плантации = «Candlelight» у другой.
+    Слова сравниваются по одному и их число должно совпасть: «мандала» ≠ «пинк мандала»."""
+    if a == b:
+        return a is not None
+    if not a or not b or a[0] != "v" or b[0] != "v" or a[:3] != b[:3]:
+        return False
+    wa, wb = a[3].split(), b[3].split()
+    return len(wa) == len(wb) and all(x == y or (min(len(x), len(y)) >= 5 and fuzz.ratio(x, y) >= 85) for x, y in zip(wa, wb))
 
 
 def own(p: Product) -> list[ProductImage]:

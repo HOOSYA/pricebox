@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -36,7 +38,17 @@ from app.pricing import router as pricing_router
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # фоновые задачи при старте: синхронизация сайта и лёгкие размеры фото видов
+    tasks = [asyncio.create_task(site_router.sync_on_start()), asyncio.create_task(catalog_images.prepare_library())]
+    yield
+    for t in tasks:
+        t.cancel()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="Актуальный прайс API",
     docs_url="/api/docs" if settings.env == "dev" else None,
     redoc_url=None,
@@ -56,14 +68,6 @@ if settings.cors_origins:
 async def unhandled(request: Request, exc: Exception):
     log.exception("Unhandled error on %s %s", request.method, request.url.path)
     return JSONResponse({"detail": "Внутренняя ошибка сервера"}, status_code=500)
-
-
-@app.on_event("startup")
-async def _site_sync():
-    import asyncio
-
-    asyncio.get_running_loop().create_task(site_router.sync_on_start())
-    asyncio.get_running_loop().create_task(catalog_images.prepare_library())  # фото видов — лёгкими размерами
 
 
 @app.get("/api/health")

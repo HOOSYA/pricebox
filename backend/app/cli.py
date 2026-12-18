@@ -376,6 +376,89 @@ async def photos_family(apply: bool):
             await db.rollback()
 
 
+async def merge_duplicates(apply: bool):
+    """Склеить дубли карточек (тот же вид, название, длина и фасовка) в самую старую: она сохраняет фото, правки,
+    историю заказов; дубль удаляется. Заодно убрать «линейку» чужого вида (заголовок группы роз у статицы).
+    Без --apply — только список."""
+    from sqlalchemy import delete, update
+    from sqlalchemy.orm import selectinload
+
+    from app.catalog import photos
+    from app.models import Cart, MatchMemory, OrderItem, PriceItem, PriceRow, Product, SupplyMark
+
+    ext = FLOWERS_PARSE
+    async with SessionLocal() as db:
+        ps = (await db.execute(select(Product).options(selectinload(Product.images)).order_by(Product.id))).scalars().all()
+        # 1) чужая линейка
+        fixed = 0
+        for p in ps:
+            a = dict(p.attributes or {})
+            line, sp = a.get("line") or "", a.get("species")
+            if line and sp:
+                g = ext.classify(line, line)[0]
+                if g and g != sp:
+                    a["line"] = ""
+                    p.attributes = a
+                    fixed += 1
+        print(f"чужая линейка убрана у {fixed} карточек")
+        # 2) дубли
+        groups: dict[tuple, list] = {}
+        for p in ps:
+            a = p.attributes or {}
+            nn = a.get("name_norm")
+            if nn:
+                groups.setdefault((p.tenant_id, a.get("species") or "", nn,
+                                   p.stem_length_cm or 0, p.pack_qty or 0), []).append(p)
+        merged = 0
+        for key, g in groups.items():
+            if len(g) < 2:
+                continue
+            keep = g[0]
+            kl = (keep.attributes or {}).get("line") or ""
+            # разные линейки (плантации) — разные товары; пустая линейка совместима с любой
+            lines = {(x.attributes or {}).get("line") or "" for x in g} - {""}
+            if len(lines) > 1:  # несколько плантаций — склеиваем только одинаковые линейки
+                dups = [d for d in g[1:] if ((d.attributes or {}).get("line") or "") == kl]
+            else:
+                dups = g[1:]
+            if not dups:
+                continue
+            print(f"  {keep.title} [{keep.id}] ← {', '.join(str(d.id) for d in dups)}")
+            for d in dups:
+                if d.is_active and not keep.is_active:
+                    keep.is_active = True
+                if not photos.own(keep) and photos.own(d):
+                    photos.share(photos.own(d), keep)
+                keep_versions = set((await db.execute(select(PriceItem.version_id).where(PriceItem.product_id == keep.id))).scalars())
+                await db.execute(delete(PriceItem).where(PriceItem.product_id == d.id, PriceItem.version_id.in_(keep_versions or {0})))
+                await db.execute(update(PriceItem).where(PriceItem.product_id == d.id).values(product_id=keep.id))
+                await db.execute(update(OrderItem).where(OrderItem.product_id == d.id).values(product_id=keep.id))
+                await db.execute(update(PriceRow).where(PriceRow.match_product_id == d.id).values(match_product_id=keep.id))
+                await db.execute(update(MatchMemory).where(MatchMemory.product_id == d.id).values(product_id=keep.id))
+                if (await db.execute(select(SupplyMark.id).where(SupplyMark.product_id == keep.id))).first():
+                    await db.execute(delete(SupplyMark).where(SupplyMark.product_id == d.id))
+                else:
+                    await db.execute(update(SupplyMark).where(SupplyMark.product_id == d.id).values(product_id=keep.id))
+                for c in (await db.execute(select(Cart))).scalars():
+                    for f in ("lines", "pre_lines"):
+                        ls = getattr(c, f) or []
+                        if any(x.get("id") == d.id for x in ls):
+                            setattr(c, f, [{**x, "id": keep.id} if x.get("id") == d.id else x for x in ls])
+                keep.aliases = list(dict.fromkeys([*(keep.aliases or []), *(d.aliases or [])]))[-20:]
+                await db.flush()
+                await db.delete(d)
+                merged += 1
+        print(f"дублей склеено: {merged}")
+        if apply:
+            await db.commit()
+            from app.catalog.admin import invalidate_catalog
+            for t in {p.tenant_id for p in ps}:
+                await invalidate_catalog(t)
+            print("сохранено")
+        else:
+            await db.rollback()
+
+
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:] or ["help"]
     if cmd == "init-tenant":
@@ -406,6 +489,8 @@ if __name__ == "__main__":
         from app.catalog.images import backfill_md
 
         asyncio.run(backfill_md("--apply" in args))
+    elif cmd == "merge-duplicates":
+        asyncio.run(merge_duplicates("--apply" in args))
     elif cmd == "recategorize":
         asyncio.run(recategorize("--apply" in args))
     else:
