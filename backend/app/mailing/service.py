@@ -184,11 +184,28 @@ async def send_one(db, tenant: Tenant, contact: MailContact, mailing: Mailing, s
         "List-Unsubscribe": f"<{one_click}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"})
 
 
-def _short_error(e: Exception) -> str:
-    msg = str(e) or type(e).__name__
-    if re.search(r"\b55[0-4]\b|does not exist|no such user|user unknown|not found", msg, re.I):
-        return "Адрес не существует"
-    return msg[:300]
+def _short_error(e: Exception) -> tuple[str, bool]:
+    """(текст для менеджера, адрес точно не существует). «Не существует» — только если сервер
+    отверг именно получателя (RCPT) с кодом 550/551/553 или явным «нет такого ящика»;
+    отказ на этапе отправки текста (спам-фильтр, лимиты) контакт не блокирует."""
+    import aiosmtplib
+    code = getattr(e, "code", None)
+    msg = (getattr(e, "message", None) or str(e) or type(e).__name__).strip()
+    unknown = re.search(r"does not exist|no such user|user unknown|unknown user|mailbox unavailable|"
+                        r"invalid mailbox|no mailbox|not found", msg, re.I)
+    if isinstance(e, aiosmtplib.SMTPRecipientsRefused):
+        errs = list(getattr(e, "recipients", []) or [])
+        if errs:
+            return _short_error(errs[0])
+    if isinstance(e, aiosmtplib.SMTPRecipientRefused) and (code in (550, 551, 553) or unknown):
+        return "Адрес не существует", True
+    if isinstance(e, aiosmtplib.SMTPResponseException):
+        kind = "Сервер отклонил письмо" if (code or 0) >= 500 else "Временная ошибка почты"
+        return f"{kind} ({code}): {msg}"[:300], False
+    if isinstance(e, (aiosmtplib.SMTPConnectError, aiosmtplib.SMTPServerDisconnected, aiosmtplib.SMTPTimeoutError,
+                      OSError, asyncio.TimeoutError)):
+        return f"Нет связи с почтовым сервером: {msg}"[:300], False
+    return msg[:300], False
 
 
 async def run_mailing(mailing_id: int) -> None:
@@ -223,11 +240,11 @@ async def run_mailing(mailing_id: int) -> None:
                 c.sent_count, c.last_sent_at, c.error = c.sent_count + 1, utcnow(), None
                 m.sent += 1
             except Exception as e:  # noqa: BLE001
-                err = _short_error(e)
-                log.warning("рассылка %s: %s не отправлено: %s", m.id, c.email, err)
+                err, gone = _short_error(e)
+                log.warning("рассылка %s: %s не отправлено: %s | %r", m.id, c.email, err, e)
                 r.status, r.error = "failed", err
                 c.error = err
-                if err == "Адрес не существует":
+                if gone:
                     c.status = "bounced"
                 m.failed += 1
             await db.commit()

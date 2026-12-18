@@ -224,9 +224,10 @@ const pct = (m: MailingRow) => Math.round(((m.sent + m.failed) / Math.max(1, m.t
               <span v-else-if="c.last_sent_at" class="muted">отправлено {{ dayMonth(c.last_sent_at) }}</span>
               <span v-if="seeAll && c.manager" class="muted">· {{ c.manager }}</span>
             </div>
+            <p v-if="c.error" class="mt-1 line-clamp-2 text-[11px] text-red-600 dark:text-red-300">{{ c.error }}</p>
           </div>
           <div class="flex shrink-0 items-center gap-1">
-            <button v-if="c.status === 'active' || c.status === 'paused'" role="switch" :aria-checked="c.status === 'active'"
+            <button v-if="c.status !== 'unsubscribed'" role="switch" :aria-checked="c.status === 'active'"
               :aria-label="c.status === 'active' ? 'Выключить рассылку' : 'Включить рассылку'"
               class="relative h-6 w-10 rounded-full transition" :class="c.status === 'active' ? 'bg-emerald-500' : 'bg-stone-300 dark:bg-stone-700'" @click="toggle(c)">
               <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all" :class="c.status === 'active' ? 'left-[18px]' : 'left-0.5'" />

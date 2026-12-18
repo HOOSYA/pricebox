@@ -207,7 +207,7 @@ async def send(body: SendIn, request: Request, db: DB, tenant: CurrentTenant, st
         try:
             await send_mail(to, "[Тест] " + body.subject, plain, html=page, reply_to=ms.reply_to_of(staff))
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(502, f"Почтовый сервер не принял письмо: {ms._short_error(e)}") from None
+            raise HTTPException(502, f"Почтовый сервер не принял письмо: {ms._short_error(e)[0]}") from None
         return {"test": True, "to": to}
 
     busy = (await db.execute(select(Mailing.id).where(Mailing.tenant_id == tenant.id, Mailing.staff_id == staff.id,
