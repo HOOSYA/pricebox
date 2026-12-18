@@ -8,6 +8,7 @@ import { useAuth } from '@/stores/auth'
 import { haptic } from '@/composables/telegram'
 import QtyStepper from './QtyStepper.vue'
 import Icon from './Icon.vue'
+import { openPhotos } from '@/composables/viewer'
 
 const props = defineProps<{ product: Product }>()
 // Каталог предзаказа подставляет свою корзину (provide 'cart'), обычный — корзину заказа
@@ -35,12 +36,13 @@ function add() { haptic('success'); qty.value = 1 }
 </script>
 
 <template>
-  <article class="card flex flex-col overflow-hidden">
-    <div class="relative aspect-[4/5] w-full shrink-0 overflow-hidden bg-wine-50 dark:bg-night-line">
+  <article class="card flex flex-col overflow-hidden [content-visibility:auto] [contain-intrinsic-size:auto_360px]">
+    <div class="no-save relative aspect-[4/5] w-full shrink-0 overflow-hidden bg-wine-50 dark:bg-night-line" :class="{ 'cursor-zoom-in': p.image?.card }"
+      @click="p.image?.card && openPhotos(p.id, p.title, p.image.card)">
       <!-- телефон (две колонки) берёт средний размер ~420 px, широкий экран — card 640 px -->
       <img v-if="p.image?.card" :src="p.image.card" :srcset="p.image.md && p.image.md !== p.image.card ? `${p.image.md} 420w, ${p.image.card} 640w` : undefined"
         sizes="(min-width: 1024px) 280px, (min-width: 640px) 33vw, 36vw" :alt="p.title" loading="lazy" decoding="async" style="filter: saturate(1.08) contrast(1.02)"
-        width="400" height="500" class="absolute inset-0 h-full w-full object-cover" />
+        width="400" height="500" draggable="false" class="absolute inset-0 h-full w-full object-cover" />
       <div v-else class="absolute inset-0 grid place-items-center text-wine-300 dark:text-wine-800"><Icon :name="itemIcon" :size="48" /></div>
       <div class="absolute left-2 top-2 flex flex-col items-start gap-1">
         <span v-if="p.is_new" class="badge-img bg-wine-700/90">Новинка</span>

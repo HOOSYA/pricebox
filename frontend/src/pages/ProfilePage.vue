@@ -11,6 +11,7 @@ import AccessBanner from '@/components/AccessBanner.vue'
 import AccountMethods from '@/components/auth/AccountMethods.vue'
 import NotifySettings from '@/components/auth/NotifySettings.vue'
 import AppCard from '@/components/auth/AppCard.vue'
+import InstallBanner from '@/components/InstallBanner.vue'
 import { useLive } from '@/composables/live'
 
 const auth = useAuth()
@@ -80,6 +81,7 @@ const ROLE: Record<string, string> = { developer: 'разработчик', owne
         <!-- Левая колонка: доступ, управление, заказы -->
         <div class="space-y-4">
           <AccessBanner />
+          <InstallBanner />
           <button v-if="auth.customer.staff_role" class="card flex w-full items-center gap-4 border border-wine-200 p-4 text-left transition hover:shadow-lift dark:border-wine-900"
             :disabled="switching" @click="openAdmin">
             <span class="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-wine-700 text-white"><Icon name="settings" /></span>
@@ -139,6 +141,7 @@ const ROLE: Record<string, string> = { developer: 'разработчик', owne
         <p class="mt-3 text-sm muted">Войдите, чтобы оформлять заказы и видеть их историю</p>
         <RouterLink to="/login" class="btn-primary mt-5 w-full">Войти</RouterLink>
       </div>
+      <div class="mt-4"><InstallBanner /></div>
       <ThemeCard />
       <RouterLink to="/credits" class="mt-6 block text-center text-xs muted underline">Авторы фотографий</RouterLink>
     </template>

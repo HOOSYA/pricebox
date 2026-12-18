@@ -17,12 +17,15 @@ export function installKeyboard() {
   const touch = matchMedia('(pointer: coarse)').matches
   const root = document.documentElement
   const vv = window.visualViewport
+  // Переменные на <html> пересчитывают стили всей страницы — пишем только изменившиеся
+  const last: Record<string, string> = {}
+  const setVar = (k: string, v: string) => { if (last[k] !== v) { last[k] = v; root.style.setProperty(k, v) } }
   const sync = () => {
     const h = vv ? vv.height : window.innerHeight
-    root.style.setProperty('--vvh', `${Math.round(h)}px`)
-    root.style.setProperty('--vvt', `${Math.round(vv ? vv.offsetTop : 0)}px`)
+    setVar('--vvh', `${Math.round(h)}px`)
+    setVar('--vvt', `${Math.round(vv ? vv.offsetTop : 0)}px`)
     // Сколько снизу закрыто клавиатурой (iOS не сжимает страницу — шторки поднимаем на эту высоту)
-    root.style.setProperty('--kb', `${Math.max(0, Math.round(window.innerHeight - h - (vv ? vv.offsetTop : 0)))}px`)
+    setVar('--kb', `${Math.max(0, Math.round(window.innerHeight - h - (vv ? vv.offsetTop : 0)))}px`)
     // iPhone: после клавиатуры «раскладка» (layout viewport) часто остаётся сдвинутой или укороченной, и всё,
     // что fixed bottom-0, висит над краем экрана, пока не прокрутишь. Считаем разрыв между низом видимой области
     // и низом раскладки и сдвигаем нижние панели на него (класс .stick-bottom). Без зума и без клавиатуры.
@@ -31,7 +34,7 @@ export function installKeyboard() {
       gap = Math.round(vv.offsetTop + vv.height - window.innerHeight)
       if (Math.abs(gap) < 2 || Math.abs(gap) > 500) gap = 0
     }
-    root.style.setProperty('--vv-gap', `${gap}px`)
+    setVar('--vv-gap', `${gap}px`)
   }
   sync()
   vv?.addEventListener('resize', sync)

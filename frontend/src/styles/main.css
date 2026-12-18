@@ -19,6 +19,7 @@
 /* Клавиатура открыта: нижнее меню прячем — экран нужен под ввод и результаты */
 html.kb-open { --nav-h: 0px; }
 /* Нижние панели держатся за низ видимой области (см. keyboard.ts, --vv-gap) */
+.no-save, .no-save img, html.client-ui main img { -webkit-touch-callout: none; -webkit-user-drag: none; user-select: none; }
 .stick-bottom { transform: translate3d(0, var(--vv-gap, 0px), 0); }
 /* iPhone (и Telegram на iPhone) приближает страницу, если шрифт в поле меньше 16px, — вёрстка «уезжает».
    На сенсорных экранах поля всегда 16px, даже с классами text-sm/text-xs. */
@@ -90,6 +91,10 @@ input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webki
 
 .fade-enter-active, .fade-leave-active { transition: opacity .2s ease, transform .2s ease; }
 .fade-enter-from, .fade-leave-to { opacity: 0; transform: translateY(6px); }
+/* Смена страницы: старая уходит мгновенно, новая проявляется за 120 мс — нажатие отзывается сразу */
+.page-enter-active { transition: opacity .12s ease-out; }
+.page-enter-from { opacity: 0; }
+.page-leave-active { transition: none; }
 .sheet-enter-active, .sheet-leave-active { transition: transform .28s cubic-bezier(.2,.8,.2,1), opacity .2s; }
 .sheet-enter-from, .sheet-leave-to { transform: translateY(100%); opacity: .6; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
