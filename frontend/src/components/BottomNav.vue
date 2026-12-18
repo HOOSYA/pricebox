@@ -17,18 +17,17 @@ const base = [
   { to: '/chat', icon: 'chat', label: 'Чат' },
   { to: '/profile', icon: 'user', label: 'Профиль' },
 ]
-// Сотрудникам — пятая вкладка «Управление» (вход без пароля через привязанный аккаунт)
+// Чат — только клиентам. Сотрудники переписываются в «Управлении» (кнопка в шапке главной и в профиле),
+// поэтому у них внизу 4 клиентские вкладки.
 const staff = computed(() => !!(auth.customer?.staff_role || tokens.staff))
-// Чат — клиентам; сотрудникам вместо него «Управление» (там раздел «Чаты» со всеми клиентами)
-const items = computed(() => staff.value ? [...base.filter((i) => i.to !== '/chat'), { to: '/admin', icon: 'settings', label: 'Управление' }]
-  : auth.customer ? base : base.filter((i) => i.to !== '/chat'))
+const items = computed(() => auth.customer && !staff.value ? base : base.filter((i) => i.to !== '/chat'))
 const route = useRoute()
 onMounted(() => refreshChatUnread(true))
 watch(() => route.path, () => refreshChatUnread())
 </script>
 
 <template>
-  <nav class="hide-on-kb fixed inset-x-0 bottom-0 z-40 transform-gpu lg:hidden border-t border-wine-100/70 bg-cream/90 backdrop-blur-xl dark:border-night-line dark:bg-night/90"
+  <nav class="hide-on-kb stick-bottom fixed inset-x-0 bottom-0 z-40 lg:hidden border-t border-wine-100/70 bg-cream/90 backdrop-blur-xl dark:border-night-line dark:bg-night/90"
     :style="{ paddingBottom: 'var(--safe-bottom)' }" aria-label="Основная навигация">
     <ul class="mx-auto flex h-[var(--nav-h)] max-w-xl items-stretch">
       <li v-for="i in items" :key="i.to" class="flex-1">

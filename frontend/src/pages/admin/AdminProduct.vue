@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import BackButton from '@/components/BackButton.vue'
 import { useInfo } from '@/stores/info'
 import { flatten } from '@/api/catTree'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { adminApi } from '@/api/admin'
-import { upload as sendFiles } from '@/api/client'
+import { addPhotoJob, onPhotoDone, photoJobs, type PhotoJob } from '@/composables/photoQueue'
+import PhotoProgress from '@/components/admin/PhotoProgress.vue'
+import PhotoFromCard from '@/components/admin/PhotoFromCard.vue'
 import { dateTime, money, perUnit, vocab } from '@/api/format'
 import Icon from '@/components/Icon.vue'
 import PhotoPicker from '@/components/admin/PhotoPicker.vue'
@@ -92,20 +95,28 @@ const also = ref<number[]>([])
 watch(() => p.value?.id, () => { also.value = (p.value?.family ?? []).filter((x) => !x.photos).map((x) => x.id) })
 const famLabel = (x: P['family'][number]) => x.stem_length_cm ? `${x.stem_length_cm} см` : x.title
 function toggleAlso(id: number) { const i = also.value.indexOf(id); i >= 0 ? also.value.splice(i, 1) : also.value.push(id) }
-const upPct = ref<number | null>(null)  // процент отправки фото; 100 — сервер обрабатывает
-async function upload(files: File[], fx: number, fy: number) {
-  busy.value = true; error.value = ''; flash.value = ''; upPct.value = 0
-  try {
-    const fd = new FormData()
-    for (const f of files) fd.append('files', f)
-    fd.append('focus_x', String(fx)); fd.append('focus_y', String(fy))
-    if (also.value.length) fd.append('also', also.value.join(','))
-    fill(await sendFiles<P>(`/admin/catalog/products/${props.id}/images`, fd, { staff: true, onProgress: (x) => (upPct.value = x) }))
-    const n = also.value.length
-    flash.value = (files.length > 1 ? `Загружено фото: ${files.length}` : 'Фото загружено') + (n ? ` — и ещё для ${n} ${n === 1 ? 'карточки' : 'карточек'} того же сорта` : '')
-    loadNav()
-  } catch (e) { error.value = (e as Error).message } finally { busy.value = false; upPct.value = null }
+// Загрузка — через общую очередь: фото не пропадёт при обрыве связи, повторится само или по кнопке
+const myJobs = computed(() => photoJobs.filter((j) => j.ids[0] === Number(props.id) && j.ids.length === 1))
+function upload(files: File[], fx: number, fy: number) {
+  error.value = ''; flash.value = ''
+  addPhotoJob({ ids: [Number(props.id)], title: p.value?.title || 'Карточка', files, fx, fy, also: [...also.value] })
 }
+const previews = new WeakMap<object, string>()
+function previewOf(j: PhotoJob) {
+  const f = j.files[0]
+  if (!f) return ''
+  let u = previews.get(f.blob)
+  if (!u) { u = URL.createObjectURL(f.blob); previews.set(f.blob, u) }
+  return u
+}
+const fromCard = ref(false)
+async function reloadAfterCopy() {
+  try { fill(await adminApi<P>(`/admin/catalog/products/${props.id}`)); flash.value = 'Фото поставлено'; loadNav() } catch (e) { error.value = (e as Error).message }
+}
+const offDone = onPhotoDone((job, res) => {
+  if (job.ids[0] === Number(props.id) && res?.id === Number(props.id)) { fill(res); loadNav() }
+})
+onBeforeUnmount(offDone)
 const setMain = (i: Img) => call(() => adminApi<P>(`/admin/catalog/products/${props.id}/images/${i.id}`, { method: 'PATCH', body: { main: true } }), 'Главное фото изменено')
 const delImg = (i: Img) => confirm('Удалить фото?') && call(() => adminApi<P>(`/admin/catalog/products/${props.id}/images/${i.id}`, { method: 'DELETE' }), 'Фото удалено')
 const UNIT = computed(() => vocab.value.units)
@@ -113,7 +124,7 @@ const UNIT = computed(() => vocab.value.units)
 
 <template>
   <div class="flex items-center justify-between gap-2">
-    <RouterLink :to="backTo" class="inline-flex items-center gap-1 text-sm font-medium muted hover:text-wine-700"><Icon name="back" :size="16" />Каталог<span v-if="ctx.q" class="max-w-[10rem] truncate">: «{{ ctx.q }}»</span></RouterLink>
+    <BackButton :to="backTo" direct>Каталог<template v-if="ctx.q">: «{{ ctx.q }}»</template></BackButton>
     <div v-if="nav && nav.total" class="flex items-center gap-1">
       <RouterLink v-if="nav.prev" :to="cardTo(nav.prev)" class="grid h-9 w-9 place-items-center rounded-full bg-white shadow-card dark:bg-night-card" aria-label="Предыдущая карточка"><Icon name="back" :size="16" /></RouterLink>
       <span class="px-1 text-xs tabular-nums muted">{{ Math.min(nav.position, nav.total) }} из {{ nav.total }}</span>
@@ -140,7 +151,7 @@ const UNIT = computed(() => vocab.value.units)
             <div class="min-w-0 flex-1"><p class="font-semibold">Фотографии</p><p class="text-xs muted">Кадрируются в 4:5, сжимаются в WebP. Первое своё фото заменяет фото вида.</p></div>
             <div class="flex w-full gap-2 sm:w-auto">
               <!-- На телефоне «Снять фото» сразу открывает камеру -->
-              <button class="btn-primary h-11 flex-1 whitespace-nowrap px-3 text-sm sm:hidden" :disabled="busy" @click="picker?.camera()"><Icon name="plus" :size="16" />Снять фото</button>
+              <button class="btn-primary h-11 flex-1 whitespace-nowrap px-3 text-sm sm:hidden" :disabled="busy" @click="picker?.camera()"><Icon name="camera" :size="16" />Снять фото</button>
               <button class="btn h-11 flex-1 whitespace-nowrap bg-wine-50 px-3 text-sm sm:px-5 text-wine-800 dark:bg-night-line dark:text-wine-100 sm:btn-primary sm:h-10 sm:flex-none" :disabled="busy" @click="picker?.gallery()">
                 <span class="sm:hidden">Из галереи</span><span class="hidden items-center gap-2 sm:inline-flex"><Icon name="plus" :size="16" />Загрузить</span></button>
             </div>
@@ -149,12 +160,9 @@ const UNIT = computed(() => vocab.value.units)
                 Это же фото получат: {{ p.family.filter((x) => also.includes(x.id)).map(famLabel).join(', ') }}</p>
             </PhotoPicker>
           </div>
-          <div v-if="upPct !== null" class="mt-3" role="progressbar" :aria-valuenow="upPct" aria-valuemin="0" aria-valuemax="100">
-            <div class="flex justify-between text-xs font-semibold text-wine-800 dark:text-wine-100">
-              <span>{{ upPct < 100 ? 'Загружаем фото…' : 'Обрабатываем на сервере…' }}</span><span class="tabular-nums">{{ upPct }}%</span></div>
-            <div class="mt-1 h-2 overflow-hidden rounded-full bg-wine-100 dark:bg-night-line">
-              <div class="h-full rounded-full bg-wine-700 transition-all" :class="{ 'animate-pulse': upPct >= 100 }" :style="{ width: upPct + '%' }" /></div>
-          </div>
+          <button type="button" class="mt-3 inline-flex h-9 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-wine-700 hover:bg-wine-50 dark:text-wine-200 dark:hover:bg-night-line" @click="fromCard = true">
+            <Icon name="image" :size="17" />Взять фото из другой карточки</button>
+          <PhotoFromCard :open="fromCard" :to="[p.id]" :hint="p.kind || p.title.split(' ')[0]" @close="fromCard = false" @done="reloadAfterCopy" />
           <!-- Тот же сорт другой длины: одно фото на все -->
           <div v-if="p.family.length" class="mt-3 rounded-2xl bg-wine-50/60 p-3 dark:bg-night-line/50">
             <p class="text-xs font-medium muted">Это же фото поставить и на:</p>
@@ -179,8 +187,13 @@ const UNIT = computed(() => vocab.value.units)
                 <button class="grid h-7 w-7 place-items-center rounded-full bg-white/95 text-wine-800 shadow" title="Удалить" @click="delImg(i)"><Icon name="trash" :size="14" /></button>
               </div>
             </div>
-            <button class="grid aspect-[4/5] place-items-center rounded-2xl border-2 border-dashed border-wine-200 text-wine-400 transition hover:border-wine-400 hover:text-wine-600 dark:border-night-line" :disabled="busy" @click="picker?.gallery()">
-              <span class="text-center text-xs"><Icon name="plus" class="mx-auto" />{{ upPct !== null ? `${upPct}%` : 'Добавить' }}</span>
+            <!-- фото в пути: превью из памяти телефона + шкала и процент -->
+            <div v-for="j in myJobs" :key="j.key" class="relative aspect-[4/5] overflow-hidden rounded-2xl bg-wine-50 dark:bg-night-line">
+              <img :src="previewOf(j)" alt="" class="absolute inset-0 h-full w-full object-cover" />
+              <PhotoProgress :job="j" />
+            </div>
+            <button class="grid aspect-[4/5] place-items-center rounded-2xl border-2 border-dashed border-wine-200 text-wine-400 transition hover:border-wine-400 hover:text-wine-600 dark:border-night-line" @click="picker?.gallery()">
+              <span class="text-center text-xs"><Icon name="plus" class="mx-auto" />Добавить</span>
             </button>
           </div>
           <p v-if="p.images.some((i) => i.credit)" class="mt-3 break-all text-[11px] muted">Фото вида: {{ p.images.find((i) => i.credit)?.credit }}</p>

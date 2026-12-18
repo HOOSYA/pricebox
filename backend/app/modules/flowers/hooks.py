@@ -1,6 +1,7 @@
 """Модуль «Цветы»: что он добавляет в ядро. Ядро находит этот файл само (app.modules — точки встраивания)."""
 from types import SimpleNamespace
 
+from app.catalog.text import norm
 from app.modules.flowers import names as fl
 
 # Слова интерфейса и бота: стебли и банчи вместо штук и упаковок
@@ -39,11 +40,17 @@ BOT_TEXTS = {
 }
 
 
+OWN_GROUP = {"экзотика", "зелень"}
+
+
 def _classify(name: str, full: str) -> tuple[str | None, str | None, str | None]:
     """Вид, его название и ключ фото из справочника видов: сначала по названию, потом с группой прайса."""
-    species = fl.classify(name) or fl.classify(full)
+    # Строка со своей группой («экзотика каланхое») — группу над ней не подмешиваем: в прайсе экзотика иногда
+    # стоит сразу под «роза экуанрос премиум» без своего заголовка, и каланхое становилось розой.
+    own = bool(set(norm(name).split()) & OWN_GROUP)
+    species = fl.classify(name) or (None if own else fl.classify(full))
     sp_key, _, img = fl.image_key(name)
-    if not sp_key:
+    if not sp_key and not own:
         sp_key, _, img = fl.image_key(full)
     return species, (fl.SPECIES[species][0] if species else None), img
 

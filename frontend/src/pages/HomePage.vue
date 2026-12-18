@@ -4,6 +4,8 @@ import { useRouter } from 'vue-router'
 import { useInfo } from '@/stores/info'
 import { dateTime, dayMonth, plural, itemIcon } from '@/api/format'
 import { useTheme } from '@/composables/theme'
+import { tokens } from '@/api/client'
+import { useAuth } from '@/stores/auth'
 import Icon from '@/components/Icon.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
 import AccessBanner from '@/components/AccessBanner.vue'
@@ -30,6 +32,9 @@ function onFocus() {
     setTimeout(() => { const y = (searchBox.value?.getBoundingClientRect().top ?? 0) + window.scrollY - 12; window.scrollTo({ top: y, behavior: 'smooth' }) }, 250)
 }
 function search() { router.push({ path: '/catalog', query: q.value.trim() ? { q: q.value.trim() } : {} }) }
+// Сотрудник — кнопка «Управление» в шапке (как «В магазин» в управлении)
+const authS = useAuth()
+const isStaff = computed(() => !!authS.customer?.staff_role || !!tokens.staff)
 </script>
 
 <template>
@@ -39,8 +44,13 @@ function search() { router.push({ path: '/catalog', query: q.value.trim() ? { q:
         <BrandLogo :size="36" />
         <span class="text-sm font-semibold tracking-wide text-wine-800 dark:text-wine-100">{{ brand?.short }}</span>
       </div>
-      <button class="grid h-10 w-10 place-items-center rounded-full text-wine-800 hover:bg-wine-50 dark:text-wine-100 dark:hover:bg-night-line"
-        :aria-label="isDark ? 'Светлая тема' : 'Тёмная тема'" @click="toggle"><Icon :name="isDark ? 'sun' : 'moon'" /></button>
+      <div class="flex items-center gap-1.5">
+        <button class="grid h-10 w-10 place-items-center rounded-full text-wine-800 hover:bg-wine-50 dark:text-wine-100 dark:hover:bg-night-line"
+          :aria-label="isDark ? 'Светлая тема' : 'Тёмная тема'" @click="toggle"><Icon :name="isDark ? 'sun' : 'moon'" /></button>
+        <RouterLink v-if="isStaff" to="/admin" class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-wine-700 px-3 text-sm font-semibold text-white active:scale-[.97] dark:bg-wine-600">
+          <Icon name="settings" :size="16" />Управление
+        </RouterLink>
+      </div>
     </header>
 
     <!-- Первый экран -->

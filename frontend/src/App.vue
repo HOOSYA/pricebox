@@ -3,6 +3,7 @@ import { computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BottomNav from '@/components/BottomNav.vue'
 import TopBar from '@/components/TopBar.vue'
+import OfflineBadge from '@/components/OfflineBadge.vue'
 import { tg } from '@/composables/telegram'
 import { useInfo } from '@/stores/info'
 
@@ -29,4 +30,5 @@ watch(() => route.path, (p) => {
     <Transition name="fade" mode="out-in"><component :is="Component" /></Transition>
   </RouterView>
   <BottomNav v-if="!isAdmin" />
+  <OfflineBadge />
 </template>

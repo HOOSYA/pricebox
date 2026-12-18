@@ -135,14 +135,15 @@ def guess_categories(parsed: Parsed, group: str | None, name: str, categories: l
             return [c.id], True
         if parent:
             return [parent.id], True
-    # по ключевым словам категорий из админки
-    text = norm(f"{group or ''} {name}")
-    best, best_len = None, 0
-    for c in categories:
-        for kw in c.match_keywords or []:
-            k = norm(kw)
-            if k and k in text and len(k) > best_len:
-                best, best_len = c, len(k)
-    if best:
-        return [best.id], True
+    # по ключевым словам категорий из админки: сначала по самому названию, группа прайса — только если в названии
+    # ничего нет (иначе «экзотика каланхое» под заголовком «роза экуанрос премиум» уезжала в «Экуанрос»)
+    for text in (norm(name), norm(f"{group or ''} {name}")):
+        best, best_len = None, 0
+        for c in categories:
+            for kw in c.match_keywords or []:
+                k = norm(kw)
+                if k and k in text and len(k) > best_len:
+                    best, best_len = c, len(k)
+        if best:
+            return [best.id], True
     return [], False

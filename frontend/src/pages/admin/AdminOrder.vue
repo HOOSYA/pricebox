@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BackButton from '@/components/BackButton.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { adminApi, canManage, staffMe, type AdminOrder, type StaffMe } from '@/api/admin'
 import { useRouter } from 'vue-router'
@@ -198,7 +199,7 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
 </script>
 
 <template>
-  <RouterLink to="/admin/orders" class="inline-flex items-center gap-1 text-sm font-medium muted hover:text-wine-700"><Icon name="back" :size="16" />Все заказы</RouterLink>
+  <BackButton to="/admin/orders" label="Заказы" />
   <p v-if="error" class="mt-3 rounded-2xl bg-wine-50 p-3 text-sm font-medium text-wine-800 dark:bg-night-line dark:text-wine-100">{{ error }}</p>
   <p v-if="flash" class="mt-3 rounded-2xl bg-emerald-50 p-3 text-sm font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200">{{ flash }}</p>
 

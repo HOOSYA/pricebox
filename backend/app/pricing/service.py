@@ -19,6 +19,7 @@ from app.models import (
 )
 from app.pricing import parser
 from app.pricing.matcher import decide, match_all, product_ref
+from app.catalog import catmemory
 from app.pricing.normalize import Parsed, guess_categories, parse_item
 
 log = logging.getLogger(__name__)
@@ -261,7 +262,12 @@ async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> Pr
             )
             db.add(prod)
             await db.flush()
-            cat_ids, _ = guess_categories(p, r.group_name, r.raw_name, categories, modules.first(tenant, "parse"))
+            # ручная категория этого сорта из прошлых прайсов важнее автоопределения
+            cat_ids = catmemory.recall(tenant, catmemory.key_of(p.species, p.variety_norm, p.name_norm), {c.id for c in categories})
+            if cat_ids:
+                prod.locked_fields = ["categories"]
+            else:
+                cat_ids, _ = guess_categories(p, r.group_name, r.raw_name, categories, modules.first(tenant, "parse"))
             for i, cid in enumerate(cat_ids):
                 db.add(ProductCategory(product_id=prod.id, category_id=cid, is_primary=i == 0))
             await db.refresh(prod, ["images"])

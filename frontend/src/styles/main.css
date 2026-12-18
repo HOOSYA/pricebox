@@ -18,6 +18,8 @@
 @media (min-width: 1024px) { :root { --nav-h: 0px; } }
 /* Клавиатура открыта: нижнее меню прячем — экран нужен под ввод и результаты */
 html.kb-open { --nav-h: 0px; }
+/* Нижние панели держатся за низ видимой области (см. keyboard.ts, --vv-gap) */
+.stick-bottom { transform: translate3d(0, var(--vv-gap, 0px), 0); }
 /* iPhone (и Telegram на iPhone) приближает страницу, если шрифт в поле меньше 16px, — вёрстка «уезжает».
    На сенсорных экранах поля всегда 16px, даже с классами text-sm/text-xs. */
 @media (pointer: coarse) {

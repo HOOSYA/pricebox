@@ -23,6 +23,15 @@ export function installKeyboard() {
     root.style.setProperty('--vvt', `${Math.round(vv ? vv.offsetTop : 0)}px`)
     // Сколько снизу закрыто клавиатурой (iOS не сжимает страницу — шторки поднимаем на эту высоту)
     root.style.setProperty('--kb', `${Math.max(0, Math.round(window.innerHeight - h - (vv ? vv.offsetTop : 0)))}px`)
+    // iPhone: после клавиатуры «раскладка» (layout viewport) часто остаётся сдвинутой или укороченной, и всё,
+    // что fixed bottom-0, висит над краем экрана, пока не прокрутишь. Считаем разрыв между низом видимой области
+    // и низом раскладки и сдвигаем нижние панели на него (класс .stick-bottom). Без зума и без клавиатуры.
+    let gap = 0
+    if (vv && !kbOpen.value && Math.abs(vv.scale - 1) < 0.01) {
+      gap = Math.round(vv.offsetTop + vv.height - window.innerHeight)
+      if (Math.abs(gap) < 2 || Math.abs(gap) > 500) gap = 0
+    }
+    root.style.setProperty('--vv-gap', `${gap}px`)
   }
   sync()
   vv?.addEventListener('resize', sync)
@@ -39,7 +48,22 @@ export function installKeyboard() {
       root.classList.toggle('kb-open', kbOpen.value)
       // iPhone: после закрытия клавиатуры видимая область остаётся сдвинутой, и нижнее меню «отклеивается»
       // и ездит по странице до следующей прокрутки. Возвращаем страницу на место.
-      if (was && !kbOpen.value) setTimeout(() => { if ((vv?.offsetTop ?? 0) > 0 || window.scrollY < 0) window.scrollTo(window.scrollX, window.scrollY) ; sync() }, 250)
+      sync()
+      if (was && !kbOpen.value) {
+        // Подталкиваем Safari пересчитать раскладку (прокрутка на 1px туда-обратно), и сверяемся ещё раз,
+        // когда анимация клавиатуры точно закончилась.
+        const nudge = () => {
+          if ((vv?.offsetTop ?? 0) > 0 || Math.abs((vv?.height ?? window.innerHeight) - window.innerHeight) > 1) {
+            const y = window.scrollY
+            window.scrollTo(window.scrollX, y + 1)
+            window.scrollTo(window.scrollX, y)
+          }
+          sync()
+        }
+        setTimeout(nudge, 120)
+        setTimeout(nudge, 450)
+        setTimeout(sync, 900)
+      }
     }, 60)
   }
   document.addEventListener('focusin', update)

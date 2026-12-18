@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { MAX_DEPTH, flatten, height, subtreeIds } from '@/api/catTree'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { adminApi } from '@/api/admin'
-import { upload } from '@/api/client'
+import { addPhotoJob, jobFor, onPhotoDone, photoJobs, retryPhotoJob } from '@/composables/photoQueue'
+import PhotoProgress from '@/components/admin/PhotoProgress.vue'
+import PhotoFromCard from '@/components/admin/PhotoFromCard.vue'
 import PhotoPicker from '@/components/admin/PhotoPicker.vue'
 import { money } from '@/api/format'
 import Icon from '@/components/Icon.vue'
@@ -62,15 +64,10 @@ const picker = ref<InstanceType<typeof PhotoPicker> | null>(null)
 const selecting = ref(false)
 const selected = ref<number[]>([])
 const target = ref<number[]>([])
-// Очередь загрузок: можно ставить фото подряд на разные карточки, не дожидаясь предыдущего.
-// У каждой карточки — свой процент; кнопки камеры не блокируются (раньше нажатие на заблокированную
-// кнопку на телефоне открывало карточку, и казалось, что быстрая загрузка не работает).
-interface Job { key: number; ids: number[]; files: File[]; fx: number; fy: number; pct: number; state: 'wait' | 'send' | 'proc' }
-const jobs = ref<Job[]>([])
-let jobSeq = 0
-const uploading = computed(() => jobs.value.length > 0)
-function jobOf(id: number) { return jobs.value.find((j) => j.ids.includes(id)) }
+// Загрузка — через общую очередь (composables/photoQueue): фото хранится в памяти телефона, пока сервер его не
+// принял; при обрыве связи повторяется само, при ошибке — кнопка «Повторить». Камеры не блокируются.
 const flash = ref('')
+const fromCard = ref(false)
 function toggleSel(id: number) { const i = selected.value.indexOf(id); i >= 0 ? selected.value.splice(i, 1) : selected.value.push(id) }
 function stopSelecting() { selecting.value = false; selected.value = [] }
 function photoFor(ids: number[], camera = false) {
@@ -81,43 +78,16 @@ function uploadPicked(files: File[], fx: number, fy: number) {
   const ids = target.value
   if (!ids.length) return
   error.value = ''
-  jobs.value.push({ key: ++jobSeq, ids: [...ids], files, fx, fy, pct: 0, state: 'wait' })
+  const title = ids.length > 1 ? `${ids.length} карточек` : items.value.find((x) => x.id === ids[0])?.title || 'Карточка'
+  addPhotoJob({ ids, title, files, fx, fy, fromList: true })
   if (ids.length > 1) stopSelecting()
-  runJobs()
 }
-let running = 0
-const PARALLEL = 2
-async function runJobs() {
-  while (running < PARALLEL) {
-    const job = jobs.value.find((j) => j.state === 'wait')
-    if (!job) return
-    running++
-    sendJob(job).finally(() => { running--; runJobs() })
-  }
-}
-async function sendJob(job: Job) {
-  job.state = 'send'
-  const ids = job.ids
-  try {
-    const fd = new FormData()
-    for (const file of job.files) fd.append('files', file)
-    fd.append('focus_x', String(job.fx)); fd.append('focus_y', String(job.fy))
-    fd.append('main', 'true')  // из списка — замена: новое фото становится главным
-    fd.append('family', 'true')  // и тот же сорт другой длины/линейки без своего фото получит это фото
-    let path = `/admin/catalog/products/${ids[0]}/images`
-    if (ids.length > 1) { path = '/admin/catalog/images/bulk'; fd.append('product_ids', ids.join(',')) }
-    const j = await upload<{ also_ids?: number[] }>(path, fd, { staff: true, onProgress: (p) => { job.pct = p; if (p >= 100) job.state = 'proc' } })
-    const extra: number[] = j?.also_ids ?? []
-    flash.value = ids.length > 1 ? `Фото поставлено на ${ids.length} карточек`
-      : 'Фото загружено' + (extra.length ? ` — и ещё на ${extra.length} ${extra.length === 1 ? 'карточку' : 'карточки'} того же сорта без своего фото` : '')
-    await refresh([...ids, ...extra])
-  } catch (e) {
-    const name = items.value.find((x) => x.id === ids[0])?.title
-    error.value = (name && ids.length === 1 ? `«${name}»: ` : '') + (e as Error).message
-  } finally {
-    jobs.value = jobs.value.filter((x) => x.key !== job.key)
-  }
-}
+const stuck = computed(() => photoJobs.filter((j) => j.state === 'fail' || j.state === 'retry'))
+const offDone = onPhotoDone((job, res) => {
+  const extra: number[] = res?.also_ids ?? []
+  refresh([...job.ids, ...extra])
+})
+onBeforeUnmount(offDone)
 /** Обновить карточки на месте: список не перезагружается и не прыгает в начало */
 async function refresh(ids: number[]) {
   for (const id of ids) {
@@ -166,7 +136,7 @@ async function delCat(c: Cat) {
   <div class="flex flex-wrap items-end justify-between gap-3">
     <div>
       <h1 class="h-serif text-3xl">Каталог</h1>
-      <p class="mt-1 text-sm muted">Карточки, фото и категории. Ручные правки не перезаписываются при загрузке нового прайса.</p>
+      <p class="mt-1 text-sm muted">Карточки, фото и категории. Ваши правки сохраняются при загрузке нового прайса, а исправленная категория запоминается для сорта.</p>
     </div>
     <a href="/catalog" target="_blank" class="btn-ghost h-10 text-sm"><Icon name="grid" :size="16" />Как видят клиенты</a>
   </div>
@@ -201,11 +171,15 @@ async function delCat(c: Cat) {
       <button class="grid h-9 w-9 place-items-center rounded-full bg-white/15" aria-label="Отмена" @click="stopSelecting"><Icon name="x" :size="16" /></button>
       <button class="btn h-9 bg-white px-3 text-sm text-wine-800 sm:hidden" :disabled="!selected.length" @click="photoFor(selected, true)"><Icon name="camera" :size="16" /></button>
       <button class="btn h-9 bg-white px-3 text-sm text-wine-800" :disabled="!selected.length" @click="photoFor(selected)">Фото</button>
+      <button class="btn h-9 bg-white/15 px-3 text-sm text-white" :disabled="!selected.length" @click="fromCard = true"><Icon name="image" :size="16" />Из карточки</button>
     </div>
+    <PhotoFromCard :open="fromCard" :to="selected" @close="fromCard = false" @done="(ids) => { refresh(ids); stopSelecting(); flash = `Фото поставлено на ${ids.length} ${ids.length === 1 ? 'карточку' : 'карточки'}` }" />
     <PhotoPicker ref="picker" :multiple="false" :title="target.length > 1 ? `Фото для ${target.length} карточек` : 'Кадр для карточки'" @pick="uploadPicked" />
-    <p v-if="uploading" class="mt-3 flex items-center gap-2 text-sm font-medium text-wine-800 dark:text-wine-100">
-      <span class="h-4 w-4 animate-spin rounded-full border-2 border-wine-300 border-t-wine-700" />
-      Загружаем фото: {{ jobs.length }} {{ jobs.length === 1 ? 'файл' : jobs.length < 5 ? 'файла' : 'файлов' }}. Можно продолжать — следующие встанут в очередь.</p>
+    <div v-if="stuck.length" class="mt-3 flex items-center gap-2 rounded-2xl bg-amber-50 py-1.5 pl-3 pr-1.5 text-sm font-medium text-amber-900 dark:bg-amber-900/30 dark:text-amber-100">
+      <Icon :name="stuck.some((j) => j.state === 'fail') ? 'alert' : 'wifi-off'" :size="16" class="shrink-0" />
+      <span class="min-w-0 flex-1 truncate">Не загружено фото: {{ stuck.length }}</span>
+      <button class="h-8 shrink-0 rounded-xl bg-amber-900/10 px-3 text-xs font-semibold dark:bg-white/10" @click="stuck.forEach(retryPhotoJob)">Повторить</button>
+    </div>
     <p v-if="flash" class="mt-3 rounded-2xl bg-emerald-50 p-3 text-sm font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200">{{ flash }}</p>
     <p v-if="error" class="card mt-3 p-4 text-sm">{{ error }}</p>
 
@@ -223,14 +197,8 @@ async function delCat(c: Cat) {
             :class="selected.includes(p.id) ? 'bg-wine-700 text-white' : 'bg-white/70'"><Icon v-if="selected.includes(p.id)" name="check" :size="16" /></span>
           <button v-else type="button" class="absolute bottom-2 right-2 grid h-10 w-10 place-items-center rounded-full bg-white/95 text-wine-800 shadow transition hover:scale-105"
             :title="p.photos ? 'Заменить фото' : 'Загрузить фото'" @click.prevent.stop="photoFor([p.id])"><Icon name="camera" :size="18" /></button>
-          <!-- загрузка этой карточки: процент отправки, потом обработка на сервере -->
-          <div v-if="jobOf(p.id)" class="pointer-events-none absolute inset-0 grid place-items-center bg-wine-950/55 text-white">
-            <div class="text-center">
-              <p class="text-2xl font-bold tabular-nums">{{ jobOf(p.id)!.state === 'wait' ? '…' : jobOf(p.id)!.state === 'proc' ? '' : jobOf(p.id)!.pct + '%' }}</p>
-              <p class="text-xs font-semibold">{{ jobOf(p.id)!.state === 'wait' ? 'в очереди' : jobOf(p.id)!.state === 'proc' ? 'обработка…' : 'загрузка' }}</p>
-            </div>
-            <span class="absolute inset-x-0 bottom-0 h-1.5 bg-white/25"><span class="block h-full bg-white transition-all" :style="{ width: (jobOf(p.id)!.state === 'proc' ? 100 : jobOf(p.id)!.pct) + '%' }" /></span>
-          </div>
+          <!-- загрузка этой карточки: только шкала и процент -->
+          <PhotoProgress v-if="jobFor(p.id)" :job="jobFor(p.id)!" />
         </div>
         <div class="flex flex-1 flex-col p-3">
           <p class="line-clamp-2 min-h-[2.5em] text-sm font-semibold leading-tight">{{ p.title }}</p>

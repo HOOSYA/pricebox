@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BackButton from '@/components/BackButton.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ACCESS_LABEL, adminApi, can, canManage, PROVIDER_LABEL, salesStaff, staffMe, team as loadTeam, type CustomerFull, type DuplicateRow, type StaffMe, type Team } from '@/api/admin'
 import { ApiError } from '@/api/client'
@@ -132,7 +133,7 @@ const vkUrl = (x: CustomerFull) => x.identities.vk ? `https://vk.com/id${x.ident
 </script>
 
 <template>
-  <RouterLink to="/admin/customers" class="inline-flex items-center gap-1 text-sm font-medium muted hover:text-wine-700"><Icon name="back" :size="16" />Все клиенты</RouterLink>
+  <BackButton to="/admin/customers" label="Клиенты" />
   <p v-if="error" class="mt-3 rounded-2xl bg-wine-50 p-3 text-sm font-medium text-wine-800 dark:bg-night-line dark:text-wine-100">{{ error }}</p>
 
   <template v-if="c">

@@ -13,7 +13,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from app.catalog import images, photos, tree
+from app.catalog import catmemory, images, photos, tree
 from app.catalog.public import media_url
 from app.catalog.text import norm, search_text
 from app.cli import slugify
@@ -63,7 +63,7 @@ def _brief(p: Product, pi: PriceItem | None) -> dict:
 async def list_products(
     db: DB, tenant: CurrentTenant, staff: CurrentStaff,
     q: str | None = Query(None, max_length=100), category: int | None = None,
-    state: str = Query("price", pattern="^(price|all|hidden|out|nophoto)$"),
+    state: str = Query("price", pattern="^(price|all|hidden|out|nophoto|photo)$"),
     limit: int = Query(48, ge=1, le=100), offset: int = Query(0, ge=0),
 ):
     vid = tenant.current_price_version_id
@@ -98,6 +98,9 @@ def _filtered(tenant, q: str | None, category: int | None, state: str):
     elif state == "nophoto":
         has = select(ProductImage.product_id).where(ProductImage.is_placeholder.is_(False))
         base = base.where(PriceItem.product_id.is_not(None), Product.id.not_in(has))
+    elif state == "photo":  # со своим фото — для «взять фото из другой карточки»
+        has = select(ProductImage.product_id).where(ProductImage.is_placeholder.is_(False))
+        base = base.where(Product.id.in_(has))
     return base
 
 
@@ -180,6 +183,29 @@ class ProductPatch(BaseModel):
     unlock: list[str] | None = None  # вернуть полю обновление из прайса
 
 
+async def _same_sort_follow(db, tenant, p: Product, key: str, ids: list[int]) -> list[int]:
+    """Карточки того же сорта (другая длина/упаковка), чьи категории руками не меняли, — в те же категории."""
+    a = p.attributes or {}
+    q = select(Product).where(Product.tenant_id == tenant.id, Product.id != p.id)
+    if a.get("species"):
+        q = q.where(Product.attributes["species"].astext == a["species"])
+    else:
+        first = (norm(p.title).split() or [""])[0]
+        q = q.where(func.lower(Product.title).like(f"{first}%"))
+    moved = []
+    for x in (await db.execute(q.limit(500))).scalars():
+        if "categories" in (x.locked_fields or []) or catmemory.key_of_product(x) != key:
+            continue
+        await db.refresh(x, ["category_links"])
+        for link in list(x.category_links):
+            x.category_links.remove(link)
+        for i, c in enumerate(ids):
+            x.category_links.append(ProductCategory(product_id=x.id, category_id=c, is_primary=i == 0))
+        x.locked_fields = sorted(set(x.locked_fields or []) | {"categories"})
+        moved.append(x.id)
+    return moved
+
+
 @router.patch("/products/{pid}")
 async def patch_product(pid: int, body: ProductPatch, request: Request, db: DB, tenant: CurrentTenant, staff: CatalogAdmin):
     p = await _product(db, tenant, pid)
@@ -224,6 +250,13 @@ async def patch_product(pid: int, body: ProductPatch, request: Request, db: DB, 
                 p.category_links.append(ProductCategory(product_id=p.id, category_id=c, is_primary=i == 0))
         locked.add("categories")
         changed["categories"] = ids
+        # запомнить для сорта: новые позиции в следующих прайсах и нетронутые соседние длины — туда же
+        key = catmemory.key_of_product(p)
+        if key:
+            catmemory.remember(tenant, key, ids)
+            moved = await _same_sort_follow(db, tenant, p, key, ids)
+            if moved:
+                changed["categories_also"] = moved
     if body.hidden is not None and body.hidden != p.hidden:
         p.hidden = body.hidden
         changed["hidden"] = body.hidden
@@ -355,6 +388,29 @@ async def upload_bulk(request: Request, db: DB, tenant: CurrentTenant, staff: Ca
     await db.commit()
     await invalidate_catalog(tenant.id)
     return {"products": len(prods)}
+
+
+class CopyIn(BaseModel):
+    from_id: int
+    to_ids: list[int] = Field(min_length=1, max_length=200)
+
+
+@router.post("/images/copy")
+async def copy_images(body: CopyIn, request: Request, db: DB, tenant: CurrentTenant, staff: CatalogAdmin):
+    """Поставить фото уже готовой карточки другим карточкам (без повторной загрузки — те же файлы).
+    Берём её главное фото; у получателей оно становится главным."""
+    src = await _product(db, tenant, body.from_id)
+    imgs = sorted(photos.own(src), key=lambda i: (not i.is_main, i.sort))[:1]
+    if not imgs:
+        raise HTTPException(422, f"У «{src.title}» нет своего фото")
+    prods = [x for x in await _products(db, tenant, body.to_ids) if x.id != src.id]
+    for x in prods:
+        _attach(x, imgs, True)
+    await audit(db, tenant.id, staff.id, "product.images_copy", "product", src.id,
+                {"to": [x.id for x in prods]}, request)
+    await db.commit()
+    await invalidate_catalog(tenant.id)
+    return {"products": len(prods), "ids": [x.id for x in prods]}
 
 
 class ImagePatch(BaseModel):

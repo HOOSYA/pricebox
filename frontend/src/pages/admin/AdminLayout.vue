@@ -9,6 +9,7 @@ import BottomSheet from '@/components/BottomSheet.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
 import { useInfo } from '@/stores/info'
 import { useLive } from '@/composables/live'
+import { restorePhotoJobs } from '@/composables/photoQueue'
 
 const info = useInfo()
 
@@ -32,11 +33,14 @@ const NAV = [
 const can = (p: string) => !!me.value?.perms?.includes(p)
 const isSales = computed(() => can('orders'))
 const nav = computed(() => NAV.filter((n) => (!n.perm || n.perm.some(can)) && (!('module' in n) || info.has(n.module as string))))
-// Телефон: снизу 4 главных раздела + «Ещё» (остальные разделы, магазин, выход) — как в нормальном приложении
-const tabs = computed(() => nav.value.slice(0, nav.value.length > 5 ? 4 : 5))
+// Телефон: снизу 4 главных раздела + «Меню» (все разделы плитками, тема, магазин, выход)
+const tabs = computed(() => nav.value.slice(0, 4))
 const rest = computed(() => nav.value.slice(tabs.value.length))
 const more = ref(false)
 const restActive = computed(() => rest.value.some((n) => router.currentRoute.value.path.startsWith(n.to)))
+const badgeOf = (n: (typeof NAV)[number]) => (n.badge ? newOrders.value : n.chats ? chats.value : n.pending ? pending.value : 0)
+const isOn = (n: (typeof NAV)[number]) => { const p = router.currentRoute.value.path; return n.exact ? p === n.to : p.startsWith(n.to) }
+const menuBadges = computed(() => rest.value.reduce((a, n) => a + badgeOf(n), 0))
 router.afterEach(() => { more.value = false })
 const newOrders = ref(0)
 const chats = ref(0)
@@ -54,6 +58,7 @@ onMounted(async () => {
   try { me.value = await adminApi('/admin/auth/account') } catch { tokens.staff = null; router.replace('/admin/login'); return }
   poll()
   timer = window.setInterval(poll, 60_000)
+  restorePhotoJobs()  // фото, не дошедшие до сервера в прошлый раз, уходят снова
 })
 onUnmounted(() => clearInterval(timer))
 // Новое сообщение клиента — счётчик «Чаты» сразу
@@ -101,7 +106,7 @@ function logout() { api('/auth/logout', { method: 'POST', staff: true }).finally
     <main class="min-w-0 flex-1 overflow-x-clip px-4 pt-4 sm:px-8 sm:py-6 lg:pb-6" :style="{ paddingBottom: 'calc(72px + var(--safe-bottom))' }"><RouterView /></main>
 
     <!-- Нижнее меню на телефоне -->
-    <nav class="hide-on-kb fixed inset-x-0 bottom-0 z-40 transform-gpu border-t border-wine-100/70 bg-white/90 backdrop-blur-xl dark:border-night-line dark:bg-night-card/90 lg:hidden"
+    <nav class="hide-on-kb stick-bottom fixed inset-x-0 bottom-0 z-40 border-t border-wine-100/70 bg-white/90 backdrop-blur-xl dark:border-night-line dark:bg-night-card/90 lg:hidden"
       :style="{ paddingBottom: 'var(--safe-bottom)' }" aria-label="Разделы управления">
       <ul class="flex h-16 items-stretch">
         <li v-for="n in tabs" :key="n.to" class="min-w-0 flex-1">
@@ -115,18 +120,40 @@ function logout() { api('/auth/logout', { method: 'POST', staff: true }).finally
           </RouterLink>
         </li>
         <li v-if="rest.length" class="min-w-0 flex-1">
-          <button class="flex h-full w-full flex-col items-center justify-center gap-0.5 text-[11px] font-medium muted" :class="{ '!text-wine-700 dark:!text-wine-200': restActive }" @click="more = true">
-            <Icon name="more" :size="23" />Ещё
+          <button class="flex h-full w-full flex-col items-center justify-center gap-0.5 text-[11px] font-medium muted" :class="{ '!text-wine-700 dark:!text-wine-200': restActive || more }"
+            aria-label="Меню" @click="more = true">
+            <span class="relative"><Icon name="menu" :size="23" />
+              <span v-if="menuBadges" class="absolute -right-1.5 -top-1 h-2.5 w-2.5 rounded-full bg-wine-600 ring-2 ring-white dark:ring-night-card" />
+            </span>Меню
           </button>
         </li>
       </ul>
     </nav>
-    <BottomSheet :open="more" title="Разделы" @close="more = false">
-      <div class="grid gap-1">
-        <RouterLink v-for="n in rest" :key="n.to" :to="n.to" class="flex h-12 items-center gap-3 rounded-2xl px-3 font-medium hover:bg-wine-50 dark:hover:bg-night-line" active-class="!bg-wine-700 !text-white">
-          <Icon :name="n.icon" :size="20" />{{ n.label }}
-        </RouterLink>
-        <button class="flex h-12 items-center gap-3 rounded-2xl px-3 font-medium muted" @click="logout"><Icon name="logout" :size="20" />Выйти из управления</button>
+    <BottomSheet :open="more" title="Меню" @close="more = false">
+      <div class="pb-2">
+        <div v-if="me" class="mb-4 flex items-center gap-3 rounded-3xl bg-white p-3 shadow-card dark:bg-night">
+          <span class="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-wine-700 font-serif text-lg font-bold text-white">{{ (me.name || me.email || '?').trim().charAt(0).toUpperCase() }}</span>
+          <div class="min-w-0 flex-1">
+            <p class="truncate font-semibold">{{ me.name || me.email }}</p>
+            <p class="truncate text-xs muted">{{ me.role_label }}<template v-if="info.info?.brand?.short"> · {{ info.info.brand.short }}</template></p>
+          </div>
+          <button class="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-wine-50 text-wine-800 dark:bg-night-line dark:text-wine-100"
+            :aria-label="isDark ? 'Светлая тема' : 'Тёмная тема'" @click="toggle"><Icon :name="isDark ? 'sun' : 'moon'" :size="19" /></button>
+        </div>
+        <div class="grid grid-cols-3 gap-2">
+          <RouterLink v-for="n in nav" :key="n.to" :to="n.to"
+            class="relative flex min-h-[84px] flex-col items-center justify-center gap-1.5 rounded-2xl bg-white px-1 py-3 text-center text-[12px] font-semibold leading-tight shadow-card transition active:scale-[.97] dark:bg-night"
+            :class="isOn(n) ? '!bg-wine-700 !text-white' : 'text-ink dark:text-wine-50'">
+            <Icon :name="n.icon" :size="22" :class="isOn(n) ? '' : 'text-wine-700 dark:text-wine-200'" />
+            <span class="line-clamp-2">{{ n.label === 'Актуальный прайс' ? 'Прайс' : n.label }}</span>
+            <span v-if="badgeOf(n)" class="absolute right-2 top-2 min-w-[18px] rounded-full px-1 text-center text-[10px] font-bold leading-[18px] text-white"
+              :class="n.pending ? 'bg-amber-500' : 'bg-wine-600'">{{ badgeOf(n) }}</span>
+          </RouterLink>
+        </div>
+        <div class="mt-4 grid grid-cols-2 gap-2">
+          <button class="btn-primary h-12 text-sm" @click="more = false; toShop()"><Icon name="store" :size="18" />В магазин</button>
+          <button class="btn-ghost h-12 text-sm" @click="logout"><Icon name="logout" :size="18" />Выйти</button>
+        </div>
       </div>
     </BottomSheet>
   </div>

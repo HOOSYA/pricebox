@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BackButton from '@/components/BackButton.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { adminApi, DECISION_LABEL, STATUS_LABEL, type PriceRowT, type PriceVersion, type ProductBrief } from '@/api/admin'
@@ -121,7 +122,7 @@ const colLetter = (i: number) => String.fromCharCode(65 + (i % 26))
 </script>
 
 <template>
-  <RouterLink to="/admin/prices" class="text-sm muted">← Актуальный прайс</RouterLink>
+  <BackButton to="/admin/prices" label="Прайс" />
   <div class="mt-2 flex flex-wrap items-start justify-between gap-4">
     <div>
       <h1 class="h-serif text-2xl sm:text-3xl">{{ v?.file_name }}</h1>

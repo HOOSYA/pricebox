@@ -26,6 +26,8 @@ function qs(params?: Query) {
   return s ? `?${s}` : ''
 }
 
+import { noteNet } from '@/composables/network'
+
 export const OFFLINE = 'Нет связи с сервером — проверьте интернет и попробуйте ещё раз'
 
 /** fetch с ограничением по времени: на плохой связи запрос иначе «висит» бесконечно, и спасал только перезапуск.
@@ -37,9 +39,12 @@ async function fetchT(url: string, init: RequestInit, ms: number, outer?: AbortS
   outer?.addEventListener('abort', onAbort)
   const t = setTimeout(() => ctrl.abort(), ms)
   try {
-    return await fetch(url, { ...init, signal: ctrl.signal })
+    const r = await fetch(url, { ...init, signal: ctrl.signal })
+    noteNet(true)
+    return r
   } catch (e) {
     if (outer?.aborted) throw e
+    noteNet(false)
     throw new ApiError(0, OFFLINE)
   } finally {
     clearTimeout(t)
@@ -101,13 +106,14 @@ export function upload<T>(path: string, form: FormData, opts: { staff?: boolean;
     xhr.timeout = 300_000
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) opts.onProgress?.(Math.min(100, Math.round((e.loaded / e.total) * 100))) }
     xhr.onload = () => {
+      noteNet(true)
       let j: any = null
       try { j = JSON.parse(xhr.responseText) } catch { /* не json */ }
       if (xhr.status >= 200 && xhr.status < 300) return resolve(j as T)
       const msg = typeof j?.detail === 'string' ? j.detail : j?.detail?.message || `Ошибка ${xhr.status}`
       reject(new ApiError(xhr.status, msg, typeof j?.detail === 'object' ? j.detail : null))
     }
-    xhr.onerror = xhr.ontimeout = () => reject(new ApiError(0, OFFLINE))
+    xhr.onerror = xhr.ontimeout = () => { noteNet(false); reject(new ApiError(0, OFFLINE)) }
     xhr.onabort = () => reject(new DOMException('Отменено', 'AbortError'))
     opts.signal?.addEventListener('abort', () => xhr.abort())
     xhr.send(form)

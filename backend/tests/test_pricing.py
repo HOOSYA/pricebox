@@ -72,7 +72,10 @@ def test_subcategories():
     assert category_path("rose", "роза стар розес NINA 50") == ("Стар Розес", "Роза эквадорская")
     assert category_path("rose", "роза терра Proud 50") == ("Терра", "Роза эквадорская")
     assert category_path("rose", "роза импорт Mix 50") == ("Импорт", "Роза эквадорская")
-    assert category_path("rose_spray", "роза кустовая жизель субати 60") == ("Роза кенийская", "Розы")
+    assert category_path("rose_spray", "роза кустовая жизель субати 60") == ("Субати", "Роза кенийская")
+    assert category_path("rose_spray", "роза кустовая микс голден тулип 60") == ("Голден Тулип", "Роза кенийская")
+    assert category_path("rose", "роза ред ленс Explorer 50") == ("Ред Ленс", "Роза кенийская")
+    assert category_path("rose", "роза кения белая 40") == ("Роза кенийская", "Розы")
     assert category_path("rose_spray", "роза голландия кустовая софи 70") == ("Голландская", "Роза кустовая")
     assert category_path("rose_spray", "роза кустовая Giselle 60") == ("Роза кустовая", None)
     assert category_path("rose_spray", "роза кустовая экуанрос Wink Allure 60") == ("Экуанрос", "Роза кустовая")
@@ -178,3 +181,20 @@ def test_generic_without_flowers():
     assert (p.title, p.stem_length_cm, p.species, p.price_unit) == ("Кабель ВВГ 3x2.5 100", None, None, "piece")
     p = _parse_item(raw("Саморез 4.2x75 200шт", "Крепёж", qty=None, ps=2.5))
     assert (p.pack_qty, p.price_unit, p.price_per_pack) == (200, "pack", 500.0)
+
+
+def test_own_group_and_new_species():
+    """«экзотика каланхое» под заголовком розы — не роза; ягоды и каллы — в свои категории."""
+    from app.modules.flowers.hooks import PARSE
+    from app.modules.flowers.names import category_path
+    assert PARSE.classify("экзотика каланхое", "роза экуанрос премиум экзотика каланхое")[0] == "kalanchoe"
+    assert PARSE.classify("экзотика подсолнух", "роза экуанрос премиум экзотика подсолнух")[0] == "sunflower"
+    assert category_path("calla", "каллы одесса 70") == ("Каллы", None)
+    for sp in ("hypericum", "ilex", "brassica", "moluccella", "skimmia", "bupleurum", "viburnum_berry"):
+        assert category_path(sp, "экзотика")[0] == "Экзотические цветы", sp
+
+
+def test_category_memory_key():
+    from app.catalog import catmemory
+    assert catmemory.key_of("rose", "explorer 50", None) == catmemory.key_of("rose", "explorer 70", None) == "rose|explorer"
+    assert catmemory.key_of(None, None, "экзотика каланхое 40 см") == "n|экзотика каланхое"
