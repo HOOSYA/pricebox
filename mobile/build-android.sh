@@ -10,6 +10,12 @@ VERSION_NAME=$(node -p "require('./package.json').version" 2>/dev/null || grep -
 # Номер сборки = 27 000 000 + минуты с 01.01.2026: растёт с каждой сборкой, больше первых сборок (26121901), влезает в int
 VERSION_CODE=${VERSION_CODE:-$(( 27000000 + ($(date +%s) - 1767225600) / 60 ))}
 
+# Push (Firebase): google-services.json из консоли Firebase кладётся рядом с ключом подписи. Без него приложение
+# собирается без push (сайт внутри это видит по отсутствию метки «fcm» в User-Agent и не вызывает Firebase).
+GS=${GOOGLE_SERVICES:-$KEYDIR/google-services.json}
+if [ -f "$GS" ]; then cp "$GS" android/app/google-services.json; FCM=1; echo "Push: Firebase подключён"
+else rm -f android/app/google-services.json; FCM=0; echo "Push: нет $GS — сборка без уведомлений"; fi
+
 docker build -q -t $IMAGE docker >/dev/null
 mkdir -p "$KEYDIR" dist
 if [ ! -f "$KEYDIR/release.jks" ]; then
@@ -22,10 +28,13 @@ if [ ! -f "$KEYDIR/release.jks" ]; then
 fi
 
 docker run --rm -v "$PWD":/m -v "$KEYDIR":/k:ro -v flowerdash-gradle:/root/.gradle -v flowerdash-android-sdk:/opt/android-sdk \
-  -e VERSION_NAME="$VERSION_NAME" -e VERSION_CODE="$VERSION_CODE" -e KEYSTORE_PROPS=/k/keystore.properties $IMAGE bash -c '
+  -e VERSION_NAME="$VERSION_NAME" -e VERSION_CODE="$VERSION_CODE" -e KEYSTORE_PROPS=/k/keystore.properties -e FCM="$FCM" $IMAGE bash -c '
   set -e
   npm ci --no-audit --no-fund --loglevel=error
   npx cap sync android >/dev/null
+  if [ "$FCM" = 1 ]; then node -e "
+    const f = \"android/app/src/main/assets/capacitor.config.json\", fs = require(\"fs\"), c = JSON.parse(fs.readFileSync(f));
+    c.android.appendUserAgent += \" fcm\"; fs.writeFileSync(f, JSON.stringify(c, null, 2))"; fi
   cd android && ./gradlew -q --no-daemon assembleRelease bundleRelease
 '
 cp android/app/build/outputs/apk/release/app-release.apk "dist/tsvetomania-opt-$VERSION_NAME.apk"

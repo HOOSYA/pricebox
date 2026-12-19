@@ -151,8 +151,15 @@ async def _claim(db: AsyncSession, tenant_id: int, key: str, recipient: str, kin
 
 async def _send(db: AsyncSession, entry: NotificationLog, text: str, markup: dict | None, bot: str = "client") -> bool:
     """Отправляет и фиксирует результат. True — нужно повторить позже (временная ошибка).
-    bot="staff" — сообщение сотруднику: через бота сотрудников, а если его нет — через клиентского."""
+    bot="staff" — сообщение сотруднику: через бота сотрудников, а если его нет — через клиентского;
+    дублируется push на его телефон (приложение) и сайт, если там включены уведомления."""
     if bot == "staff":
+        from app.notify import push
+
+        try:
+            await push.send_staff(db, entry.recipient, entry.dedup_key, text, push.url_from(markup))
+        except Exception:  # noqa: BLE001 — push не должен ломать Telegram
+            log.exception("push сотруднику %s не отправлен", entry.recipient)
         bot = "staff" if await tg.staff_enabled() else "client"
     elif bot != "max":
         bot = "client"

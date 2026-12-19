@@ -21,6 +21,7 @@ interface Integr {
   telegram: BotStatus
   telegram_staff: BotStatus
   can_store_tokens: boolean
+  fcm: { configured: boolean; project_id: string | null; client_email: string | null }
   smtp: { configured: boolean; builtin: boolean; from: string; relay: string | null
     dns: { domain: string; spf: string; dkim_name: string; dkim: string | null; dmarc_name: string; dmarc: string } | null }
 }
@@ -41,7 +42,7 @@ const canTouch = (role: string) => role === 'developer' ? isDev.value : role ===
 const can = (p: string) => hasPerm(me.value, p)
 const canAdmin = computed(() => can('staff'))
 
-const msg = reactive<Record<string, { ok?: string; err?: string }>>({ account: {}, ordering: {}, telegram: {}, recips: {}, mail: {}, staff: {}, access: {} })
+const msg = reactive<Record<string, { ok?: string; err?: string }>>({ account: {}, ordering: {}, telegram: {}, fcm: {}, recips: {}, mail: {}, staff: {}, access: {} })
 const busy = ref('')
 async function run(key: string, fn: () => Promise<unknown>, ok?: string) {
   busy.value = key; msg[key] = {}
@@ -99,6 +100,22 @@ const saveBot = (bot: 'client' | 'staff', token: string) => run('telegram', asyn
 const removeBot = (bot: 'client' | 'staff') => {
   if (!confirm(bot === 'staff' ? 'Отключить бота сотрудников? Уведомления пойдут через клиентского бота.' : 'Убрать токен клиентского бота из админки?')) return
   run('telegram', async () => { integ.value = await adminApi<Integr>(`/admin/integrations/bots/${bot}`, { method: 'DELETE' }) }, 'Бот отключён')
+}
+
+// ---------- push в приложение Android (Firebase): ключ сервисного аккаунта — только файлом, обратно не отдаётся
+const fcmFile = ref<HTMLInputElement | null>(null)
+async function uploadFcm(e: Event) {
+  const el = e.target as HTMLInputElement
+  const f = el.files?.[0]
+  el.value = ''
+  if (!f) return
+  const key = await f.text()
+  run('fcm', async () => { integ.value = await adminApi<Integr>('/admin/integrations/fcm', { method: 'PUT', body: { key } }) },
+    'Ключ сохранён — уведомления в приложении включены')
+}
+const removeFcm = () => {
+  if (!confirm('Отключить уведомления в приложении Android?')) return
+  run('fcm', async () => { integ.value = await adminApi<Integr>('/admin/integrations/fcm', { method: 'DELETE' }) }, 'Отключено')
 }
 
 // ---------- привязка своего Telegram через бота сотрудников
@@ -454,6 +471,33 @@ const initials = (s: Staff) => (s.account || s.name || s.email || '?').trim().sp
               <li>Общая группа: добавьте в неё бота сотрудников, ID — в «Оповещения»</li>
             </ol>
           </details>
+
+          <p class="mt-4 px-1 text-[11px] font-semibold uppercase tracking-wider muted">Уведомления в приложении</p>
+          <section class="card p-5 text-sm">
+            <div class="flex items-start gap-3">
+              <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl" :class="integ.fcm.configured ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' : 'bg-wine-50 text-wine-800 dark:bg-night-line dark:text-wine-100'"><Icon name="bell" :size="20" /></span>
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold">Android · Firebase</p>
+                <p v-if="integ.fcm.configured" class="mt-0.5 break-all muted">Проект {{ integ.fcm.project_id }} · {{ integ.fcm.client_email }}</p>
+                <p v-else class="mt-0.5 muted">Не подключено. Push в приложение (заказы, сообщения) приходят через Firebase Cloud Messaging.</p>
+              </div>
+            </div>
+            <div class="mt-4 flex flex-wrap gap-2">
+              <button class="btn-primary h-10 px-4" :disabled="busy === 'fcm' || !integ.can_store_tokens" @click="fcmFile?.click()">{{ integ.fcm.configured ? 'Заменить ключ' : 'Загрузить ключ (.json)' }}</button>
+              <button v-if="integ.fcm.configured" class="btn-ghost h-10 px-4" :disabled="busy === 'fcm'" @click="removeFcm">Отключить</button>
+              <input ref="fcmFile" type="file" accept="application/json,.json" class="hidden" @change="uploadFcm" />
+            </div>
+            <p v-if="msg.fcm.err" class="mt-3 font-medium text-red-700 dark:text-red-300">{{ msg.fcm.err }}</p>
+            <p v-if="msg.fcm.ok" class="mt-3 font-medium text-emerald-700 dark:text-emerald-400">{{ msg.fcm.ok }}</p>
+            <details class="group mt-3">
+              <summary class="flex cursor-pointer list-none items-center justify-between font-semibold">Где взять ключ<Icon name="chevron" :size="16" class="muted transition group-open:rotate-90" /></summary>
+              <ol class="mt-2 list-decimal space-y-1.5 pl-5">
+                <li>console.firebase.google.com → проект → Настройки проекта (шестерёнка)</li>
+                <li>«Сервисные аккаунты» → «Создать закрытый ключ» → скачается файл .json</li>
+                <li>Загрузите его кнопкой выше. Ключ хранится зашифрованным и обратно не показывается</li>
+              </ol>
+            </details>
+          </section>
 
           <p class="mt-4 px-1 text-[11px] font-semibold uppercase tracking-wider muted">Почта</p>
           <SmtpForm @changed="loadInteg().catch(() => {})" />

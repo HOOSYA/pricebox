@@ -4,6 +4,7 @@ import { api } from '@/api/client'
 import type { ChatMessage, Photo } from '@/api/types'
 import { dateTime } from '@/api/format'
 import Icon from '@/components/Icon.vue'
+import AttachButton from '@/components/AttachButton.vue'
 
 // Чат клиента и менеджера по заказу. staff — открыт из админки (свои сообщения справа у менеджера).
 // На телефоне при вводе чат разворачивается на весь экран, а поле ввода стоит прямо над клавиатурой
@@ -17,7 +18,6 @@ const busy = ref(false)
 const error = ref('')
 const box = ref<HTMLElement | null>(null)
 const input = ref<HTMLTextAreaElement | null>(null)
-const fileInput = ref<HTMLInputElement | null>(null)
 const pending = ref<(Photo & { local?: string })[]>([])
 const uploading = ref(0)
 const viewer = ref<string | null>(null)
@@ -53,9 +53,8 @@ async function send() {
   } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
 }
 
-async function pick(e: Event) {
-  const files = Array.from((e.target as HTMLInputElement).files ?? []).slice(0, MAX_PHOTOS - pending.value.length)
-  ;(e.target as HTMLInputElement).value = ''
+async function pick(all: File[]) {
+  const files = all.slice(0, MAX_PHOTOS - pending.value.length)
   error.value = ''
   for (const f of files) {
     if (f.size > 15 * 1024 * 1024) { error.value = 'Фото больше 15 МБ'; continue }
@@ -72,7 +71,9 @@ function grow() {
   const el = input.value
   if (!el) return
   el.style.height = 'auto'
-  el.style.height = Math.min(el.scrollHeight, 132) + 'px'
+  const max = Math.max(132, Math.round((window.visualViewport?.height ?? innerHeight) * 0.4))
+  el.style.height = Math.min(el.scrollHeight + 2, max) + 'px'
+  el.style.overflowY = el.scrollHeight + 2 > max ? 'auto' : 'hidden'
 }
 
 // Полноэкранный режим на телефоне
@@ -156,11 +157,9 @@ defineExpose({ open })
         <div v-for="n in uploading" :key="'u' + n" class="grid h-16 w-16 shrink-0 animate-pulse place-items-center rounded-xl bg-wine-50 text-wine-400 dark:bg-night-line"><Icon name="camera" :size="20" /></div>
       </div>
       <div class="flex items-end gap-2">
-        <button type="button" class="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-wine-50 text-wine-800 disabled:opacity-40 dark:bg-night-line dark:text-wine-100"
-          :disabled="pending.length + uploading >= MAX_PHOTOS" aria-label="Приложить фото" @mousedown.prevent @click="fileInput?.click()"><Icon name="camera" :size="20" /></button>
-        <input ref="fileInput" type="file" accept="image/*" multiple class="hidden" @change="pick" />
+        <AttachButton :disabled="pending.length + uploading >= MAX_PHOTOS" @files="pick" />
         <textarea ref="input" v-model="text" rows="1" maxlength="2000" enterkeyhint="send"
-          class="input min-h-11 flex-1 resize-none py-2.5 leading-snug" :placeholder="staff ? 'Ответ клиенту' : 'Сообщение менеджеру'"
+          class="input h-11 min-h-11 flex-1 resize-none overflow-hidden py-2.5 leading-snug" :placeholder="staff ? 'Ответ клиенту' : 'Сообщение менеджеру'"
           @focus="open" @input="grow" @keydown.enter.exact="(e) => { if (!mobile()) { e.preventDefault(); send() } }" />
         <button class="btn-primary h-11 w-11 shrink-0 p-0" :disabled="!canSend" aria-label="Отправить" @mousedown.prevent><Icon name="send" :size="18" /></button>
       </div>

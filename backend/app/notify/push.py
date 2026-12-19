@@ -27,6 +27,7 @@ from app.core import integrations
 from app.core.config import settings
 from app.core.deps import DB, CurrentTenant, OptCustomer, get_redis
 from app.models import PushSubscription, Tenant
+from app.notify import fcm
 
 log = logging.getLogger("push")
 router = APIRouter(prefix="/api/push", tags=["push"])
@@ -114,32 +115,56 @@ async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_htm
     if not await get_redis().set(f"push:{key}", 1, nx=True, ex=7 * 86400):
         return 0
     tenant = await db.get(Tenant, tenant_id)
-    keys = vapid(tenant)
-    if not keys:
-        return 0
-    priv, pub = keys
     lines = plain(text_html).split("\n", 1)
     data = {"title": lines[0][:120] or tenant.title, "body": (lines[1].strip() if len(lines) > 1 else "")[:400],
             "url": url or "/", "tag": key.split(":")[0] + ":" + str(customer_id)}
     sent = 0
-    async with httpx.AsyncClient(timeout=10) as client:
-        for s in subs:
-            try:
-                code = await _post(client, s, priv, pub, data)
-            except Exception as e:  # noqa: BLE001
-                log.info("push не отправлен: %s", e)
-                s.failed += 1
-                continue
-            if code in (404, 410):  # подписку отозвали — забываем устройство
+    native = [s for s in subs if s.endpoint.startswith(fcm.PREFIX)]
+    web = [s for s in subs if not s.endpoint.startswith(fcm.PREFIX)]
+    if native:  # приложение Android
+        try:
+            n, gone, bad = await fcm.send(native, data)
+            sent += n
+            for s in gone:
                 await db.delete(s)
-            elif code >= 400:
+            for s in bad:
                 s.failed += 1
-                log.info("push: ответ %s", code)
-            else:
-                sent += 1
-                s.failed = 0
+        except Exception as e:  # noqa: BLE001
+            log.info("fcm: %s", e)
+    keys = vapid(tenant) if web else None
+    if keys:
+        priv, pub = keys
+        async with httpx.AsyncClient(timeout=10) as client:
+            for s in web:
+                try:
+                    code = await _post(client, s, priv, pub, data)
+                except Exception as e:  # noqa: BLE001
+                    log.info("push не отправлен: %s", e)
+                    s.failed += 1
+                    continue
+                if code in (404, 410):  # подписку отозвали — забываем устройство
+                    await db.delete(s)
+                elif code >= 400:
+                    s.failed += 1
+                    log.info("push: ответ %s", code)
+                else:
+                    sent += 1
+                    s.failed = 0
     await db.commit()
     return sent
+
+
+async def send_staff(db, telegram_id: str, key: str, text_html: str, url: str | None = None) -> int:
+    """Push сотруднику (уведомление, которое ушло ему в Telegram): на устройства его аккаунта — приложение и сайт."""
+    from app.models import StaffUser
+
+    if not str(telegram_id).isdigit():
+        return 0  # общий чат/группа из настроек — не сотрудник
+    st = (await db.execute(select(StaffUser).where(StaffUser.telegram_id == int(telegram_id),
+                                                   StaffUser.is_active.is_(True)))).scalars().first()
+    if not st or not st.customer_id:
+        return 0
+    return await send_customer(db, st.tenant_id, st.customer_id, f"staff:{key}", text_html, url)
 
 
 def url_from(markup: dict | None) -> str | None:
@@ -189,6 +214,35 @@ async def subscribe(body: SubIn, db: DB, tenant: CurrentTenant, customer: OptCus
     # не больше MAX_PER_CUSTOMER устройств: старые подписки вытесняются
     ids = (await db.execute(select(PushSubscription.id).where(PushSubscription.customer_id == customer.id)
                             .order_by(PushSubscription.id.desc()).offset(MAX_PER_CUSTOMER - 1))).scalars().all()
+    if ids:
+        await db.execute(delete(PushSubscription).where(PushSubscription.id.in_(ids)))
+    await db.commit()
+    return {"ok": True}
+
+
+class NativeIn(BaseModel):
+    token: str = Field(min_length=20, max_length=1000, pattern=r"^[A-Za-z0-9_:\-]+$")
+    platform: str = Field(default="android", max_length=20)
+
+
+@router.post("/native")
+async def native(body: NativeIn, db: DB, tenant: CurrentTenant, customer: OptCustomer):
+    """Токен устройства из приложения (Firebase). Уведомления приходят на аккаунт, в который вошли в приложении."""
+    if not customer:
+        raise HTTPException(401, "Войдите, чтобы получать уведомления")
+    endpoint = fcm.PREFIX + body.token
+    old = (await db.execute(select(PushSubscription).where(PushSubscription.endpoint == endpoint))).scalar_one_or_none()
+    if old and old.customer_id == customer.id:
+        old.failed = 0
+        await db.commit()
+        return {"ok": True}
+    if old:
+        await db.delete(old)
+        await db.flush()
+    db.add(PushSubscription(tenant_id=tenant.id, customer_id=customer.id, endpoint=endpoint, p256dh="", auth="",
+                            user_agent=f"app:{body.platform}"))
+    ids = (await db.execute(select(PushSubscription.id).where(PushSubscription.customer_id == customer.id)
+                            .order_by(PushSubscription.id.desc()).offset(MAX_PER_CUSTOMER))).scalars().all()
     if ids:
         await db.execute(delete(PushSubscription).where(PushSubscription.id.in_(ids)))
     await db.commit()

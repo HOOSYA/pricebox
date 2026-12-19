@@ -3,6 +3,7 @@
 Токены ботов вводят в админке: хранятся в БД зашифрованными и наружу не отдаются.
 Прокси и почтовые реквизиты — только на сервере (.env).
 """
+import json
 import logging
 import os
 from typing import Literal
@@ -106,6 +107,7 @@ async def status(staff: DevStaff):
         "telegram": await _tg_status(cfg, "client", stored),
         "telegram_staff": await _tg_status(cfg, "staff", stored),
         "can_store_tokens": bool(settings.secrets_key),
+        "fcm": await _fcm_status(),
         "smtp": {
             "configured": cfg.email, "builtin": builtin, "from": cfg.smtp_from,
             "relay": os.environ.get("MAIL_RELAYHOST") or None,
@@ -177,6 +179,50 @@ async def delete_bot(bot: Literal["client", "staff"], request: Request, db: DB, 
     if bots.pop(bot, None) is not None:
         tenant.settings = {**(tenant.settings or {}), "bots": bots}
         await audit(db, tenant.id, staff.id, "settings.bot_removed", "tenant", tenant.id, {"bot": bot}, request)
+        await db.commit()
+        integrations.invalidate()
+    return await status(staff)
+
+
+async def _fcm_status() -> dict:
+    from app.notify import fcm
+
+    acc = await fcm.account()
+    return {"configured": bool(acc), "project_id": acc["project_id"] if acc else None,
+            "client_email": acc["client_email"] if acc else None}
+
+
+class FcmIn(BaseModel):
+    key: str = Field(min_length=100, max_length=20000)
+
+
+@router.put("/fcm", dependencies=[rate_limit("fcm-key", 10, 300)])
+async def set_fcm(body: FcmIn, request: Request, db: DB, tenant: CurrentTenant, staff: DevStaff):
+    """Ключ сервисного аккаунта Firebase для push в приложение Android. Хранится зашифрованным, обратно не отдаётся."""
+    from app.notify import fcm
+
+    if not settings.secrets_key:
+        raise HTTPException(422, "На сервере не задан SECRETS_KEY — ключ сохранить нельзя")
+    if tenant.slug != settings.default_tenant:
+        raise HTTPException(422, "Уведомления в приложении настраиваются в основном магазине")
+    try:
+        acc = fcm.parse_account(body.key)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    tenant.settings = {**(tenant.settings or {}), "fcm": {"key": integrations.encrypt(json.dumps(acc)),
+                                                          "project_id": acc["project_id"]}}
+    await audit(db, tenant.id, staff.id, "settings.fcm", "tenant", tenant.id, {"project_id": acc["project_id"]}, request)
+    await db.commit()
+    integrations.invalidate()
+    return await status(staff)
+
+
+@router.delete("/fcm")
+async def delete_fcm(request: Request, db: DB, tenant: CurrentTenant, staff: DevStaff):
+    st = dict(tenant.settings or {})
+    if st.pop("fcm", None) is not None:
+        tenant.settings = st
+        await audit(db, tenant.id, staff.id, "settings.fcm_removed", "tenant", tenant.id, {}, request)
         await db.commit()
         integrations.invalidate()
     return await status(staff)

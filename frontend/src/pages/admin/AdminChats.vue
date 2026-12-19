@@ -136,7 +136,7 @@ const current = computed(() => list.value.find((c) => c.customer.id === cid.valu
       </section>
 
       <!-- Переписка -->
-      <section v-if="cid" class="fixed inset-0 z-50 flex min-h-0 flex-col bg-cream dark:bg-night lg:static lg:z-auto">
+      <section v-if="cid" class="vv-fit fixed inset-0 z-50 flex min-h-0 flex-col bg-cream dark:bg-night lg:static lg:z-auto">
         <header class="flex shrink-0 items-center gap-3 border-b border-wine-100 bg-white/80 px-3 py-2.5 backdrop-blur dark:border-night-line dark:bg-night-card/80 sm:px-5" :style="{ paddingTop: 'max(var(--safe-top), 10px)' }">
           <button type="button" class="grid h-10 w-10 shrink-0 place-items-center rounded-full hover:bg-wine-50 dark:hover:bg-night-line lg:hidden" aria-label="К списку" @click="router.push('/admin/chats')"><Icon name="back" /></button>
           <span class="hidden h-10 w-10 shrink-0 place-items-center rounded-full text-sm font-bold sm:grid" :class="avatarCls(cid)">{{ initials(detail?.customer.name ?? current?.customer.name ?? null) }}</span>

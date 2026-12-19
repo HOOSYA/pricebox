@@ -10,6 +10,14 @@ type Plugins = {
   SplashScreen?: { hide: () => Promise<void> }
   Filesystem?: { writeFile: (o: { path: string; data: string; directory: string }) => Promise<{ uri: string }> }
   Share?: { share: (o: { title?: string; url?: string; dialogTitle?: string }) => Promise<void> }
+  PushNotifications?: {
+    checkPermissions: () => Promise<{ receive: string }>
+    requestPermissions: () => Promise<{ receive: string }>
+    register: () => Promise<void>
+    unregister: () => Promise<void>
+    createChannel: (o: { id: string; name: string; description?: string; importance?: number; visibility?: number; vibration?: boolean; lights?: boolean; lightColor?: string }) => Promise<void>
+    addListener: (e: string, cb: (d: any) => void) => Promise<Listener>
+  }
 }
 type Cap = { isNativePlatform?: () => boolean; getPlatform?: () => string; Plugins: Plugins }
 const cap = (): Cap | undefined => (window as unknown as { Capacitor?: Cap }).Capacitor
@@ -55,6 +63,7 @@ export function initNative(router: Router) {
   new MutationObserver(syncStatusBar).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   plugins().SplashScreen?.hide().catch(() => {})
   installExternalLinks(router)
+  initNativePush(router)
 
   const app = plugins().App
   if (!app) return
@@ -109,4 +118,99 @@ function installExternalLinks(router: Router) {
     e.preventDefault()
     go(u.href)
   })
+}
+
+// ---------------- Push в приложении (Firebase) ----------------
+// Firebase встраивается в сборку, только если при сборке был google-services.json — тогда оболочка добавляет «fcm»
+// в User-Agent. Без него вызов register() уронил бы приложение, поэтому без метки push в приложении не включаем.
+const FCM_TOKEN = 'fcm-token'
+const FCM_OFF = 'fcm-off'  // клиент сам выключил уведомления в профиле
+export const nativePushAvailable = () => isNativeApp() && !!plugins().PushNotifications && /\bfcm\b/.test(navigator.userAgent)
+export const nativePushToken = () => localStorage.getItem(FCM_TOKEN)
+let tokenWaiters: ((t: string | null) => void)[] = []
+let synced = ''
+
+/** Отправить токен устройства на сервер — уведомления приходят на аккаунт, в который вошли в приложении. */
+export async function syncNativePush(force = false) {
+  const tok = nativePushToken()
+  const auth = localStorage.getItem('auth_token')
+  if (!tok || !auth || localStorage.getItem(FCM_OFF)) return
+  const key = tok + auth
+  if (synced === key && !force) return
+  synced = key
+  const r = await fetch('/api/push/native', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth}` },
+    body: JSON.stringify({ token: tok, platform: nativePlatform() ?? 'android' }) }).catch(() => null)
+  if (!r?.ok) synced = ''
+}
+
+/** Разрешение и регистрация устройства. → токен или null (запрещено / ошибка). */
+export async function nativePushEnable(): Promise<string | null> {
+  const pn = plugins().PushNotifications
+  if (!pn || !nativePushAvailable()) return null
+  let perm = (await pn.checkPermissions()).receive
+  if (perm !== 'granted' && perm !== 'denied') perm = (await pn.requestPermissions()).receive
+  if (perm !== 'granted') return null
+  localStorage.removeItem(FCM_OFF)
+  const got = new Promise<string | null>((res) => { tokenWaiters.push(res); setTimeout(() => res(nativePushToken()), 15000) })
+  await pn.register()
+  const t = await got
+  if (t) await syncNativePush(true)
+  return t
+}
+
+export async function nativePushDisable() {
+  const tok = nativePushToken()
+  localStorage.setItem(FCM_OFF, '1')
+  synced = ''
+  const auth = localStorage.getItem('auth_token')
+  if (tok && auth) {
+    await fetch('/api/push/unsubscribe', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth}` },
+      body: JSON.stringify({ endpoint: 'fcm:' + tok }) }).catch(() => {})
+  }
+}
+
+export async function nativePushState(): Promise<'on' | 'off' | 'denied'> {
+  const pn = plugins().PushNotifications
+  if (!pn) return 'off'
+  const perm = (await pn.checkPermissions()).receive
+  if (perm === 'denied') return 'denied'
+  return perm === 'granted' && nativePushToken() && !localStorage.getItem(FCM_OFF) ? 'on' : 'off'
+}
+
+function initNativePush(router: Router) {
+  const pn = plugins().PushNotifications
+  if (!pn || !nativePushAvailable()) return
+  pn.createChannel({ id: 'orders', name: 'Заказы и сообщения', description: 'Статусы заказов, ответы менеджера, новые заказы',
+    importance: 5, visibility: 1, vibration: true, lights: true, lightColor: '#7A1230' }).catch(() => {})
+  pn.addListener('registration', ({ value }: { value: string }) => {
+    localStorage.setItem(FCM_TOKEN, value)
+    tokenWaiters.forEach((w) => w(value)); tokenWaiters = []
+    syncNativePush().catch(() => {})
+  })
+  pn.addListener('registrationError', () => { tokenWaiters.forEach((w) => w(null)); tokenWaiters = [] })
+  // Нажали на уведомление — открыть заказ / чат
+  pn.addListener('pushNotificationActionPerformed', (a: { notification?: { data?: { url?: string } } }) => {
+    const url = a?.notification?.data?.url
+    if (!url) return
+    try {
+      const u = new URL(url, location.href)
+      if (u.host === location.host) router.push(u.pathname + u.search + u.hash)
+    } catch { /* битая ссылка */ }
+  })
+  // Пришло, пока приложение открыто: данные страниц и так обновляются сами — только лёгкая вибрация
+  pn.addListener('pushNotificationReceived', () => nativeHaptic('light'))
+  // Вход выполнен — регистрируем устройство (первый раз Android спросит разрешение), выход/смена аккаунта — заново
+  const tick = () => {
+    if (!localStorage.getItem('auth_token') || localStorage.getItem(FCM_OFF)) return
+    pn.checkPermissions().then(({ receive }) => {
+      if (receive === 'granted') { if (nativePushToken()) syncNativePush().catch(() => {}); else pn.register().catch(() => {}) }
+      else if (receive !== 'denied' && !localStorage.getItem('fcm-asked')) {
+        localStorage.setItem('fcm-asked', '1')
+        nativePushEnable().catch(() => {})
+      }
+    }).catch(() => {})
+  }
+  // токен мог смениться — при каждом запуске регистрируемся заново (если разрешено)
+  pn.checkPermissions().then(({ receive }) => { if (receive === 'granted' && !localStorage.getItem(FCM_OFF)) pn.register().catch(() => {}) }).catch(() => {})
+  router.afterEach(() => setTimeout(tick, 1500))
 }

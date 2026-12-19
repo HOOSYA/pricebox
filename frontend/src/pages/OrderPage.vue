@@ -76,6 +76,7 @@ const claimUploading = ref(0)
 const claimBusy = ref(false)
 const claimError = ref('')
 const claimFile = ref<HTMLInputElement | null>(null)
+const claimCam = ref<HTMLInputElement | null>(null)
 async function claimPick(e: Event) {
   const files = Array.from((e.target as HTMLInputElement).files ?? []).slice(0, 6 - claimPhotos.value.length)
   ;(e.target as HTMLInputElement).value = ''
@@ -281,9 +282,16 @@ async function cancel() {
             <button type="button" class="absolute -right-1.5 -top-1.5 grid h-6 w-6 place-items-center rounded-full bg-ink text-white" aria-label="Убрать фото" @click="claimPhotos.splice(i, 1)"><Icon name="x" :size="12" /></button>
           </div>
           <div v-for="n in claimUploading" :key="'u' + n" class="grid h-20 w-20 animate-pulse place-items-center rounded-2xl bg-wine-50 text-wine-400 dark:bg-night-line"><Icon name="camera" /></div>
-          <button v-if="claimPhotos.length + claimUploading < 6" type="button" class="grid h-20 w-20 place-items-center rounded-2xl border-2 border-dashed border-wine-200 text-wine-500 dark:border-night-line" aria-label="Добавить фото" @click="claimFile?.click()">
-            <Icon name="camera" :size="24" />
-          </button>
+          <template v-if="claimPhotos.length + claimUploading < 6">
+            <button type="button" class="flex h-20 w-20 flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-wine-200 text-wine-600 dark:border-night-line dark:text-wine-200" @click="claimCam?.click()">
+              <Icon name="camera" :size="22" /><span class="text-[11px] font-semibold">Камера</span>
+            </button>
+            <button type="button" class="flex h-20 w-20 flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-wine-200 text-wine-600 dark:border-night-line dark:text-wine-200" @click="claimFile?.click()">
+              <Icon name="image" :size="22" /><span class="text-[11px] font-semibold">Галерея</span>
+            </button>
+          </template>
+          <!-- Камера и галерея — разные поля: на Android 14+ поле без capture открывает только галерею -->
+          <input ref="claimCam" type="file" accept="image/*" capture="environment" class="hidden" @change="claimPick" />
           <input ref="claimFile" type="file" accept="image/*" multiple class="hidden" @change="claimPick" />
         </div>
         <p v-if="claimError" class="mt-3 text-sm text-red-600">{{ claimError }}</p>

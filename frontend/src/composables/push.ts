@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { api } from '@/api/client'
-import { isNativeApp } from './native'
+import { isNativeApp, nativePushAvailable, nativePushDisable, nativePushEnable, nativePushState } from './native'
 
 /** Push-уведомления на это устройство (сайт или установленное приложение). */
 export type PushState = 'unsupported' | 'ios-install' | 'denied' | 'off' | 'on'
@@ -25,6 +25,7 @@ async function registration(): Promise<ServiceWorkerRegistration | null> {
 }
 
 export async function refreshPush() {
+  if (nativePushAvailable()) { state.value = await nativePushState(); return }
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
     // iPhone: push работает только у сайта, добавленного на экран «Домой»
     state.value = isIOS() && !isStandalone() ? 'ios-install' : 'unsupported'
@@ -38,6 +39,15 @@ export async function refreshPush() {
 
 export async function enablePush() {
   busy.value = true; error.value = ''
+  if (nativePushAvailable()) {
+    try {
+      const t = await nativePushEnable()
+      state.value = t ? 'on' : await nativePushState()
+      if (!t && state.value !== 'denied') error.value = 'Не удалось включить уведомления — попробуйте ещё раз'
+      if (t) api('/push/test', { method: 'POST' }).catch(() => {})
+    } catch (e) { error.value = (e as Error).message || 'Не удалось включить уведомления' } finally { busy.value = false }
+    return
+  }
   try {
     const perm = await Notification.requestPermission()
     if (perm !== 'granted') { state.value = perm === 'denied' ? 'denied' : 'off'; return }
@@ -60,6 +70,10 @@ export async function enablePush() {
 
 export async function disablePush() {
   busy.value = true; error.value = ''
+  if (nativePushAvailable()) {
+    try { await nativePushDisable(); state.value = 'off' } finally { busy.value = false }
+    return
+  }
   try {
     const sub = await (await registration())?.pushManager.getSubscription()
     if (sub) {

@@ -28,6 +28,13 @@ html.kb-open { --nav-h: 0px; }
 }
 html.kb-open .hide-on-kb, html.chat-full .hide-on-kb { display: none !important; }
 html.chat-full, html.chat-full body, html.sheet-open, html.sheet-open body { overflow: hidden; }
+/* Экраны чата на телефоне держатся за видимую область (над клавиатурой): Chrome на Android при открытой
+   клавиатуре не уменьшает 100dvh/inset-0 — поле ввода оказывалось под клавиатурой. --vvh/--vvt — keyboard.ts */
+@media (max-width: 1023.98px) {
+  .vv-fit { top: var(--vvt, 0px) !important; bottom: auto !important; height: var(--vvh, 100dvh) !important; }
+  .chat-screen { position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: calc(var(--vvh, 100dvh) - var(--nav-h) - var(--safe-bottom)); }
+  html.kb-open .chat-screen { height: var(--vvh, 100dvh); }
+}
 /* Свой крестик очистки есть — системный убираем */
 input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
 

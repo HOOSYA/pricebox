@@ -18,7 +18,7 @@ onBeforeUnmount(() => { document.documentElement.classList.remove('sheet-open');
   <Teleport to="body">
     <Transition name="so-fade"><div v-if="open" class="fixed inset-0 z-[60] bg-wine-950/30 backdrop-blur-[2px]" @click="emit('close')" /></Transition>
     <Transition name="so-slide">
-      <aside v-if="open" class="fixed inset-y-0 right-0 z-[61] flex w-full flex-col bg-cream shadow-lift dark:bg-night sm:rounded-l-3xl"
+      <aside v-if="open" class="vv-fit fixed inset-y-0 right-0 z-[61] flex w-full flex-col bg-cream shadow-lift dark:bg-night sm:rounded-l-3xl"
         :style="{ maxWidth: width || '480px' }" role="dialog" :aria-label="title">
         <header class="flex shrink-0 items-center gap-3 border-b border-wine-100 px-4 py-3 dark:border-night-line sm:px-5" :style="{ paddingTop: 'max(var(--safe-top), 12px)' }">
           <div class="min-w-0 flex-1">

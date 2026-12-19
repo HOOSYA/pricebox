@@ -9,7 +9,8 @@ import Icon from '@/components/Icon.vue'
 interface Reply { title: string; text: string }
 interface Data { shared: Reply[]; mine: Reply[]; can_edit_shared: boolean }
 
-const props = defineProps<{ clientName?: string | null }>()
+// bare — без своей кнопки (открывают снаружи через show(), например из меню «+» у поля ввода)
+const props = defineProps<{ clientName?: string | null; bare?: boolean }>()
 const emit = defineEmits<{ pick: [text: string] }>()
 const open = ref(false)
 const data = ref<Data | null>(null)
@@ -55,7 +56,7 @@ defineExpose({ show })
 </script>
 
 <template>
-  <button type="button" class="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-wine-50 text-wine-800 transition hover:bg-wine-100 dark:bg-night-line dark:text-wine-100"
+  <button v-if="!bare" type="button" class="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-wine-50 text-wine-800 transition hover:bg-wine-100 dark:bg-night-line dark:text-wine-100"
     aria-label="Быстрые ответы" title="Быстрые ответы" @mousedown.prevent @click="show"><Icon name="bolt" :size="20" /></button>
 
   <BottomSheet :open="open" title="Быстрые ответы" @close="open = false">

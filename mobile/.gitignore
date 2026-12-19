@@ -8,3 +8,4 @@ android/app/release/
 *.jks
 keystore.properties
 dist/
+android/app/google-services.json
