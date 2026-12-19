@@ -82,6 +82,13 @@ const setPreorder = (on: boolean) => call(() => adminApi<P>(`/admin/catalog/prod
 const setHidden = (h: boolean) => call(() => adminApi<P>(`/admin/catalog/products/${props.id}`, { method: 'PATCH', body: { hidden: h } }), h ? 'Карточка скрыта из каталога' : 'Карточка снова видна')
 const unlock = (f: string) => call(() => adminApi<P>(`/admin/catalog/products/${props.id}`, { method: 'PATCH', body: { unlock: [f] } }), 'Поле снова обновляется из прайса')
 function addAlias() { const v = aliasInput.value.trim(); if (v && !form.aliases.includes(v)) form.aliases.push(v); aliasInput.value = '' }
+function addCat(e: Event) {
+  const el = e.target as HTMLSelectElement
+  const id = Number(el.value)
+  if (id && !form.category_ids.includes(id)) form.category_ids.push(id)
+  el.value = ''
+}
+const catPath = (id: number) => catTree.value.find((x) => x.c.id === id)?.path.join(' › ') ?? '…'
 function toggleCat(id: number) { const i = form.category_ids.indexOf(id); i >= 0 ? form.category_ids.splice(i, 1) : form.category_ids.push(id) }
 const catTree = computed(() => flatten(cats.value))
 const LOCK_LABEL = computed<Record<string, string>>(() => ({ title: 'название', kind: vocab.value.kind.toLowerCase(),
@@ -148,7 +155,7 @@ const UNIT = computed(() => vocab.value.units)
         <!-- Фото -->
         <section class="card p-5">
           <div class="flex flex-wrap items-start justify-between gap-3">
-            <div class="min-w-0 flex-1"><p class="font-semibold">Фотографии</p><p class="text-xs muted">Кадрируются в 4:5, сжимаются в WebP. Первое своё фото заменяет фото вида.</p></div>
+            <div class="min-w-0 flex-1"><p class="font-semibold">Фотографии</p><p class="text-xs muted max-sm:hidden">Кадрируются в 4:5, сжимаются в WebP. Первое своё фото заменяет фото вида.</p></div>
             <div class="flex w-full gap-2 sm:w-auto">
               <!-- На телефоне «Снять фото» сразу открывает камеру -->
               <button class="btn-primary h-11 flex-1 whitespace-nowrap px-3 text-sm sm:hidden" :disabled="busy" @click="picker?.camera()"><Icon name="camera" :size="16" />Снять фото</button>
@@ -203,26 +210,38 @@ const UNIT = computed(() => vocab.value.units)
         <form class="card space-y-4 p-5" @submit.prevent="save">
           <p class="font-semibold">Карточка</p>
           <label class="block"><span class="mb-1 block text-xs font-medium muted">Название в каталоге</span><input v-model="form.title" class="input" required maxlength="300" /></label>
-          <div class="grid gap-3 sm:grid-cols-2">
+          <div class="grid grid-cols-2 items-end gap-3">
             <label class="block"><span class="mb-1 block text-xs font-medium muted">{{ vocab.kind }}</span><input v-model="form.kind" class="input" :placeholder="vocab.kind_hint" /></label>
             <label class="block"><span class="mb-1 block text-xs font-medium muted">{{ vocab.variety }}</span><input v-model="form.variety" class="input" :placeholder="vocab.variety_hint" /></label>
             <label class="block"><span class="mb-1 block text-xs font-medium muted">Страна</span><input v-model="form.country" class="input" :placeholder="vocab.country_hint" /></label>
             <label class="block"><span class="mb-1 block text-xs font-medium muted">Цвет</span><input v-model="form.color" class="input" placeholder="" /></label>
             <label v-if="vocab.length" class="block"><span class="mb-1 block text-xs font-medium muted">{{ vocab.length }}, см</span><input v-model="form.stem_length_cm" type="number" min="0" class="input" /></label>
             <label class="block"><span class="mb-1 block text-xs font-medium muted">{{ vocab.pack_qty }}</span><input v-model="form.pack_qty" type="number" min="0" class="input" /></label>
-            <label class="block sm:col-span-2"><span class="mb-1 block text-xs font-medium muted">Единица продажи</span>
+            <label class="col-span-2 block"><span class="mb-1 block text-xs font-medium muted">Единица продажи</span>
               <select v-model="form.price_unit" class="input"><option v-for="(l, k) in UNIT" :key="k" :value="k">{{ l }}</option></select></label>
           </div>
 
           <div>
-            <p class="mb-1.5 text-xs font-medium muted">Категории (первая — основная)</p>
+            <p class="mb-1.5 text-xs font-medium muted">Категории</p>
+            <!-- только выбранные (первая — основная) и «Добавить»: весь список категорий — в выпадающем меню -->
             <div class="flex flex-wrap gap-1.5">
-              <button v-for="x in catTree" :key="x.c.id" type="button" class="chip h-8 px-3 text-xs" :class="form.category_ids.includes(x.c.id) ? 'chip-active' : ''" @click="toggleCat(x.c.id)">{{ x.path.join(' › ') }}</button>
+              <span v-for="(id, i) in form.category_ids" :key="id" class="inline-flex h-8 max-w-full items-center gap-1 rounded-full py-1 pl-3 pr-1 text-xs"
+                :class="i === 0 ? 'bg-wine-700 text-white dark:bg-wine-600' : 'bg-wine-50 dark:bg-night-line'">
+                <span class="truncate">{{ catPath(id) }}</span><span v-if="i === 0 && form.category_ids.length > 1" class="shrink-0 opacity-75">· основная</span>
+                <button type="button" class="grid h-6 w-6 shrink-0 place-items-center rounded-full hover:bg-black/10" :aria-label="`Убрать «${catPath(id)}»`" @click="toggleCat(id)"><Icon name="x" :size="12" /></button>
+              </span>
+              <label class="relative inline-flex h-8 items-center gap-1 rounded-full border border-dashed border-wine-200 px-3 text-xs font-semibold text-wine-700 dark:border-night-line dark:text-wine-300">
+                <Icon name="plus" :size="14" />{{ form.category_ids.length ? 'Ещё категория' : 'Выбрать категорию' }}
+                <select class="absolute inset-0 cursor-pointer opacity-0" aria-label="Добавить категорию" :value="''" @change="addCat($event)">
+                  <option value="" disabled>Добавить категорию</option>
+                  <option v-for="x in catTree.filter((y) => !form.category_ids.includes(y.c.id))" :key="x.c.id" :value="x.c.id">{{ x.path.join(' › ') }}</option>
+                </select>
+              </label>
             </div>
           </div>
 
           <div>
-            <p class="mb-1.5 text-xs font-medium muted">Альтернативные названия — помогают поиску и сопоставлению с прайсом</p>
+            <p class="mb-1.5 text-xs font-medium muted">Другие названия<span class="max-sm:hidden"> — помогают поиску и сопоставлению с прайсом</span></p>
             <div class="flex flex-wrap gap-1.5">
               <span v-for="(a, i) in form.aliases" :key="a" class="inline-flex items-center gap-1 rounded-full bg-wine-50 py-1 pl-3 pr-1 text-xs dark:bg-night-line">{{ a }}
                 <button type="button" class="grid h-5 w-5 place-items-center rounded-full hover:bg-white dark:hover:bg-night-card" aria-label="Убрать" @click="form.aliases.splice(i, 1)"><Icon name="x" :size="12" /></button></span>
@@ -242,10 +261,10 @@ const UNIT = computed(() => vocab.value.units)
 
           <label class="block"><span class="mb-1 block text-xs font-medium muted">Описание</span>
             <textarea v-model="form.description" class="input h-28 resize-y py-3" maxlength="4000" placeholder="Необязательно: стойкость, особенности, для каких букетов" /></label>
-          <div class="flex flex-wrap gap-2">
-            <button class="btn-primary" :disabled="busy">Сохранить</button>
-            <button v-if="!p.hidden" type="button" class="btn-ghost" :disabled="busy" @click="setHidden(true)">Скрыть из каталога</button>
-            <button v-else type="button" class="btn-ghost" :disabled="busy" @click="setHidden(false)">Показывать в каталоге</button>
+          <div class="flex gap-2">
+            <button class="btn-primary max-sm:flex-1" :disabled="busy">Сохранить</button>
+            <button v-if="!p.hidden" type="button" class="btn-ghost max-sm:flex-1" :disabled="busy" @click="setHidden(true)">Скрыть<span class="max-sm:hidden"> из каталога</span></button>
+            <button v-else type="button" class="btn-ghost max-sm:flex-1" :disabled="busy" @click="setHidden(false)">Показывать<span class="max-sm:hidden"> в каталоге</span></button>
           </div>
           <label v-if="info.has('preorder')" class="flex cursor-pointer items-center justify-between gap-3 rounded-2xl bg-wine-50/60 px-4 py-3 dark:bg-night-line/60">
             <span class="min-w-0"><span class="block text-sm font-medium">Показывать в предзаказе</span>

@@ -9,6 +9,7 @@ import PhotoFromCard from '@/components/admin/PhotoFromCard.vue'
 import PhotoPicker from '@/components/admin/PhotoPicker.vue'
 import { money } from '@/api/format'
 import Icon from '@/components/Icon.vue'
+import BottomSheet from '@/components/BottomSheet.vue'
 
 interface Img { id: number; thumb: string; card: string; placeholder: boolean }
 interface Row {
@@ -128,43 +129,47 @@ async function saveCat() {
 }
 async function delCat(c: Cat) {
   if (!confirm(`Удалить категорию «${c.name}»? Товары останутся, просто без этой категории.`)) return
-  try { cats.value = await adminApi<Cat[]>(`/admin/catalog/categories/${c.id}`, { method: 'DELETE' }) } catch (e) { catMsg.value = (e as Error).message }
+  try { cats.value = await adminApi<Cat[]>(`/admin/catalog/categories/${c.id}`, { method: 'DELETE' }); editCat.value = null } catch (e) { catMsg.value = (e as Error).message }
 }
 </script>
 
 <template>
-  <div class="flex flex-wrap items-end justify-between gap-3">
-    <div>
+  <div class="flex items-center justify-between gap-3 lg:items-end">
+    <div class="min-w-0">
       <h1 class="h-serif text-3xl">Каталог</h1>
-      <p class="mt-1 text-sm muted">Карточки, фото и категории. Ваши правки сохраняются при загрузке нового прайса, а исправленная категория запоминается для сорта.</p>
+      <p class="mt-1 hidden text-sm muted lg:block">Карточки, фото и категории. Ваши правки сохраняются при загрузке нового прайса, а исправленная категория запоминается для сорта.</p>
     </div>
-    <a href="/catalog" target="_blank" class="btn-ghost h-10 text-sm"><Icon name="grid" :size="16" />Как видят клиенты</a>
+    <a href="/catalog" target="_blank" class="btn-ghost h-10 shrink-0 text-sm" title="Как видят клиенты"><Icon name="grid" :size="16" /><span class="max-lg:hidden">Как видят клиенты</span><span class="lg:hidden">Витрина</span></a>
   </div>
 
-  <div class="mt-5 flex gap-2">
-    <button class="chip h-9" :class="tab === 'products' ? 'chip-active' : ''" @click="tab = 'products'">Карточки</button>
-    <button class="chip h-9" :class="tab === 'categories' ? 'chip-active' : ''" @click="tab = 'categories'">Категории</button>
+  <!-- вкладки: на телефоне — переключатель на всю ширину -->
+  <div class="mt-4 grid grid-cols-2 gap-1 rounded-2xl bg-wine-50 p-1 dark:bg-night-line lg:inline-grid lg:w-auto">
+    <button v-for="t in ([['products', 'Карточки'], ['categories', 'Категории']] as const)" :key="t[0]" class="h-9 rounded-xl px-5 text-sm font-semibold transition"
+      :class="tab === t[0] ? 'bg-white text-wine-800 shadow-sm dark:bg-night-card dark:text-wine-100' : 'muted'" @click="tab = t[0]">{{ t[1] }}</button>
   </div>
 
   <template v-if="tab === 'products'">
-    <div class="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_220px]">
-      <label class="relative">
-        <Icon name="search" :size="18" class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 muted" />
-        <input v-model="f.q" class="input h-11 pl-11" placeholder="Название, сорт, страна…" />
+    <label class="relative mt-3 block lg:max-w-xl">
+      <Icon name="search" :size="18" class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 muted" />
+      <input v-model="f.q" type="search" class="input h-11 pl-11" placeholder="Название, сорт, страна…" />
+    </label>
+    <!-- категория — первым «чипом» в той же строке, что и фильтры -->
+    <div class="no-scrollbar -mx-4 mt-2 flex gap-2 overflow-x-auto px-4 lg:mx-0 lg:flex-wrap lg:px-0">
+      <label class="chip relative h-8 max-w-[11rem] shrink-0 gap-1 px-3 text-xs" :class="f.category ? 'chip-active' : ''">
+        <span class="truncate">{{ f.category ? catName(f.category) : 'Все категории' }}</span><Icon name="chevron" :size="14" class="shrink-0 rotate-90" />
+        <select v-model.number="f.category" class="absolute inset-0 cursor-pointer opacity-0" aria-label="Категория">
+          <option :value="0">Все категории</option>
+          <option v-for="x in tree" :key="x.c.id" :value="x.c.id">{{ '— '.repeat(x.depth) }}{{ x.c.name }} ({{ x.c.count }})</option>
+        </select>
       </label>
-      <select v-model.number="f.category" class="input h-11">
-        <option :value="0">Все категории</option>
-        <option v-for="x in tree" :key="x.c.id" :value="x.c.id">{{ '— '.repeat(x.depth) }}{{ x.c.name }} ({{ x.c.count }})</option>
-      </select>
-    </div>
-    <div class="no-scrollbar mt-3 flex gap-2 overflow-x-auto">
       <button v-for="s in STATES" :key="s.k" class="chip h-8 shrink-0 px-3 text-xs" :class="f.state === s.k ? 'chip-active' : ''" @click="f.state = s.k">
         {{ s.l }}<span v-if="s.k === 'nophoto' && nophoto" class="rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-amber-950">{{ nophoto }}</span>
       </button>
     </div>
-    <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+    <div class="mt-2 flex items-center justify-between gap-2">
       <p class="text-sm muted">{{ total }} карточек</p>
-      <button v-if="!selecting" class="btn-ghost h-9 text-sm" @click="selecting = true"><Icon name="camera" :size="16" />Одно фото на несколько</button>
+      <button v-if="!selecting" class="-mr-2 inline-flex h-9 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line"
+        title="Одно фото на несколько карточек" @click="selecting = true"><Icon name="camera" :size="16" />Фото на несколько</button>
     </div>
     <div v-if="selecting" class="sticky top-2 z-20 mt-2 flex flex-wrap items-center gap-2 rounded-2xl bg-wine-800 p-2 pl-4 text-sm text-white shadow-lift">
       <span class="min-w-0 flex-1">{{ selected.length ? `Выбрано: ${selected.length}` : 'Отметьте карточки' }}</span>
@@ -200,9 +205,9 @@ async function delCat(c: Cat) {
           <!-- загрузка этой карточки: только шкала и процент -->
           <PhotoProgress v-if="jobFor(p.id)" :job="jobFor(p.id)!" />
         </div>
-        <div class="flex flex-1 flex-col p-3">
-          <p class="line-clamp-2 min-h-[2.5em] text-sm font-semibold leading-tight">{{ p.title }}</p>
-          <p class="mt-1 truncate text-[11px] muted">{{ p.category_ids.map(catName).filter(Boolean).join(', ') || 'без категории' }}</p>
+        <div class="flex flex-1 flex-col p-2.5 sm:p-3">
+          <p class="line-clamp-2 text-sm font-semibold leading-tight sm:min-h-[2.5em]">{{ p.title }}</p>
+          <p class="mt-1 truncate text-[11px] muted max-sm:hidden">{{ p.category_ids.map(catName).filter(Boolean).join(', ') || 'без категории' }}</p>
           <p class="mt-auto pt-1 text-sm font-bold tabular-nums">{{ p.price != null ? money(p.price) : '—' }}</p>
         </div>
       </RouterLink>
@@ -210,37 +215,49 @@ async function delCat(c: Cat) {
     <button v-if="items.length < total" class="btn-ghost mx-auto mt-4 flex" :disabled="loading" @click="load(true)">Показать ещё</button>
   </template>
 
-  <section v-else class="card mt-4 max-w-3xl p-5">
+  <section v-else class="mt-4 max-w-3xl">
     <div class="flex items-center justify-between gap-3">
-      <p class="text-sm muted">Порядок — как в каталоге. По ключевым словам новые позиции попадают в категорию сами.</p>
+      <p class="min-w-0 text-sm muted"><span class="lg:hidden">Нажмите на категорию, чтобы изменить</span><span class="max-lg:hidden">Порядок — как в каталоге. По ключевым словам новые позиции попадают в категорию сами.</span></p>
       <button class="btn-primary h-10 shrink-0 text-sm" @click="openCat()"><Icon name="plus" :size="16" />Категория</button>
     </div>
-    <p v-if="catMsg" class="mt-3 text-sm text-red-700 dark:text-red-300">{{ catMsg }}</p>
-    <ul class="mt-4 divide-y divide-wine-50 dark:divide-night-line">
-      <li v-for="x in tree" :key="x.c.id" class="flex items-center gap-2" :class="[x.c.is_active ? '' : 'opacity-50', x.depth ? 'py-1 text-sm' : 'py-2']"
-        :style="{ paddingLeft: `${x.depth * 22}px` }">
-        <span v-if="x.depth" class="h-4 w-3 shrink-0 rounded-bl border-b border-l border-wine-200 dark:border-night-line" />
-        <span class="min-w-0 flex-1" :class="x.depth ? '' : 'font-medium'">{{ x.c.name }} <span class="text-xs tabular-nums muted">{{ x.c.count }}</span></span>
-        <button v-if="x.depth < MAX_DEPTH - 1" class="rounded-xl px-2 py-1 text-xs font-semibold text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" @click="openCat(undefined, x.c.id)">+ подкатегория</button>
-        <button class="grid h-8 w-8 place-items-center rounded-full muted hover:bg-wine-50 dark:hover:bg-night-line" aria-label="Изменить" @click="openCat(x.c)"><Icon name="edit" :size="15" /></button>
-        <button class="grid h-8 w-8 place-items-center rounded-full muted hover:bg-wine-50 dark:hover:bg-night-line" aria-label="Удалить" @click="delCat(x.c)"><Icon name="trash" :size="15" /></button>
+    <p v-if="catMsg && !editCat" class="mt-3 text-sm text-red-700 dark:text-red-300">{{ catMsg }}</p>
+    <ul class="card mt-3 divide-y divide-wine-50 overflow-hidden dark:divide-night-line">
+      <li v-for="x in tree" :key="x.c.id" class="flex items-center" :class="x.c.is_active ? '' : 'opacity-50'">
+        <button type="button" class="flex min-h-11 min-w-0 flex-1 items-center gap-2 py-2 pr-2 text-left hover:bg-wine-50/60 dark:hover:bg-night-line/60"
+          :style="{ paddingLeft: `${16 + x.depth * 16}px` }" @click="openCat(x.c)">
+          <span v-if="x.depth" class="h-3 w-2.5 shrink-0 -translate-y-1 rounded-bl border-b border-l border-wine-200 dark:border-night-line" />
+          <span class="min-w-0 flex-1 truncate" :class="x.depth ? 'text-sm' : 'font-semibold'">{{ x.c.name }}</span>
+          <span class="shrink-0 text-xs tabular-nums muted">{{ x.c.count }}</span>
+        </button>
+        <button v-if="x.depth < MAX_DEPTH - 1" class="mr-1 grid h-10 w-10 shrink-0 place-items-center rounded-full text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line"
+          :aria-label="`Подкатегория в «${x.c.name}»`" title="Добавить подкатегорию" @click="openCat(undefined, x.c.id)"><Icon name="plus" :size="16" /></button>
+        <span v-else class="mr-1 w-10 shrink-0" />
       </li>
     </ul>
 
-    <form v-if="editCat" class="mt-4 grid gap-2 rounded-2xl bg-wine-50/60 p-4 dark:bg-night-line/50 sm:grid-cols-2" @submit.prevent="saveCat">
-      <p class="font-semibold sm:col-span-2">{{ editCat.id ? 'Категория' : 'Новая категория' }}</p>
-      <input v-model="editCat.name" class="input h-10 text-sm" placeholder="Название" required maxlength="120" />
-      <select v-model="editCat.parent_id" class="input h-10 text-sm">
-        <option :value="null">Верхний уровень</option>
-        <option v-for="x in parentOptions" :key="x.c.id" :value="x.c.id">Внутри «{{ x.path.join(' › ') }}»</option>
-      </select>
-      <input v-model.number="editCat.sort" type="number" class="input h-10 text-sm" placeholder="Порядок" />
-      <label class="flex items-center gap-2 text-sm"><input v-model="editCat.is_active" type="checkbox" class="h-4 w-4 accent-wine-700" />Показывать в каталоге</label>
-      <input v-model="editCat.keywordsText" class="input h-10 text-sm sm:col-span-2" placeholder="Ключевые слова через запятую: роз, rose" />
-      <div class="flex gap-2 sm:col-span-2">
-        <button type="button" class="btn-ghost h-10 flex-1 text-sm" @click="editCat = null">Отмена</button>
-        <button class="btn-primary h-10 flex-1 text-sm">Сохранить</button>
-      </div>
-    </form>
+    <BottomSheet :open="!!editCat" :title="editCat?.id ? 'Категория' : 'Новая категория'" @close="editCat = null; catMsg = ''">
+      <form v-if="editCat" class="space-y-3" @submit.prevent="saveCat">
+        <label class="block"><span class="mb-1 block text-xs font-semibold muted">Название</span>
+          <input v-model="editCat.name" class="input h-11" required maxlength="120" /></label>
+        <label class="block"><span class="mb-1 block text-xs font-semibold muted">Где находится</span>
+          <select v-model="editCat.parent_id" class="input h-11">
+            <option :value="null">Верхний уровень</option>
+            <option v-for="x in parentOptions" :key="x.c.id" :value="x.c.id">Внутри «{{ x.path.join(' › ') }}»</option>
+          </select></label>
+        <label class="block"><span class="mb-1 block text-xs font-semibold muted">Ключевые слова — по ним новые позиции попадают сюда сами</span>
+          <input v-model="editCat.keywordsText" class="input h-11" placeholder="через запятую: роз, rose" /></label>
+        <div class="flex items-center gap-3">
+          <label class="flex flex-1 items-center gap-2 text-sm"><input v-model="editCat.is_active" type="checkbox" class="h-5 w-5 accent-wine-700" />Показывать в каталоге</label>
+          <label class="flex items-center gap-2 text-sm muted">Порядок<input v-model.number="editCat.sort" type="number" class="input h-10 w-20 text-center" /></label>
+        </div>
+        <p v-if="catMsg" class="text-sm text-red-700 dark:text-red-300">{{ catMsg }}</p>
+        <div class="flex gap-2 pt-1">
+          <button v-if="editCat.id" type="button" class="grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
+            aria-label="Удалить категорию" title="Удалить категорию" @click="delCat(editCat as Cat)"><Icon name="trash" :size="18" /></button>
+          <button type="button" class="btn-ghost h-11 flex-1" @click="editCat = null; catMsg = ''">Отмена</button>
+          <button class="btn-primary h-11 flex-1">Сохранить</button>
+        </div>
+      </form>
+    </BottomSheet>
   </section>
 </template>
