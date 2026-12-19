@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { adminApi, STATUS_LABEL, type AdminOrder, type LostCustomer, type PriceStats, type PriceVersion } from '@/api/admin'
+import { adminApi, can, staffMe, type StaffMe, STATUS_LABEL, type AdminOrder, type LostCustomer, type PriceStats, type PriceVersion } from '@/api/admin'
 import { ORDER_STATUS } from '@/api/types'
 import { dateTime, money, plural } from '@/api/format'
 import Icon from '@/components/Icon.vue'
@@ -41,6 +41,16 @@ interface Senior {
   top: { title: string; qty: number; amount: number }[]
 }
 const d = ref<Dash | null>(null)
+const me = ref<StaffMe | null>(null)
+staffMe().then((m) => (me.value = m)).catch(() => {})
+// Показатели и аналитика: на телефоне свёрнуты (главное — «Нужно сделать»), на компьютере открыты; выбор запоминается
+const STATS_KEY = 'dash-stats-open'
+const saved = (() => { try { return localStorage.getItem(STATS_KEY) } catch { return null } })()
+const statsOpen = ref(saved ? saved === '1' : matchMedia('(min-width: 1024px)').matches)
+function onToggle(e: Event) {
+  statsOpen.value = (e.target as HTMLDetailsElement).open
+  try { localStorage.setItem(STATS_KEY, statsOpen.value ? '1' : '0') } catch { /* приватный режим */ }
+}
 const error = ref('')
 async function load() { try { d.value = await adminApi<Dash>('/admin/dashboard'); error.value = '' } catch (e) { if (!d.value) error.value = (e as Error).message } }
 onMounted(load)
@@ -85,8 +95,27 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
 </script>
 
 <template>
-  <h1 class="h-serif text-3xl">Панель управления</h1>
+  <h1 class="h-serif text-2xl sm:text-3xl">Панель управления</h1>
   <p v-if="error" class="card mt-6 p-5 text-sm">{{ error }}</p>
+
+  <!-- Коротко о сегодняшнем дне: одна строка вместо шести карточек -->
+  <section v-if="d" class="mt-4 grid grid-cols-3 gap-2 sm:gap-3">
+    <RouterLink to="/admin/orders" class="card px-3 py-2.5 sm:p-4">
+      <p class="text-xs muted">Сегодня</p>
+      <p class="text-xl font-bold tabular-nums sm:text-2xl">{{ d.today.orders }}</p>
+      <p class="truncate text-[11px] tabular-nums muted">{{ money(d.today.amount) }}</p>
+    </RouterLink>
+    <RouterLink :to="{ path: '/admin/orders', query: { status: 'new' } }" class="card px-3 py-2.5 sm:p-4" :class="d.orders.new ? 'ring-2 ring-wine-600' : ''">
+      <p class="text-xs muted">Новые</p>
+      <p class="text-xl font-bold tabular-nums sm:text-2xl" :class="d.orders.new ? 'text-wine-700 dark:text-wine-300' : ''">{{ d.orders.new }}</p>
+      <p class="truncate text-[11px] muted">не приняты</p>
+    </RouterLink>
+    <RouterLink :to="{ path: '/admin/orders', query: { status: 'work' } }" class="card px-3 py-2.5 sm:p-4">
+      <p class="text-xs muted">В работе</p>
+      <p class="text-xl font-bold tabular-nums sm:text-2xl">{{ d.orders.in_progress }}</p>
+      <p class="truncate text-[11px] muted">в процессе</p>
+    </RouterLink>
+  </section>
 
   <!-- Нужно сделать: всё, что ждёт менеджера прямо сейчас -->
   <section v-if="d?.todo" class="mt-5">
@@ -178,7 +207,7 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
     </template>
   </section>
 
-  <RouterLink v-if="draft" :to="`/admin/prices/${draft.id}`" class="card mt-6 flex items-center gap-4 border-l-4 border-wine-600 p-5">
+  <RouterLink v-if="draft && can(me, 'catalog')" :to="`/admin/prices/${draft.id}`" class="card mt-6 flex items-center gap-4 border-l-4 border-wine-600 p-5">
     <Icon name="sparkle" class="text-wine-600" />
     <div class="flex-1"><p class="font-semibold">Загружен новый прайс — ждёт проверки</p><p class="text-sm muted">{{ draft.file_name }} · спорных: {{ draft.stats.pending ?? 0 }}</p></div>
     <Icon name="chevron" />
@@ -195,54 +224,52 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
       <Icon name="chevron" class="shrink-0 muted" />
     </RouterLink>
 
-    <section class="mt-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-      <RouterLink to="/admin/orders" class="card p-5 transition hover:shadow-lift">
-        <p class="text-sm muted">Заказов сегодня</p>
-        <p class="mt-1 text-3xl font-bold tabular-nums">{{ d.today.orders }}</p>
-        <p class="text-xs tabular-nums muted">{{ money(d.today.amount) }}</p>
-      </RouterLink>
-      <RouterLink :to="{ path: '/admin/orders', query: { status: 'new' } }" class="card p-5 transition hover:shadow-lift" :class="d.orders.new ? 'ring-2 ring-wine-600' : ''">
-        <p class="text-sm muted">Новые</p>
-        <p class="mt-1 text-3xl font-bold tabular-nums" :class="d.orders.new ? 'text-wine-700 dark:text-wine-300' : ''">{{ d.orders.new }}</p>
-        <p class="text-xs muted">ждут менеджера</p>
-      </RouterLink>
-      <RouterLink :to="{ path: '/admin/orders', query: { status: 'work' } }" class="card p-5 transition hover:shadow-lift">
-        <p class="text-sm muted">В обработке</p>
-        <p class="mt-1 text-3xl font-bold tabular-nums">{{ d.orders.in_progress }}</p>
-        <p class="text-xs muted">принятые, собираются</p>
-      </RouterLink>
-      <RouterLink :to="{ path: '/admin/orders', query: { status: 'done' } }" class="card p-5 transition hover:shadow-lift">
-        <p class="text-sm muted">Завершённые</p>
-        <p class="mt-1 text-3xl font-bold tabular-nums">{{ d.orders.done }}</p>
-        <p class="text-xs muted">отменено: {{ d.orders.cancelled }}</p>
-      </RouterLink>
-      <RouterLink to="/admin/customers" class="card p-5 transition hover:shadow-lift">
-        <p class="text-sm muted">Клиентов</p>
-        <p class="mt-1 text-3xl font-bold tabular-nums">{{ d.customers.total }}</p>
-        <p class="text-xs muted">+{{ d.customers.new_7d }} за 7 дней</p>
-      </RouterLink>
+    <section class="mt-6">
       <div class="card p-5">
-        <p class="text-sm muted">Активных товаров</p>
-        <p class="mt-1 text-3xl font-bold tabular-nums">{{ d.products_active }}</p>
-        <p class="text-xs muted">в каталоге сейчас</p>
+        <div class="flex items-center justify-between">
+          <p class="font-semibold">Заказы в работе</p>
+          <RouterLink to="/admin/orders" class="text-sm font-semibold text-wine-700 dark:text-wine-300">Все</RouterLink>
+        </div>
+        <p v-if="!d.recent.length" class="mt-6 text-center text-sm muted">Открытых заказов нет</p>
+        <ul class="mt-2 divide-y divide-wine-50 dark:divide-night-line">
+          <li v-for="(o, i) in d.recent" :key="o.id" :class="i >= 5 ? 'hidden sm:block' : ''">
+            <RouterLink :to="`/admin/orders/${o.id}`" class="flex items-center gap-3 py-2.5">
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-sm font-semibold">№{{ o.number }} · {{ o.contact.name }}</p>
+                <p class="text-xs muted">{{ dateTime(o.created_at) }} · {{ money(o.total) }}</p>
+              </div>
+              <span class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold" :class="ORDER_STATUS[o.status].cls">{{ ORDER_STATUS[o.status].label }}</span>
+            </RouterLink>
+          </li>
+        </ul>
       </div>
-      <RouterLink :to="d.last_import ? `/admin/prices/${d.last_import.id}` : '/admin/prices'" class="card col-span-2 p-5 transition hover:shadow-lift">
-        <p class="text-sm muted">Последний импорт прайса</p>
-        <template v-if="d.last_import">
-          <p class="mt-1 truncate font-semibold">{{ d.last_import.file_name }}</p>
-          <p class="text-xs muted">{{ dateTime(d.last_import.uploaded_at) }} · {{ STATUS_LABEL[d.last_import.status] }}</p>
-          <p v-if="d.price" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums">
-            <span>обновлено <b>{{ d.price.stats.updated ?? 0 }}</b></span>
-            <span>новых <b>{{ d.price.stats.new ?? 0 }}</b></span>
-            <span>скрыто <b>{{ d.price.stats.hidden ?? 0 }}</b></span>
-            <span>цена изменилась <b>{{ d.price.stats.price_changed ?? 0 }}</b></span>
-          </p>
-        </template>
-        <p v-else class="mt-1 font-semibold">ещё не было</p>
-      </RouterLink>
     </section>
+  </template>
 
-    <section class="mt-6 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.3fr)_1fr]">
+  <!-- Постоянные клиенты, которые давно не заказывали -->
+  <section v-if="d?.lost?.length" class="card mt-6 p-5">
+    <div class="flex items-baseline justify-between gap-3">
+      <p class="font-semibold">Давно не заказывали</p>
+      <RouterLink to="/admin/customers?tab=lost" class="text-sm font-semibold text-wine-700 dark:text-wine-300">Все</RouterLink>
+    </div>
+    <ul class="mt-2 divide-y divide-wine-50 dark:divide-night-line">
+      <li v-for="c in d.lost" :key="c.id" class="flex items-center gap-3 py-2.5">
+        <RouterLink :to="`/admin/customers/${c.id}`" class="min-w-0 flex-1">
+          <p class="truncate text-sm font-medium">{{ c.name || 'Без имени' }}<span v-if="c.company" class="muted"> · {{ c.company }}</span></p>
+          <p class="text-xs muted">молчит {{ c.days_since }} дн. · обычно раз в {{ c.usual_days }} дн. · {{ money(c.spent) }}</p>
+        </RouterLink>
+        <RouterLink :to="`/admin/chats/${c.id}`" class="btn-ghost h-9 shrink-0 px-3 text-sm"><Icon name="chat" :size="16" /><span class="hidden sm:inline">Написать</span></RouterLink>
+      </li>
+    </ul>
+  </section>
+
+  <!-- Показатели: на телефоне свёрнуты, чтобы наверху было только то, что ждёт действия -->
+  <details v-if="d" class="group mt-6" :open="statsOpen" @toggle="onToggle">
+    <summary class="flex cursor-pointer list-none items-center justify-between rounded-2xl px-1 py-2 font-semibold">
+      <span>Показатели и аналитика</span>
+      <Icon name="chevron" :size="18" class="muted transition group-open:rotate-90" />
+    </summary>
+    <div class="mt-1">
       <div class="card p-5">
         <div class="flex items-baseline justify-between">
           <p class="font-semibold">Заявки за 14 дней</p>
@@ -259,27 +286,30 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
         </div>
       </div>
 
-      <div class="card p-5">
-        <div class="flex items-center justify-between">
-          <p class="font-semibold">Заказы в работе</p>
-          <RouterLink to="/admin/orders" class="text-sm font-semibold text-wine-700 dark:text-wine-300">Все</RouterLink>
-        </div>
-        <p v-if="!d.recent.length" class="mt-6 text-center text-sm muted">Открытых заказов нет</p>
-        <ul class="mt-2 divide-y divide-wine-50 dark:divide-night-line">
-          <li v-for="o in d.recent" :key="o.id">
-            <RouterLink :to="`/admin/orders/${o.id}`" class="flex items-center gap-3 py-2.5">
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-sm font-semibold">№{{ o.number }} · {{ o.contact.name }}</p>
-                <p class="text-xs muted">{{ dateTime(o.created_at) }} · {{ money(o.total) }}</p>
-              </div>
-              <span class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold" :class="ORDER_STATUS[o.status].cls">{{ ORDER_STATUS[o.status].label }}</span>
-            </RouterLink>
-          </li>
-        </ul>
-      </div>
-    </section>
-  </template>
 
+      <section class="mt-3 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        <RouterLink :to="{ path: '/admin/orders', query: { status: 'done' } }" class="card p-4 transition hover:shadow-lift">
+          <p class="text-sm muted">Завершённые</p>
+          <p class="mt-1 text-2xl font-bold tabular-nums">{{ d.orders.done }}</p>
+          <p class="text-xs muted">отменено: {{ d.orders.cancelled }}</p>
+        </RouterLink>
+        <RouterLink to="/admin/customers" class="card p-4 transition hover:shadow-lift">
+          <p class="text-sm muted">Клиентов</p>
+          <p class="mt-1 text-2xl font-bold tabular-nums">{{ d.customers.total }}</p>
+          <p class="text-xs muted">+{{ d.customers.new_7d }} за 7 дней</p>
+        </RouterLink>
+        <div class="card p-4">
+          <p class="text-sm muted">Активных товаров</p>
+          <p class="mt-1 text-2xl font-bold tabular-nums">{{ d.products_active }}</p>
+          <p class="text-xs muted">в каталоге сейчас</p>
+        </div>
+        <RouterLink v-if="can(me, 'catalog')" :to="d.last_import ? `/admin/prices/${d.last_import.id}` : '/admin/prices'" class="card min-w-0 p-4 transition hover:shadow-lift">
+          <p class="text-sm muted">Прайс</p>
+          <p class="mt-1 truncate font-semibold">{{ d.last_import ? d.last_import.file_name : 'ещё не загружали' }}</p>
+          <p v-if="d.last_import" class="truncate text-xs muted">{{ dateTime(d.last_import.uploaded_at) }} · {{ STATUS_LABEL[d.last_import.status] }}</p>
+          <p v-if="d.price" class="mt-1 text-xs tabular-nums muted">новых {{ d.price.stats.new ?? 0 }} · цена изм. {{ d.price.stats.price_changed ?? 0 }}</p>
+        </RouterLink>
+      </section>
   <section v-if="d?.senior" class="mt-6">
     <div class="flex items-baseline justify-between gap-3 px-1">
       <p class="font-semibold">За 30 дней</p>
@@ -332,31 +362,11 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
     </div>
   </section>
 
-  <!-- Постоянные клиенты, которые давно не заказывали -->
-  <section v-if="d?.lost?.length" class="card mt-6 p-5">
-    <div class="flex items-baseline justify-between gap-3">
-      <p class="font-semibold">Давно не заказывали</p>
-      <RouterLink to="/admin/customers?tab=lost" class="text-sm font-semibold text-wine-700 dark:text-wine-300">Все</RouterLink>
+
+      <ManagerRatings v-if="info.has('feedback')" />
+      <RouterLink v-if="can(me, 'catalog')" to="/admin/prices" class="btn-primary mt-6 hidden lg:inline-flex"><Icon name="box" :size="18" />Загрузить новый прайс</RouterLink>
     </div>
-    <ul class="mt-2 divide-y divide-wine-50 dark:divide-night-line">
-      <li v-for="c in d.lost" :key="c.id" class="flex items-center gap-3 py-2.5">
-        <RouterLink :to="`/admin/customers/${c.id}`" class="min-w-0 flex-1">
-          <p class="truncate text-sm font-medium">{{ c.name || 'Без имени' }}<span v-if="c.company" class="muted"> · {{ c.company }}</span></p>
-          <p class="text-xs muted">молчит {{ c.days_since }} дн. · обычно раз в {{ c.usual_days }} дн. · {{ money(c.spent) }}</p>
-        </RouterLink>
-        <RouterLink :to="`/admin/chats/${c.id}`" class="btn-ghost h-9 shrink-0 px-3 text-sm"><Icon name="chat" :size="16" /><span class="hidden sm:inline">Написать</span></RouterLink>
-      </li>
-    </ul>
-  </section>
-
-  <ManagerRatings v-if="info.has('feedback')" />
-
-  <section class="mt-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-    <RouterLink to="/admin/prices" class="btn-primary"><Icon name="box" :size="18" />Загрузить новый прайс</RouterLink>
-    <RouterLink to="/admin/orders" class="btn-ghost"><Icon name="list" :size="18" />Перейти к заказам</RouterLink>
-    <a href="/catalog" target="_blank" class="btn-ghost"><Icon name="grid" :size="18" />Открыть каталог</a>
-    <RouterLink to="/admin/customers" class="btn-ghost"><Icon name="users" :size="18" />База клиентов</RouterLink>
-  </section>
+  </details>
 </template>
 
 <style scoped>

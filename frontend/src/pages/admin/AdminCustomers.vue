@@ -5,6 +5,7 @@ import { ACCESS_LABEL, adminApi, PROVIDER_LABEL, salesStaff, team as loadTeam, t
 import { dateTime, dayMonth, money, plural } from '@/api/format'
 import { callTo, telHref } from '@/composables/telegram'
 import Icon from '@/components/Icon.vue'
+import Avatar from '@/components/Avatar.vue'
 
 const router = useRouter()
 const q = ref('')
@@ -41,7 +42,6 @@ async function loadLost() {
 }
 watch(tab, (v) => { router.replace({ query: v === 'lost' ? { tab: 'lost' } : {} }) })
 onMounted(() => { load(); loadLost(); loadTeam().then((t) => (tm.value = t)).catch(() => {}) })
-const initials = (c: CustomerRow) => (c.name || c.company || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase()
 </script>
 
 <template>
@@ -108,7 +108,7 @@ const initials = (c: CustomerRow) => (c.name || c.company || '?').trim().split(/
     <ul class="divide-y divide-wine-50 dark:divide-night-line">
       <li v-for="c in items" :key="c.id">
         <button class="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-wine-50/50 dark:hover:bg-night-line/40" @click="router.push(`/admin/customers/${c.id}`)">
-          <span class="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-wine-100 text-sm font-bold text-wine-800 dark:bg-wine-900 dark:text-wine-100">{{ initials(c) }}</span>
+          <Avatar :name="c.name || c.company" :src="c.avatar" :id="c.id" :size="40" />
           <div class="min-w-0 flex-1">
             <p class="truncate font-semibold">{{ c.name || 'Без имени' }}<span v-if="c.company" class="font-normal muted"> · {{ c.company }}</span></p>
             <p class="truncate text-xs muted">

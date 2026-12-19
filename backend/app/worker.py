@@ -110,6 +110,13 @@ async def send_mailing(ctx, mailing_id: int):
     await run_mailing(mailing_id)
 
 
+async def fetch_avatar(ctx, customer_id: int):
+    from app.chats import avatars
+
+    async with SessionLocal() as db:
+        await avatars.fetch(db, customer_id)
+
+
 async def startup(ctx):
     """При старте: подключить webhook, кнопку Mini App и команды бота (если токен задан)."""
     from app.core import integrations
@@ -135,7 +142,7 @@ async def after_restore(ctx):
 
 
 class WorkerSettings:
-    functions = [process_price, save_profile, notify_order, notify_access, notify_chat, send_email, broadcast_price,
+    functions = [fetch_avatar, process_price, save_profile, notify_order, notify_access, notify_chat, send_email, broadcast_price,
                  func(send_mailing, timeout=8 * 3600)]
     cron_jobs = [cron(after_restore, second=15, run_at_startup=True)]
     on_startup = startup

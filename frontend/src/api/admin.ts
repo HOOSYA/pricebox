@@ -45,7 +45,7 @@ export const DECISION_LABEL: Record<PriceRowT['decision'], string> = {
 export interface AdminOrder extends Order {
   manager?: string | null; manager_id?: number | null
   max?: { id: string; username: string | null } | null
-  customer?: { id: number; name: string; phone: string | null; email: string | null; company: string | null; orders: number; spent: number } | null
+  customer?: { id: number; name: string; phone: string | null; email: string | null; company: string | null; orders: number; spent: number; avatar?: string | null } | null
   history?: { from: OrderStatus | null; to: OrderStatus; at: string; source: string; comment: string | null; by: string | null }[]
   notes?: { id: number; text: string; at: string; by: string | null }[]
   notifications?: { kind: string; status: string; recipient: string; at: string; error: string | null }[]
@@ -63,13 +63,13 @@ export interface Identity { id: string; username: string | null; name: string | 
 export interface CustomerRow {
   id: number; name: string; phone: string | null; email: string | null; company: string | null; created_at: string
   last_seen_at: string | null; orders: number; spent: number; last_order_at: string | null; identities: Record<string, Identity>
-  manager_id: number | null; manager: string | null
+  manager_id: number | null; manager: string | null; avatar?: string | null
   access?: 'approved' | 'pending' | 'rejected'
 }
 /** Статус проверки регистрации (одобрение администрацией) */
 export const ACCESS_LABEL: Record<string, string> = { approved: 'Одобрен', pending: 'Ждёт одобрения', rejected: 'Отклонён' }
 export interface CustomerFull {
-  id: number; name: string; phone: string | null; email: string | null; company: string | null; notes: string | null
+  id: number; name: string; phone: string | null; email: string | null; company: string | null; notes: string | null; avatar?: string | null
   discount_pct?: number; max_discount?: number
   created_at: string; last_seen_at: string | null; identities: Record<string, Identity>
   contacts?: { kind: 'email' | 'phone'; value: string; source: string; verified: boolean }[]

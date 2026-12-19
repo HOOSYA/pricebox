@@ -7,6 +7,7 @@ import { api } from '@/api/client'
 import { ITEM_STATUS, ORDER_STATUS, type OrderItem, type OrderStatus, type Product } from '@/api/types'
 import { dateTime, dayMonth, money, packPrice, itemIcon } from '@/api/format'
 import Icon from '@/components/Icon.vue'
+import Avatar from '@/components/Avatar.vue'
 import { callTo, telHref } from '@/composables/telegram'
 import BottomSheet from '@/components/BottomSheet.vue'
 import OrderChatCard from '@/components/admin/OrderChatCard.vue'
@@ -216,21 +217,18 @@ const chat = ref<InstanceType<typeof OrderChatCard> | null>(null)
 const unread = computed(() => o.value?.unread ?? 0)
 const step = (l: EditLine, d: number) => { l.qty = Math.max(1, Math.min(999, (Number(l.qty) || 1) + d)) }
 
-// Телефон: «Клиент», «История», «Уведомления» сворачиваются; выбор запоминается на этом устройстве
-type FoldKey = 'client' | 'history' | 'notif'
-const FOLD_KEY = 'adm_order_fold'
-const fold = reactive<Record<FoldKey, boolean>>({ client: false, history: true, notif: true,
-  ...(() => { try { return JSON.parse(localStorage.getItem(FOLD_KEY) || '{}') } catch { return {} } })() })
-function toggleFold(k: FoldKey) {
-  if (matchMedia('(min-width: 1024px)').matches) return
-  fold[k] = !fold[k]
-  localStorage.setItem(FOLD_KEY, JSON.stringify(fold))
-}
-const foldHint = computed(() => ({
-  client: o.value ? `· ${o.value.contact.name ?? ''}` : '',
-  history: o.value?.history?.length ? `· ${o.value.history.length}` : '',
-  notif: o.value?.notifications?.length ? `· ${o.value.notifications.length}` : '',
-}))
+// Телефон: вместо длинной простыни — вкладки «Состав», «Детали», «История» (на компьютере видно всё сразу).
+// Статус, претензия и склад — над вкладками: это то, что требует действия.
+type Tab = 'items' | 'info' | 'log'
+const tab = ref<Tab>('items')
+const tabCls = (t: Tab) => (tab.value === t ? '' : 'max-lg:hidden')
+const showStatusNote = ref(false)
+const q = ref('')
+const shownItems = computed(() => {
+  const list = o.value?.items ?? []
+  const t = q.value.trim().toLowerCase()
+  return t ? list.filter((it) => it.title.toLowerCase().includes(t)) : list
+})
 
 const tgUrl = computed(() => o.value?.telegram?.username ? `https://t.me/${o.value.telegram.username}` : o.value?.telegram ? `tg://user?id=${o.value.telegram.id}` : null)
 const waUrl = computed(() => o.value?.contact.phone ? `https://wa.me/${o.value.contact.phone.replace(/\D/g, '')}` : null)
@@ -255,8 +253,9 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
       <button v-if="canManage(me)" class="btn ml-auto h-9 gap-1.5 px-3 text-sm text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" :disabled="busy" @click="remove"><Icon name="trash" :size="16" />Удалить</button>
     </header>
 
-    <div class="mt-5 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
-      <div class="space-y-4">
+    <div class="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px] lg:mt-5">
+      <!-- На телефоне обе колонки «растворяются» в одну сетку, чтобы во вкладке «Детали» поставить клиента первым -->
+      <div class="max-lg:contents lg:space-y-4">
         <!-- Претензия клиента -->
         <section v-if="o.claim_status === 'open'" class="card border border-amber-300 bg-amber-50/80 p-5 dark:border-amber-800/60 dark:bg-amber-900/20">
           <p class="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-100"><Icon name="alert" :size="18" />Открыта претензия клиента</p>
@@ -295,33 +294,46 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
         </RouterLink>
 
         <!-- Статус -->
-        <section class="card p-5">
+        <section v-if="nextActions.length || o.allowed?.includes('cancelled')" class="card p-4 sm:p-5">
           <p class="text-sm font-semibold">Изменить статус</p>
           <div class="mt-3 flex flex-wrap gap-2">
             <button v-for="s in nextActions" :key="s" class="btn h-10 px-4 text-sm" :class="s === nextActions[0] ? 'btn-primary' : 'btn-ghost'" :disabled="busy" @click="setStatus(s)">{{ ORDER_STATUS[s].label }}</button>
             <button v-if="o.allowed?.includes('cancelled')" class="btn h-10 px-4 text-sm text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" :disabled="busy" @click="setStatus('cancelled')">Отменить заказ</button>
           </div>
-          <input v-model="statusComment" class="input mt-3 h-10 text-sm" maxlength="1000" placeholder="Комментарий к смене статуса (необязательно)" />
+          <input v-model="statusComment" class="input mt-3 h-10 text-sm" :class="showStatusNote ? '' : 'max-lg:hidden'" maxlength="1000" placeholder="Комментарий к смене статуса (необязательно)" />
+          <button v-if="!showStatusNote" type="button" class="mt-2 text-xs font-semibold text-wine-700 dark:text-wine-300 lg:hidden" @click="showStatusNote = true">+ комментарий к смене статуса</button>
         </section>
 
+        <!-- Вкладки (телефон) -->
+        <nav class="sticky z-20 -mx-1 flex gap-1 rounded-2xl bg-cream/90 p-1 backdrop-blur dark:bg-night/90 lg:hidden" style="top: calc(max(12px, var(--safe-top)) + 58px)" role="tablist">
+          <button v-for="t in ([['items', `Состав · ${o.positions}`], ['info', 'Детали'], ['log', 'История']] as [Tab, string][])" :key="t[0]" type="button" role="tab"
+            class="h-10 flex-1 rounded-xl text-sm font-semibold transition" :aria-selected="tab === t[0]"
+            :class="tab === t[0] ? 'bg-white text-wine-800 shadow-sm dark:bg-night-card dark:text-wine-100' : 'muted'" @click="tab = t[0]">{{ t[1] }}</button>
+        </nav>
+
         <!-- Состав -->
-        <section class="card p-5">
+        <section class="card p-4 sm:p-5" :class="tabCls('items')">
           <div class="flex items-center justify-between">
             <p class="text-sm font-semibold">Состав · {{ o.positions }} поз.</p>
             <button v-if="o.editable && !editing" class="inline-flex items-center gap-1 text-sm font-semibold text-wine-700 dark:text-wine-300" @click="openEdit"><Icon name="edit" :size="16" />Редактировать</button>
           </div>
 
           <template v-if="!editing">
+            <label v-if="(o.items?.length ?? 0) > 12" class="relative mt-3 block">
+              <Icon name="search" :size="16" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 muted" />
+              <input v-model="q" type="search" class="input h-10 pl-9 text-sm" placeholder="Найти в составе" />
+            </label>
+            <p v-if="q && !shownItems.length" class="mt-3 text-center text-sm muted">Ничего не нашлось</p>
             <ul class="mt-2 divide-y divide-wine-50 dark:divide-night-line">
-              <li v-for="(it, i) in o.items" :key="it.id" class="flex items-center gap-3 py-2.5" :class="[it.status === 'removed' ? 'opacity-55' : '', o.editable ? 'cursor-pointer active:bg-wine-50/60 dark:active:bg-night-line/40' : '']"
+              <li v-for="(it, i) in shownItems" :key="it.id" class="flex items-center gap-3 py-2.5" :class="[it.status === 'removed' ? 'opacity-55' : '', o.editable ? 'cursor-pointer active:bg-wine-50/60 dark:active:bg-night-line/40' : '']"
                 @click="o.editable && openItem(it)">
                 <span class="hidden w-5 text-right text-xs tabular-nums muted sm:block">{{ i + 1 }}</span>
                 <img v-if="it.image" :src="it.image" alt="" class="h-12 w-10 shrink-0 rounded-xl object-cover" loading="lazy" />
                 <div class="min-w-0 flex-1">
-                  <p class="text-sm font-medium leading-snug" :class="it.status === 'removed' ? 'line-through' : ''">{{ it.title }}</p>
+                  <p class="line-clamp-2 text-sm font-medium leading-snug" :class="it.status === 'removed' ? 'line-through' : ''">{{ it.title }}</p>
                   <p v-if="!it.product_id && !it.image && !+it.unit_price" class="text-xs muted">
                     <span class="mr-1 rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">своя</span>{{ it.qty }} {{ it.price_unit === 'piece' ? 'шт.' : 'упак.' }} · цена — через «Редактировать»</p>
-                  <p v-else class="text-xs tabular-nums muted">{{ it.qty }} × {{ money(it.unit_price) }}<template v-if="it.pack_qty && it.pack_qty > 1"> · по {{ it.pack_qty }} шт. ({{ it.qty * it.pack_qty }} шт.)</template></p>
+                  <p v-else class="text-xs tabular-nums muted">{{ it.qty }} × {{ money(it.unit_price) }}<template v-if="it.pack_qty && it.pack_qty > 1"> · {{ it.qty * it.pack_qty }} шт.</template></p>
                   <p v-if="it.status && it.status !== 'ok'" class="mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold" :class="ITEM_STATUS[it.status].cls">
                     {{ ITEM_STATUS[it.status].label }}<template v-if="it.status === 'replace' && it.replacement"> → «{{ it.replacement.title }}», ждём клиента</template><template v-if="it.status === 'replaced' && it.replacement?.original_title"> · было «{{ it.replacement.original_title }}»</template><template v-if="it.status_note && !['replace', 'replaced'].includes(it.status)"> · {{ it.status_note }}</template>
                   </p>
@@ -399,7 +411,7 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
         </section>
 
         <!-- Заметки -->
-        <section class="card p-5">
+        <section class="card p-4 max-lg:order-4 sm:p-5" :class="tabCls('info')">
           <p class="text-sm font-semibold">Внутренние комментарии <span class="font-normal muted">— клиент их не видит</span></p>
           <ul class="mt-3 space-y-2">
             <li v-for="n in o.notes" :key="n.id" class="rounded-2xl bg-amber-50 p-3 text-sm dark:bg-amber-900/20">
@@ -414,11 +426,11 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
         </section>
       </div>
 
-      <aside class="space-y-4">
-        <OrderChatCard ref="chat" :order-id="o.id" :number="o.number" :status="o.status" :customer-id="o.customer_id" :customer-name="o.contact.name" :tick="chatTick" :unread="o.unread" @read="load" />
+      <aside class="max-lg:contents lg:space-y-4">
+        <OrderChatCard ref="chat" class="max-lg:order-3" :class="tabCls('info')" :order-id="o.id" :number="o.number" :status="o.status" :customer-id="o.customer_id" :customer-name="o.contact.name" :tick="chatTick" :unread="o.unread" @read="load" />
         <!-- Клиент -->
         <!-- Доставка -->
-        <section class="card p-5">
+        <section class="card p-4 max-lg:order-2 sm:p-5" :class="tabCls('info')">
           <div class="flex items-center justify-between gap-2">
             <p class="text-sm font-semibold">Получение</p>
             <button v-if="!['done', 'cancelled'].includes(o.status)" class="inline-flex shrink-0 items-center gap-1 text-sm font-semibold text-wine-700 dark:text-wine-300" @click="openDelivery">
@@ -444,15 +456,18 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
           </div>
         </BottomSheet>
 
-        <section class="card p-5">
+        <section class="card p-4 max-lg:order-1 sm:p-5" :class="tabCls('info')">
           <div class="flex items-center justify-between gap-2">
-            <button type="button" class="flex w-full min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-semibold lg:pointer-events-none" :aria-expanded="!fold.client" @click="toggleFold('client')"><Icon name="chevron" :size="16" class="shrink-0 transition-transform lg:hidden" :class="fold.client ? '' : 'rotate-90'" />Клиент<span v-if="fold.client" class="truncate font-normal muted lg:hidden">{{ foldHint.client }}</span></button>
+            <p class="text-sm font-semibold">Клиент</p>
             <button v-if="o.editable" class="inline-flex shrink-0
            items-center gap-1 text-sm font-semibold text-wine-700 dark:text-wine-300" @click="openContact"><Icon name="edit" :size="16" />Изменить</button>
           </div>
-          <div :class="fold.client ? 'hidden lg:block' : ''">
-          <p class="mt-2 text-lg font-semibold">{{ o.contact.name }}</p>
-          <p v-if="o.contact.company" class="text-sm muted">{{ o.contact.company }}</p>
+          <div>
+          <div class="mt-2 flex items-center gap-3">
+            <Avatar :name="o.contact.name" :src="o.customer?.avatar" :id="o.customer_id ?? 0" :size="44" />
+            <div class="min-w-0"><p class="truncate text-lg font-semibold">{{ o.contact.name }}</p>
+              <p v-if="o.contact.company" class="truncate text-sm muted">{{ o.contact.company }}</p></div>
+          </div>
           <dl class="mt-3 space-y-1 text-sm">
             <div v-if="o.contact.phone" class="flex gap-2"><dt class="w-20 muted">Телефон</dt><dd class="tabular-nums">{{ o.contact.phone }}</dd></div>
             <div v-if="o.telegram" class="flex gap-2"><dt class="w-20 muted">Telegram</dt><dd>{{ o.telegram.username ? '@' + o.telegram.username : `ID ${o.telegram.id}` }}</dd></div>
@@ -474,9 +489,9 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
         </section>
 
         <!-- История -->
-        <section class="card p-5">
-          <button type="button" class="flex w-full min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-semibold lg:pointer-events-none" :aria-expanded="!fold.history" @click="toggleFold('history')"><Icon name="chevron" :size="16" class="shrink-0 transition-transform lg:hidden" :class="fold.history ? '' : 'rotate-90'" />История<span v-if="fold.history" class="truncate font-normal muted lg:hidden">{{ foldHint.history }}</span></button>
-          <div :class="fold.history ? 'hidden lg:block' : ''">
+        <section class="card p-4 max-lg:order-5 sm:p-5" :class="tabCls('log')">
+          <p class="text-sm font-semibold">История</p>
+          <div>
           <ol class="mt-3 space-y-3 border-l-2 border-wine-100 pl-4 dark:border-night-line">
             <li v-for="(h, i) in [...(o.history ?? [])].reverse()" :key="i" class="relative text-sm">
               <span class="absolute -left-[1.4rem] top-1.5 h-2.5 w-2.5 rounded-full" :class="i === 0 ? 'bg-wine-600' : 'bg-wine-200 dark:bg-night-line'" />
@@ -490,12 +505,12 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
         </section>
 
         <!-- Уведомления -->
-        <section class="card p-5">
+        <section class="card p-4 max-lg:order-5 sm:p-5" :class="tabCls('log')">
           <div class="flex items-center justify-between gap-2">
-            <button type="button" class="flex w-full min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-semibold lg:pointer-events-none" :aria-expanded="!fold.notif" @click="toggleFold('notif')"><Icon name="chevron" :size="16" class="shrink-0 transition-transform lg:hidden" :class="fold.notif ? '' : 'rotate-90'" /><span class="sm:hidden">Уведомления</span><span class="hidden sm:inline">Telegram-уведомления</span><span v-if="fold.notif" class="truncate font-normal muted lg:hidden">{{ foldHint.notif }}</span></button>
+            <p class="text-sm font-semibold">Уведомления</p>
             <button class="inline-flex shrink-0 items-center gap-1 text-sm font-semibold text-wine-700 dark:text-wine-300" :disabled="busy" @click="resend"><Icon name="refresh" :size="16" /><span class="hidden sm:inline">Отправить повторно</span><span class="sm:hidden">Повторить</span></button>
           </div>
-          <div :class="fold.notif ? 'hidden lg:block' : ''">
+          <div>
           <p v-if="!o.notifications?.length" class="mt-2 text-sm muted">Уведомлений не было. Проверьте настройки бота и получателей в разделе «Настройки».</p>
           <ul class="mt-2 space-y-1.5 text-xs">
             <li v-for="(n, i) in o.notifications" :key="i" class="flex items-start gap-2">

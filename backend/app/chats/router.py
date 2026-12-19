@@ -3,6 +3,7 @@ from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
+from app.chats import avatars
 from app.chats import service as chat
 from app.core.deps import DB, CurrentCustomer, CurrentTenant, SalesStaff, rate_limit
 from app.core.queue import enqueue
@@ -87,12 +88,13 @@ async def conversations(db: DB, tenant: CurrentTenant, staff: SalesStaff, q: str
     names = await chat.staff_names(db, tenant.id)
     nums = await chat.order_numbers(db, {m.order_id for m in msgs.values()})
     act = await chat.active_orders(db, [c.id for c, *_ in rows])
+    avs = await avatars.urls(db, [c.id for c, *_ in rows])
     total_unread = await db.scalar(select(func.count()).select_from(
         select(unread.c.cid).join(Customer, Customer.id == unread.c.cid)
         .where(Customer.tenant_id == tenant.id, *team.customer_scope(staff), unread.c.n > 0).subquery()))
     return {
         "items": [{
-            "customer": {"id": c.id, "name": c.name, "company": c.company, "phone": c.phone,
+            "customer": {"id": c.id, "name": c.name, "company": c.company, "phone": c.phone, "avatar": avs.get(c.id),
                          "manager_id": c.manager_id, "manager": names.get(c.manager_id) if c.manager_id else None},
             "last": chat.out(msgs[lid], names, nums) if lid in msgs else None,
             "unread": n or 0,
@@ -127,7 +129,8 @@ async def conversation(cid: int, db: DB, tenant: CurrentTenant, staff: SalesStaf
     return {
         "customer": {"id": c.id, "name": c.name, "company": c.company, "phone": c.phone, "email": c.email,
                      "manager_id": c.manager_id, "manager": names.get(c.manager_id) if c.manager_id else None,
-                     "channels": idents, "last_seen_at": c.last_seen_at},
+                     "channels": idents, "last_seen_at": c.last_seen_at,
+                     "avatar": (await avatars.urls(db, [c.id])).get(c.id)},
         "stats": {"orders": len(live), "spent": float(sum(o.total for o in live))},
         "orders": [{**_order_brief(o), "items": counts.get(o.id, 0), "messages": frag.get(o.id, 0)} for o in orders],
         "default_order": await chat.default_order(db, c.id),

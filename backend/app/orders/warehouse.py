@@ -106,7 +106,7 @@ async def _detail(db, tenant, o: Order) -> dict:
             pids.add(it.replacement["product_id"])
     prods = {p.id: p for p in (await db.execute(select(Product).where(Product.id.in_(pids - {None} or {0})))).scalars()}
     items = []
-    for it in o.items:
+    for pos, it in enumerate(o.items, 1):
         if not _live(it):
             continue
         qty, pack, title, img = _need(it)
@@ -114,7 +114,7 @@ async def _detail(db, tenant, o: Order) -> dict:
         p = prods.get(pid)
         a = (p.attributes or {}) if p else {}
         items.append({
-            "id": it.id, "title": title, "qty": qty, "pack_qty": pack, "image": media_url(img),
+            "id": it.id, "pos": pos, "title": title, "qty": qty, "pack_qty": pack, "image": media_url(img),
             "kind": p.kind if p else None, "variety": p.variety if p else None, "color": p.color if p else None,
             "length": p.stem_length_cm if p else None, "country": p.country if p else None,
             "plantation": _plantation(a.get("line") or "", p.kind if p else None),

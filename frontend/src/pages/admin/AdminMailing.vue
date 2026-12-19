@@ -167,6 +167,7 @@ const RCPT: Record<Rcpt['status'], { l: string; cls: string }> = {
   failed: { l: 'Ошибка', cls: 'text-red-700 dark:text-red-300' }, skipped: { l: 'Пропущен', cls: 'muted' },
 }
 const pct = (m: MailingRow) => Math.round(((m.sent + m.failed) / Math.max(1, m.total)) * 100)
+const editMail = ref(false)
 </script>
 
 <template>
@@ -272,10 +273,17 @@ const pct = (m: MailingRow) => Math.round(((m.sent + m.failed) / Math.max(1, m.t
 
         <template v-else>
           <p v-if="comp && !comp.mail_ready" class="mt-4 rounded-2xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-100">Почта не подключена — обратитесь к разработчику</p>
+          <!-- Телефон: письмо уже готово по шаблону — показываем тему и кнопку, поля открываются по «Изменить» -->
+          <button v-if="!editMail" type="button" class="mt-3 flex w-full items-center gap-2 rounded-2xl bg-wine-50/70 px-3 py-2.5 text-left text-sm dark:bg-night-line/60 lg:hidden" @click="editMail = true">
+            <span class="min-w-0 flex-1 truncate"><span class="muted">Тема: </span>{{ form.subject }}</span>
+            <span class="shrink-0 font-semibold text-wine-700 dark:text-wine-300">Изменить</span>
+          </button>
+          <div :class="editMail ? '' : 'max-lg:hidden'">
           <label class="mt-4 block text-xs font-medium muted">Тема письма</label>
           <input v-model="form.subject" class="input mt-1 h-11 text-sm" maxlength="200" />
           <label class="mt-3 block text-xs font-medium muted">Ваш текст</label>
           <textarea v-model="form.text" rows="4" maxlength="5000" class="input mt-1 h-auto resize-y py-2.5 text-sm" />
+          </div>
           <div class="mt-3 grid grid-cols-2 gap-2">
             <button class="btn-ghost h-10 text-sm" @click="preview"><Icon name="mail" :size="16" />Просмотр</button>
             <button class="btn-ghost h-10 text-sm" :disabled="!comp?.price || !comp?.mail_ready" @click="testOpen = true"><Icon name="send" :size="16" />Тест себе</button>

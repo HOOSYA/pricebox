@@ -12,6 +12,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from pydantic import BaseModel, Field
 from sqlalchemy import Date, and_, cast, delete, func, or_, select
 
+from app.chats import avatars
 from app.core.audit import audit
 from app.core.deps import DB, ApproveStaff, CurrentStaff, CurrentTenant, DeleteStaff, SalesStaff, StaffAdmin
 from app.customers.phone import normalize_phone
@@ -122,7 +123,8 @@ async def _order_detail(db, tenant, o: Order) -> dict:
     stats = (await db.execute(select(func.count(), func.coalesce(func.sum(Order.total), 0)).where(
         Order.customer_id == o.customer_id, Order.status != "cancelled"))).one()
     d["customer"] = {"id": c.id, "name": c.name, "phone": c.phone, "email": c.email, "company": c.company,
-                     "orders": stats[0], "spent": float(stats[1])} if c else None
+                     "orders": stats[0], "spent": float(stats[1]),
+                     "avatar": (await avatars.urls(db, [c.id])).get(c.id)} if c else None
     d["history"], d["notes"] = hist, notes
     # Склад — только для сотрудников: кто собирает, что взято, отметки кладовщика на подтверждение
     from app.models.orders import WH_MARKS
@@ -442,6 +444,7 @@ async def list_customers(
     rows = (await db.execute(base.order_by(*order).limit(limit).offset(offset))).all()
     ids = [c.id for c, *_ in rows]
     mgr = await _staff_names(db, tenant)
+    avs = await avatars.urls(db, ids)
     idents: dict[int, list] = {}
     if ids:
         for i in (await db.execute(select(AuthIdentity).where(AuthIdentity.customer_id.in_(ids)))).scalars():
@@ -451,7 +454,7 @@ async def list_customers(
             "id": c.id, "name": c.name, "phone": c.phone, "email": c.email, "company": c.company,
             "created_at": c.created_at, "last_seen_at": c.last_seen_at, "orders": n or 0, "spent": float(spent or 0),
             "last_order_at": last, "identities": _identities_out(idents.get(c.id, [])),
-            "manager_id": c.manager_id, "manager": mgr.get(c.manager_id), "access": c.access,
+            "manager_id": c.manager_id, "manager": mgr.get(c.manager_id), "access": c.access, "avatar": avs.get(c.id),
         } for c, n, spent, last in rows],
         "total": total,
         "pending": pending,  # ждут одобрения регистрации
@@ -527,7 +530,7 @@ async def _customer_detail(db, tenant, c: Customer) -> dict:
     activity.sort(key=lambda a: a["at"], reverse=True)
     return {
         "id": c.id, "name": c.name, "phone": c.phone, "email": c.email, "company": c.company, "notes": c.notes,
-        "created_at": c.created_at, "last_seen_at": c.last_seen_at,
+        "avatar": (await avatars.urls(db, [c.id])).get(c.id), "created_at": c.created_at, "last_seen_at": c.last_seen_at,
         "discount_pct": float(c.discount_pct or 0), "max_discount": float(service.max_discount(tenant)),
         "manager_id": c.manager_id, "manager": staff.get(c.manager_id),
         "access": c.access, "access_at": c.access_at, "access_by": staff.get(c.access_by),

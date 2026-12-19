@@ -15,7 +15,7 @@ const router = useRouter()
 
 type Mark = 'short' | 'missing' | 'quality' | 'missort'
 interface Item {
-  id: number; title: string; qty: number; pack_qty: number | null; image: string | null
+  id: number; pos?: number; title: string; qty: number; pack_qty: number | null; image: string | null
   kind: string | null; variety: string | null; color: string | null; length: number | null; country: string | null; plantation: string | null
   picked: number | null; mark: Mark | null; mark_label: string | null; mark_note: string | null; mark_qty: number | null
   replaced: boolean; waiting_client: boolean; problem: boolean; problem_label: string | null
@@ -49,9 +49,23 @@ document.addEventListener('visibilitychange', onVis)
 onUnmounted(() => { document.removeEventListener('visibilitychange', onVis); lock?.release().catch(() => {}); clearTimeout(toastT) })
 
 const done = (it: Item) => (it.picked ?? 0) >= it.qty || !!it.mark
+// Вид списка — выбирает кладовщик, запоминается на этом телефоне:
+//  kind  — по видам (обход склада: вид → плантация → название), list — одним списком по алфавиту, компактно,
+//  order — как в заказе (с номерами позиций, удобно сверять с накладной)
+type View = 'kind' | 'list' | 'order'
+const VIEWS: { k: View; l: string }[] = [{ k: 'kind', l: 'По видам' }, { k: 'list', l: 'Списком' }, { k: 'order', l: 'Как в заказе' }]
+const VIEW_KEY = 'pick-view'
+const view = ref<View>((() => { try { const v = localStorage.getItem(VIEW_KEY); return v === 'list' || v === 'order' ? v : 'kind' } catch { return 'kind' } })())
+function setView(v: View) { view.value = v; try { localStorage.setItem(VIEW_KEY, v) } catch { /* приватный режим */ } }
+const compact = computed(() => view.value === 'list')
+// Подсказку про свайпы показываем, пока кладовщик не собрал хотя бы одну позицию
+const HINT_KEY = 'pick-hint-done'
+const hintSeen = ref((() => { try { return !!localStorage.getItem(HINT_KEY) } catch { return false } })())
 // Сначала то, что ещё собрать; ниже — с отметкой; в самом низу — взятое
 const groups = computed(() => {
   const todo = (d.value?.items ?? []).filter((i) => !done(i))
+  if (view.value === 'list') return [['', [...todo].sort((a, b) => a.title.localeCompare(b.title, 'ru'))]] as [string, Item[]][]
+  if (view.value === 'order') return [['', [...todo].sort((a, b) => (a.pos ?? 0) - (b.pos ?? 0))]] as [string, Item[]][]
   const by = new Map<string, Item[]>()
   for (const i of todo) { const k = i.kind || 'Другое'; if (!by.has(k)) by.set(k, []); by.get(k)!.push(i) }
   return [...by.entries()]
@@ -88,6 +102,7 @@ async function undo() { const t = toast.value; toast.value = null; if (t) await 
 
 async function swipeRight(it: Item) {
   if (closed.value) return
+  if (!hintSeen.value) { hintSeen.value = true; try { localStorage.setItem(HINT_KEY, '1') } catch { /* приватный режим */ } }
   const prev = it.picked
   if ((it.picked ?? 0) >= it.qty && !it.mark) {  // уже взято — свайп снимает «взял»
     if (await call(`/items/${it.id}/pick`, { picked: null })) showToast(`Снято: ${it.title}`, () => call(`/items/${it.id}/pick`, { picked: prev }))
@@ -188,19 +203,24 @@ const facts = (i: Item) => [i.plantation, i.color, i.length ? `${i.length} см`
         <div class="mt-1.5 h-2.5 overflow-hidden rounded-full bg-wine-50 dark:bg-night-line">
           <div class="h-full rounded-full transition-all" :class="allDone ? 'bg-emerald-500' : 'bg-wine-600'" :style="{ width: (d.progress.done / Math.max(1, d.progress.total)) * 100 + '%' }" />
         </div>
-        <p v-if="!closed" class="mt-2 text-xs muted">Свайп вправо — взял · влево или касание — меньше, нет, пересорт, качество</p>
+        <p v-if="!closed && !hintSeen" class="mt-2 text-xs muted">Свайп вправо — взял · влево или касание — меньше, нет, пересорт, качество</p>
+        <div v-if="!closed && d.items.length > 1" class="mt-3 flex gap-1 rounded-2xl bg-wine-50/70 p-1 dark:bg-night-line/60" role="tablist" aria-label="Вид списка">
+          <button v-for="v in VIEWS" :key="v.k" type="button" role="tab" :aria-selected="view === v.k" class="h-9 flex-1 rounded-xl text-[13px] font-semibold transition"
+            :class="view === v.k ? 'bg-white text-wine-800 shadow-sm dark:bg-night-card dark:text-wine-100' : 'muted'" @click="setView(v.k)">{{ v.l }}</button>
+        </div>
       </div>
 
-      <section v-for="[kind, list] in groups" :key="kind" class="mt-5">
-        <p class="px-1 text-xs font-bold uppercase tracking-wide muted">{{ kind }}</p>
+      <section v-for="[kind, list] in groups" :key="kind || view" :class="kind ? 'mt-5' : 'mt-3'">
+        <p v-if="kind" class="px-1 text-xs font-bold uppercase tracking-wide muted">{{ kind }}</p>
         <ul class="card mt-2 divide-y divide-wine-50 overflow-hidden dark:divide-night-line">
           <li v-for="it in list" :key="it.id">
             <SwipeRow :disabled="busy || closed" right-label="✓ Взял" left-label="Меньше · нет · пересорт" @right="swipeRight(it)" @left="swipeLeft(it)" @tap="swipeLeft(it)">
-              <div class="flex items-center gap-3 px-3 py-3">
-                <img v-if="it.image" :src="it.image" class="h-16 w-14 shrink-0 rounded-xl object-cover" alt="" draggable="false" />
+              <div class="flex items-center gap-3 px-3" :class="compact ? 'py-2' : 'py-3'">
+                <span v-if="view === 'order'" class="w-6 shrink-0 text-right text-sm font-bold tabular-nums muted">{{ it.pos }}</span>
+                <img v-if="it.image" :src="it.image" class="shrink-0 object-cover" :class="compact ? 'h-11 w-10 rounded-lg' : 'h-16 w-14 rounded-xl'" alt="" draggable="false" />
                 <div class="min-w-0 flex-1">
-                  <p class="font-semibold leading-snug">{{ it.title }}</p>
-                  <p v-if="facts(it).length" class="mt-0.5 text-xs muted">{{ facts(it).join(' · ') }}</p>
+                  <p class="font-semibold leading-snug" :class="compact ? 'text-[15px]' : ''">{{ it.title }}</p>
+                  <p v-if="facts(it).length" class="mt-0.5 muted" :class="compact ? 'truncate text-[11px]' : 'text-xs'">{{ facts(it).join(' · ') }}</p>
                   <p v-if="it.replaced" class="mt-1 text-xs font-semibold text-sky-700 dark:text-sky-300">замена по согласию клиента</p>
                   <p v-if="it.waiting_client" class="mt-1 text-xs font-semibold text-violet-700 dark:text-violet-300">клиенту предложена замена — ждём ответа</p>
                   <p v-if="it.problem" class="mt-1 text-xs font-semibold text-red-700 dark:text-red-300">{{ it.problem_label }} (отметка закупки)</p>

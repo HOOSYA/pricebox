@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import BackButton from '@/components/BackButton.vue'
+import Avatar from '@/components/Avatar.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ACCESS_LABEL, adminApi, can, canManage, PROVIDER_LABEL, salesStaff, staffMe, team as loadTeam, type CustomerFull, type DuplicateRow, type StaffMe, type Team } from '@/api/admin'
 import { ApiError } from '@/api/client'
@@ -138,7 +139,8 @@ const vkUrl = (x: CustomerFull) => x.identities.vk ? `https://vk.com/id${x.ident
   <p v-if="error" class="mt-3 rounded-2xl bg-wine-50 p-3 text-sm font-medium text-wine-800 dark:bg-night-line dark:text-wine-100">{{ error }}</p>
 
   <template v-if="c">
-    <header class="mt-3 flex flex-wrap items-end gap-x-4 gap-y-1">
+    <header class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+      <Avatar :name="c.name || c.company" :src="c.avatar" :id="c.id" :size="52" />
       <h1 class="h-serif text-3xl">{{ c.name || 'Без имени' }}</h1>
       <p v-if="c.company" class="pb-1 text-lg muted">{{ c.company }}</p>
       <button v-if="can(me, 'delete')" class="btn ml-auto h-9 gap-1.5 px-3 text-sm text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" :disabled="busy" @click="remove"><Icon name="trash" :size="16" />Удалить клиента</button>

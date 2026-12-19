@@ -9,16 +9,17 @@ import { dayMonth, money } from '@/api/format'
 import { useLive } from '@/composables/live'
 import { callTo, telHref } from '@/composables/telegram'
 import Icon from '@/components/Icon.vue'
+import Avatar from '@/components/Avatar.vue'
 import ChatThread from '@/components/ChatThread.vue'
 import OrderDrawer from '@/components/admin/OrderDrawer.vue'
 import SlideOver from '@/components/SlideOver.vue'
 
 interface Conv {
-  customer: { id: number; name: string | null; company: string | null; phone: string | null; manager: string | null }
+  customer: { id: number; name: string | null; company: string | null; phone: string | null; manager: string | null; avatar?: string | null }
   last: ChatMessage | null; unread: number; active: ChatOrder[]
 }
 interface Detail {
-  customer: { id: number; name: string | null; company: string | null; phone: string | null; email: string | null; manager: string | null; channels: string[] }
+  customer: { id: number; name: string | null; company: string | null; phone: string | null; email: string | null; manager: string | null; channels: string[]; avatar?: string | null }
   stats: { orders: number; spent: number }
   orders: { id: number; number: number; status: OrderStatus; total: number; created_at: string; desired_date: string | null; items: number; messages: number }[]
   default_order: number | null
@@ -67,7 +68,6 @@ onUnmounted(() => clearTimeout(lt))
 
 const activeOrders = computed<ChatOrder[]>(() => (detail.value?.orders ?? []).filter((o) => !['done', 'cancelled'].includes(o.status)).map(({ id, number, status }) => ({ id, number, status })))
 const open = (id: number) => router.push(`/admin/chats/${id}`)
-const initials = (n: string | null) => (n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase()
 const TIME = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' })
 function when(iso: string) {
   const d = new Date(iso), now = new Date()
@@ -79,8 +79,6 @@ function preview(c: Conv) {
   const who = m.author === 'staff' ? (m.by ? `${m.by}: ` : 'Вы: ') : ''
   return who + (m.text || (m.attachments?.length ? 'Фото' : ''))
 }
-const PALETTE = ['bg-rose-100 text-rose-800', 'bg-sky-100 text-sky-800', 'bg-amber-100 text-amber-800', 'bg-emerald-100 text-emerald-800', 'bg-violet-100 text-violet-800', 'bg-teal-100 text-teal-800']
-const avatarCls = (id: number) => PALETTE[id % PALETTE.length] + ' dark:bg-night-line dark:text-wine-100'
 const current = computed(() => list.value.find((c) => c.customer.id === cid.value))
 </script>
 
@@ -108,7 +106,7 @@ const current = computed(() => list.value.find((c) => c.customer.id === cid.valu
               Клиенты без переписки</p>
             <button type="button" class="flex w-full items-start gap-3 rounded-2xl px-3 py-3 text-left transition"
               :class="c.customer.id === cid ? 'bg-wine-700 text-white' : 'hover:bg-wine-50 dark:hover:bg-night-line'" @click="open(c.customer.id)">
-              <span class="grid h-11 w-11 shrink-0 place-items-center rounded-full text-sm font-bold" :class="c.customer.id === cid ? 'bg-white/20 text-white' : avatarCls(c.customer.id)">{{ initials(c.customer.name) }}</span>
+              <Avatar :name="c.customer.name" :src="c.customer.avatar" :id="c.customer.id" :size="44" :active="c.customer.id === cid" />
               <span class="min-w-0 flex-1">
                 <span class="flex items-baseline gap-2">
                   <span class="min-w-0 flex-1 truncate font-semibold">{{ c.customer.name || 'Без имени' }}</span>
@@ -139,7 +137,7 @@ const current = computed(() => list.value.find((c) => c.customer.id === cid.valu
       <section v-if="cid" class="vv-fit fixed inset-0 z-50 flex min-h-0 flex-col bg-cream dark:bg-night lg:static lg:z-auto">
         <header class="flex shrink-0 items-center gap-3 border-b border-wine-100 bg-white/80 px-3 py-2.5 backdrop-blur dark:border-night-line dark:bg-night-card/80 sm:px-5" :style="{ paddingTop: 'max(var(--safe-top), 10px)' }">
           <button type="button" class="grid h-10 w-10 shrink-0 place-items-center rounded-full hover:bg-wine-50 dark:hover:bg-night-line lg:hidden" aria-label="К списку" @click="router.push('/admin/chats')"><Icon name="back" /></button>
-          <span class="hidden h-10 w-10 shrink-0 place-items-center rounded-full text-sm font-bold sm:grid" :class="avatarCls(cid)">{{ initials(detail?.customer.name ?? current?.customer.name ?? null) }}</span>
+          <Avatar :name="detail?.customer.name ?? current?.customer.name ?? null" :src="detail?.customer.avatar ?? current?.customer.avatar" :id="cid" :size="40" />
           <div class="min-w-0 flex-1">
             <p class="truncate font-semibold">{{ detail?.customer.name || current?.customer.name || 'Клиент' }}</p>
             <p class="truncate text-xs muted">{{ detail?.customer.company }}<template v-if="detail?.customer.manager"> · менеджер {{ detail.customer.manager }}</template></p>
@@ -164,7 +162,7 @@ const current = computed(() => list.value.find((c) => c.customer.id === cid.valu
         <div class="nice-scroll h-full overflow-y-auto p-5">
           <template v-if="detail">
             <div class="text-center">
-              <span class="mx-auto grid h-16 w-16 place-items-center rounded-full text-lg font-bold" :class="avatarCls(cid)">{{ initials(detail.customer.name) }}</span>
+              <Avatar class="mx-auto" :name="detail.customer.name" :src="detail.customer.avatar" :id="cid" :size="64" />
               <p class="mt-3 font-semibold">{{ detail.customer.name }}</p>
               <p class="text-sm muted">{{ detail.customer.company }}</p>
               <RouterLink :to="`/admin/customers/${cid}`" class="mt-2 inline-flex items-center gap-1 text-sm font-semibold text-wine-700 hover:underline dark:text-wine-200">Карточка клиента<Icon name="chevron" :size="14" /></RouterLink>
