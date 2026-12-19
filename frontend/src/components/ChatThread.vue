@@ -86,6 +86,7 @@ async function load() {
   try {
     const r = await api<{ items: ChatMessage[]; more: boolean }>(msgPath(), { staff: props.staff })
     const stick = nearBottom() || !items.value.length
+    const prevLast = items.value[items.value.length - 1]?.id ?? 0
     const grew = r.items.length && r.items[r.items.length - 1]?.id !== items.value[items.value.length - 1]?.id
     // подгруженную раньше историю не теряем
     const oldest = r.items[0]?.id ?? Infinity
@@ -93,6 +94,7 @@ async function load() {
     if (!items.value.length || items.value[0].id >= oldest) more.value = r.more
     emit('read')
     if (grew && stick) await toBottom(!!items.value.length)
+    else if (grew && prevLast) unseen.value += items.value.filter((m) => m.id > prevLast && m.author !== (props.staff ? 'staff' : 'customer')).length
   } catch (e) { error.value = (e as Error).message }
 }
 async function loadOlder() {
@@ -106,7 +108,13 @@ async function loadOlder() {
     if (box.value) box.value.scrollTop += box.value.scrollHeight - h
   } finally { loadingOld.value = false }
 }
-const onScroll = () => { if (box.value && box.value.scrollTop < 80) loadOlder() }
+// Пока читаете историю, новые сообщения не дёргают ленту — внизу плашка «↓ N новых»
+const unseen = ref(0)
+const onScroll = () => {
+  if (box.value && box.value.scrollTop < 80) loadOlder()
+  if (unseen.value && nearBottom()) unseen.value = 0
+}
+const jumpDown = () => { unseen.value = 0; toBottom(true) }
 
 async function send() {
   if (!canSend.value) return
@@ -147,9 +155,10 @@ function insert(t: string) {
 function grow() {
   const el = input.value
   if (!el) return
-  // растёт с текстом до 40% экрана (дальше — прокрутка внутри поля); курсор всегда виден
+  // растёт с текстом; курсор всегда виден
   el.style.height = 'auto'
-  const max = Math.max(140, Math.round((window.visualViewport?.height ?? innerHeight) * 0.4))
+  // до ~5 строк, дальше — прокрутка внутри поля (на низком экране с клавиатурой — не больше трети видимой области)
+  const max = Math.min(136, Math.max(64, Math.round((window.visualViewport?.height ?? innerHeight) * 0.33)))
   el.style.height = Math.min(el.scrollHeight + 2, max) + 'px'
   el.style.overflowY = el.scrollHeight + 2 > max ? 'auto' : 'hidden'
 }
@@ -200,7 +209,7 @@ defineExpose({ focus: () => input.value?.focus(), reload: load })
             </button>
           </div>
           <div class="group flex items-end gap-1.5 transition-opacity" :class="[mine(r.m) ? 'flex-row-reverse' : '', r.tail ? 'mb-2' : 'mb-0.5', dim(r.m) ? 'opacity-50' : '']">
-            <div class="relative max-w-[82%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug sm:max-w-[70%]" @click.stop="staff && orderList.length && touch() && (menuFor = menuFor === r.m.id ? null : r.m.id)"
+            <div class="relative max-w-[78%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug sm:max-w-[70%]" @click.stop="staff && orderList.length && touch() && (menuFor = menuFor === r.m.id ? null : r.m.id)"
               :class="[mine(r.m) ? 'bg-wine-700 text-white' : 'bg-white shadow-card dark:bg-night-line dark:shadow-none',
                        r.tail ? (mine(r.m) ? 'rounded-br-md' : 'rounded-bl-md') : '',
                        r.m.kind === 'claim' ? 'ring-2 ring-amber-400' : '']">
@@ -210,7 +219,7 @@ defineExpose({ focus: () => input.value?.focus(), reload: load })
                   <img :src="a.thumb" alt="Фото" class="aspect-square w-full max-w-[240px] object-cover" loading="lazy" />
                 </button>
               </div>
-              <p v-if="r.m.text" class="whitespace-pre-line break-words">{{ r.m.text }}</p>
+              <p v-if="r.m.text" class="whitespace-pre-line break-words [overflow-wrap:anywhere]">{{ r.m.text }}</p>
               <p class="mt-0.5 flex items-center justify-end gap-1 text-[10px] leading-none" :class="mine(r.m) ? 'text-white/70' : 'muted'">
                 <span v-if="r.m.source === 'telegram'" title="Из Telegram">Telegram ·</span>{{ TIME.format(new Date(r.m.at)) }}
                 <Icon v-if="mine(r.m)" name="check" :size="12" :class="r.m.read ? '' : 'opacity-60'" />
@@ -236,6 +245,10 @@ defineExpose({ focus: () => input.value?.focus(), reload: load })
           </div>
         </template>
       </template>
+      <div v-if="unseen" class="pointer-events-none sticky bottom-1 z-[2] flex justify-center">
+        <button type="button" class="pointer-events-auto inline-flex h-9 items-center gap-1.5 rounded-full bg-wine-700 px-4 text-sm font-semibold text-white shadow-lift" @click="jumpDown">
+          <Icon name="chevron" :size="14" class="rotate-90" />{{ unseen }} {{ unseen === 1 ? 'новое' : unseen < 5 ? 'новых' : 'новых' }}</button>
+      </div>
     </div>
 
     <form class="shrink-0 border-t border-wine-100 bg-white/70 px-3 pb-3 pt-2 backdrop-blur dark:border-night-line dark:bg-night-card/70 sm:px-4"

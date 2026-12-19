@@ -22,7 +22,7 @@ function act(k: 'cam' | 'gal' | 'quick') {
   open.value = false
   if (k === 'cam') cam.value?.click()
   else if (k === 'gal') gal.value?.click()
-  else emit('quick')
+  else { (document.activeElement as HTMLElement | null)?.blur?.(); emit('quick') }
 }
 const outside = (e: Event) => { if (open.value && root.value && !root.value.contains(e.target as Node)) open.value = false }
 onMounted(() => document.addEventListener('pointerdown', outside))

@@ -7,6 +7,7 @@ import { adminApi } from '@/api/admin'
 import { ORDER_STATUS, type ChatMessage, type ChatOrder, type OrderStatus } from '@/api/types'
 import { dayMonth, money } from '@/api/format'
 import { useLive } from '@/composables/live'
+import { lockScroll } from '@/composables/keyboard'
 import { callTo, telHref } from '@/composables/telegram'
 import Icon from '@/components/Icon.vue'
 import Avatar from '@/components/Avatar.vue'
@@ -64,7 +65,11 @@ useLive('/admin/events', true, (e) => {
   clearTimeout(lt)
   lt = window.setTimeout(() => { loadList(); if (e.kind !== 'message' && e.kind !== 'read') loadDetail() }, 300)
 })
-onUnmounted(() => clearTimeout(lt))
+// Открыт диалог — страница под ним не прокручивается (iPhone иначе уводит поле ввода за клавиатуру)
+let locked = false
+const setLock = (on: boolean) => { if (on !== locked) { locked = on; lockScroll(on) } }
+watch(cid, (v) => setLock(!!v), { immediate: true })
+onUnmounted(() => { clearTimeout(lt); setLock(false) })
 
 const activeOrders = computed<ChatOrder[]>(() => (detail.value?.orders ?? []).filter((o) => !['done', 'cancelled'].includes(o.status)).map(({ id, number, status }) => ({ id, number, status })))
 const open = (id: number) => router.push(`/admin/chats/${id}`)

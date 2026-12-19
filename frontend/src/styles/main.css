@@ -28,6 +28,7 @@ html.kb-open { --nav-h: 0px; }
 }
 html.kb-open .hide-on-kb, html.chat-full .hide-on-kb { display: none !important; }
 html.chat-full, html.chat-full body, html.sheet-open, html.sheet-open body { overflow: hidden; }
+html.scroll-lock, html.scroll-lock body { overflow: hidden; overscroll-behavior: none; }
 /* Экраны чата на телефоне держатся за видимую область (над клавиатурой): Chrome на Android при открытой
    клавиатуре не уменьшает 100dvh/inset-0 — поле ввода оказывалось под клавиатурой. --vvh/--vvt — keyboard.ts */
 @media (max-width: 1023.98px) {

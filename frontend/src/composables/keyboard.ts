@@ -4,6 +4,15 @@
 import { ref } from 'vue'
 
 export const kbOpen = ref(false)
+const IOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+
+/** Экран чата открыт: страница под ним не прокручивается. Иначе iPhone при открытии клавиатуры прокручивает
+ *  саму страницу, и окно чата вместе с полем ввода уезжает за клавиатуру. Счётчик — чатов может быть несколько. */
+let locks = 0
+export function lockScroll(on: boolean) {
+  locks = Math.max(0, locks + (on ? 1 : -1))
+  document.documentElement.classList.toggle('scroll-lock', locks > 0)
+}
 const TEXT = /^(text|search|email|tel|url|password|number)$/
 
 function isTyping(el: Element | null): boolean {
@@ -21,6 +30,9 @@ export function installKeyboard() {
   const last: Record<string, string> = {}
   const setVar = (k: string, v: string) => { if (last[k] !== v) { last[k] = v; root.style.setProperty(k, v) } }
   const sync = () => {
+    // iPhone с открытым чатом: Safari всё равно прокручивает страницу к полю ввода — возвращаем её наверх,
+    // а окно чата само встаёт над клавиатурой по --vvt/--vvh
+    if (IOS && locks > 0 && window.scrollY !== 0) window.scrollTo(0, 0)
     const h = vv ? vv.height : window.innerHeight
     setVar('--vvh', `${Math.round(h)}px`)
     setVar('--vvt', `${Math.round(vv ? vv.offsetTop : 0)}px`)

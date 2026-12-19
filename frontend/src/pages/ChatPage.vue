@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Чат с менеджером: вся переписка клиента с магазином в одном месте (сайт и Telegram).
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { lockScroll } from '@/composables/keyboard'
 import { useRoute, useRouter } from 'vue-router'
 import { api, tokens } from '@/api/client'
 import type { ChatOrder, OrderStatus } from "@/api/types"
@@ -14,6 +15,8 @@ const active = ref<ChatOrder[]>([])
 const manager = ref<string | null>(null)
 const authed = computed(() => !!tokens.customer)
 const preset = computed(() => (route.query.order ? Number(route.query.order) : null))
+lockScroll(true)
+onUnmounted(() => lockScroll(false))
 onMounted(async () => {
   if (!authed.value) return
   try {

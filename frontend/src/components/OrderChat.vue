@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { lockScroll } from '@/composables/keyboard'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '@/api/client'
 import type { ChatMessage, Photo } from '@/api/types'
@@ -71,7 +72,7 @@ function grow() {
   const el = input.value
   if (!el) return
   el.style.height = 'auto'
-  const max = Math.max(132, Math.round((window.visualViewport?.height ?? innerHeight) * 0.4))
+  const max = Math.min(136, Math.max(64, Math.round((window.visualViewport?.height ?? innerHeight) * 0.33)))
   el.style.height = Math.min(el.scrollHeight + 2, max) + 'px'
   el.style.overflowY = el.scrollHeight + 2 > max ? 'auto' : 'hidden'
 }
@@ -82,16 +83,18 @@ function open(e?: FocusEvent | Event) {
   if (full.value || (e && !mobile())) return
   full.value = true; seen.value = true
   document.documentElement.classList.add('chat-full')
+  lockScroll(true)
   toBottom()
 }
 function close() {
+  if (full.value) lockScroll(false)
   full.value = false
   document.documentElement.classList.remove('chat-full')
   input.value?.blur()
 }
 watch(() => props.tick, load)
 onMounted(load)
-onBeforeUnmount(() => document.documentElement.classList.remove('chat-full'))
+onBeforeUnmount(() => { if (full.value) lockScroll(false); document.documentElement.classList.remove('chat-full') })
 // Клавиатура меняет высоту видимой области — держим последние сообщения на виду
 const keep = () => { if (full.value) toBottom() }
 onMounted(() => window.visualViewport?.addEventListener('resize', keep))
@@ -131,7 +134,7 @@ defineExpose({ open })
           {{ m.text }} <span class="whitespace-nowrap opacity-70">· {{ dateTime(m.at) }}</span>
         </p>
         <div v-else class="flex" :class="mine(m) ? 'justify-end' : 'justify-start'">
-          <div class="max-w-[85%] rounded-2xl px-3.5 py-2 text-sm"
+          <div class="max-w-[78%] rounded-2xl px-3.5 py-2 text-sm"
             :class="[mine(m) ? 'rounded-br-md bg-wine-700 text-white' : 'rounded-bl-md bg-wine-50 dark:bg-night-line',
                      m.kind === 'claim' ? 'ring-2 ring-amber-400' : '']">
             <p v-if="!mine(m)" class="text-[11px] font-semibold opacity-70">{{ m.author === 'staff' ? (m.by || 'Менеджер') : 'Клиент' }}</p>
@@ -140,7 +143,7 @@ defineExpose({ open })
                 <img :src="a.thumb" alt="Фото" class="aspect-square w-full max-w-[220px] object-cover" loading="lazy" />
               </button>
             </div>
-            <p v-if="m.text" class="whitespace-pre-line break-words">{{ m.text }}</p>
+            <p v-if="m.text" class="whitespace-pre-line break-words [overflow-wrap:anywhere]">{{ m.text }}</p>
             <p class="mt-0.5 text-right text-[10px] opacity-60">{{ dateTime(m.at) }}<template v-if="mine(m)"> · {{ m.read ? 'прочитано' : 'отправлено' }}</template></p>
           </div>
         </div>

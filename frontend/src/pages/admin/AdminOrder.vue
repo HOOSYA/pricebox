@@ -222,7 +222,7 @@ const step = (l: EditLine, d: number) => { l.qty = Math.max(1, Math.min(999, (Nu
 type Tab = 'items' | 'info' | 'log'
 const tab = ref<Tab>('items')
 const tabCls = (t: Tab) => (tab.value === t ? '' : 'max-lg:hidden')
-const showStatusNote = ref(false)
+const statusSheet = ref(false)
 const q = ref('')
 const shownItems = computed(() => {
   const list = o.value?.items ?? []
@@ -296,13 +296,29 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
         <!-- Статус -->
         <section v-if="nextActions.length || o.allowed?.includes('cancelled')" class="card p-4 sm:p-5">
           <p class="text-sm font-semibold">Изменить статус</p>
-          <div class="mt-3 flex flex-wrap gap-2">
+          <!-- Телефон: одна строка — следующий шаг и «Другой статус» (список, отмена и комментарий — в шторке) -->
+          <div class="mt-3 flex gap-2 lg:hidden">
+            <button v-if="nextActions[0]" class="btn-primary h-11 min-w-0 flex-1 px-3 text-sm" :disabled="busy" @click="setStatus(nextActions[0])">
+              <Icon name="check" :size="16" class="shrink-0" /><span class="truncate">{{ ORDER_STATUS[nextActions[0]].label }}</span></button>
+            <button v-if="nextActions.length > 1 || o.allowed?.includes('cancelled')" class="btn-ghost h-11 px-3 text-sm" :class="nextActions[0] ? 'shrink-0' : 'flex-1'" :disabled="busy" @click="statusSheet = true">
+              Другой статус<Icon name="chevron" :size="14" class="rotate-90" /></button>
+          </div>
+          <div class="mt-3 hidden flex-wrap gap-2 lg:flex">
             <button v-for="s in nextActions" :key="s" class="btn h-10 px-4 text-sm" :class="s === nextActions[0] ? 'btn-primary' : 'btn-ghost'" :disabled="busy" @click="setStatus(s)">{{ ORDER_STATUS[s].label }}</button>
             <button v-if="o.allowed?.includes('cancelled')" class="btn h-10 px-4 text-sm text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" :disabled="busy" @click="setStatus('cancelled')">Отменить заказ</button>
           </div>
-          <input v-model="statusComment" class="input mt-3 h-10 text-sm" :class="showStatusNote ? '' : 'max-lg:hidden'" maxlength="1000" placeholder="Комментарий к смене статуса (необязательно)" />
-          <button v-if="!showStatusNote" type="button" class="mt-2 text-xs font-semibold text-wine-700 dark:text-wine-300 lg:hidden" @click="showStatusNote = true">+ комментарий к смене статуса</button>
+          <input v-model="statusComment" class="input mt-3 hidden h-10 text-sm lg:block" maxlength="1000" placeholder="Комментарий к смене статуса (необязательно)" />
         </section>
+        <BottomSheet :open="statusSheet" title="Статус заказа" @close="statusSheet = false">
+          <div class="space-y-2 p-4">
+            <button v-for="st in nextActions" :key="st" class="flex h-12 w-full items-center gap-3 rounded-2xl bg-wine-50/70 px-4 text-left font-semibold active:scale-[.99] dark:bg-night-line/60"
+              :disabled="busy" @click="statusSheet = false; setStatus(st)">
+              <span class="h-2.5 w-2.5 shrink-0 rounded-full" :class="ORDER_STATUS[st].cls" />{{ ORDER_STATUS[st].label }}</button>
+            <input v-model="statusComment" class="input h-11 text-sm" maxlength="1000" placeholder="Комментарий к смене статуса (необязательно)" />
+            <button v-if="o.allowed?.includes('cancelled')" class="flex h-12 w-full items-center justify-center rounded-2xl font-semibold text-red-700 active:bg-red-50 dark:text-red-300 dark:active:bg-red-900/20"
+              :disabled="busy" @click="statusSheet = false; setStatus('cancelled')">Отменить заказ</button>
+          </div>
+        </BottomSheet>
 
         <!-- Вкладки (телефон) -->
         <nav class="sticky z-20 -mx-1 flex gap-1 rounded-2xl bg-cream/90 p-1 backdrop-blur dark:bg-night/90 lg:hidden" style="top: calc(max(12px, var(--safe-top)) + 58px)" role="tablist">
