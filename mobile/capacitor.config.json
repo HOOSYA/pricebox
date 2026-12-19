@@ -39,5 +39,12 @@
         "alert"
       ]
     }
+  },
+  "ios": {
+    "appendUserAgent": "FlowerdashApp/1 iOS",
+    "contentInset": "never",
+    "scrollEnabled": true,
+    "limitsNavigationsToAppBoundDomains": false,
+    "webContentsDebuggingEnabled": false
   }
 }

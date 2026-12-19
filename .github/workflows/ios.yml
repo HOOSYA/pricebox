@@ -1,0 +1,55 @@
+# Сборка приложения iOS на Mac в GitHub (на Linux-сервере собрать iOS нельзя — нужен Xcode).
+# Результат — неподписанный .ipa во вкладке Actions → запуск → Artifacts. Его подписывают своим Apple ID
+# при установке (Sideloadly / AltStore) или, с аккаунтом Apple Developer, отправляют в TestFlight.
+name: iOS
+
+on:
+  push:
+    branches: [devop]
+    paths: ["mobile/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Зависимости и синхронизация
+        run: |
+          npm ci --no-audit --no-fund --loglevel=error
+          npx cap sync ios
+
+      - name: Сборка (без подписи)
+        run: |
+          xcodebuild -version
+          VERSION=$(node -p "require('./package.json').version")
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tail -40
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app out/Payload/
+          cd out && zip -qr "tsvetomania-opt-$VERSION-ios-unsigned.ipa" Payload && ls -la
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-unsigned-ipa
+          path: mobile/out/*.ipa
+          retention-days: 30

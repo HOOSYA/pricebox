@@ -9,3 +9,4 @@ android/app/release/
 keystore.properties
 dist/
 android/app/google-services.json
+out/

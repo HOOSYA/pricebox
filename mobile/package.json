@@ -5,7 +5,7 @@
   "description": "Нативное приложение (Android, позже iOS) — оболочка Capacitor над сайтом магазина",
   "scripts": {
     "sync": "cap sync android",
-    "assets": "capacitor-assets generate --android --splashBackgroundColor '#FBF7F5' --splashBackgroundColorDark '#1a1214' && cp android-icon/*.xml android/app/src/main/res/mipmap-anydpi-v26/"
+    "assets": "capacitor-assets generate --android --ios --iconBackgroundColor '#7A1230' --splashBackgroundColor '#FBF7F5' --splashBackgroundColorDark '#1a1214' && cp android-icon/*.xml android/app/src/main/res/mipmap-anydpi-v26/"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",
@@ -13,6 +13,7 @@
     "@capacitor/core": "^9.2.0",
     "@capacitor/filesystem": "^9.0.0",
     "@capacitor/haptics": "^9.0.0",
+    "@capacitor/ios": "^9.2.0",
     "@capacitor/keyboard": "^9.0.0",
     "@capacitor/push-notifications": "^9.0.2",
     "@capacitor/share": "^9.0.2",
