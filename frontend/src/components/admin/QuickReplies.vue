@@ -10,9 +10,12 @@ interface Reply { title: string; text: string }
 interface Data { shared: Reply[]; mine: Reply[]; can_edit_shared: boolean }
 
 // bare — без своей кнопки (открывают снаружи через show(), например из меню «+» у поля ввода)
-const props = defineProps<{ clientName?: string | null; bare?: boolean }>()
+// inline — список встроенной панелью прямо над полем ввода (не шторкой поверх экрана: шторку на телефоне
+// с открытой клавиатурой бывает не видно). Шторка остаётся только для настройки шаблонов.
+const props = defineProps<{ clientName?: string | null; bare?: boolean; inline?: boolean }>()
 const emit = defineEmits<{ pick: [text: string] }>()
 const open = ref(false)
+const panel = ref(false)
 const data = ref<Data | null>(null)
 const me = ref('')
 const error = ref('')
@@ -20,9 +23,11 @@ const busy = ref(false)
 const edit = reactive<{ scope: 'mine' | 'shared' | null; items: Reply[] }>({ scope: null, items: [] })
 
 async function show() {
-  open.value = true
+  if (props.inline) panel.value = !panel.value
+  else open.value = true
   error.value = ''
   edit.scope = null
+  if (props.inline && !panel.value) return
   try {
     data.value = await adminApi<Data>('/admin/quick-replies')
     staffMe().then((m) => (me.value = m?.name ?? '')).catch(() => {})
@@ -34,7 +39,13 @@ function fill(t: string) {
   s = s.replace(/\{менеджер\}/g, me.value || 'Менеджер')
   return s.charAt(0).toUpperCase() + s.slice(1)
 }
-function pick(r: Reply) { emit('pick', fill(r.text)); open.value = false }
+function pick(r: Reply) { emit('pick', fill(r.text)); open.value = false; panel.value = false }
+function settings() {
+  (document.activeElement as HTMLElement | null)?.blur?.()
+  panel.value = false
+  open.value = true
+}
+const all = computed(() => [...(data.value?.mine ?? []), ...(data.value?.shared ?? [])])
 function startEdit(scope: 'mine' | 'shared') {
   edit.scope = scope
   edit.items = (scope === 'mine' ? data.value!.mine : data.value!.shared).map((x) => ({ ...x }))
@@ -52,12 +63,32 @@ const groups = computed(() => [
   { key: 'mine' as const, title: 'Мои', items: data.value?.mine ?? [], editable: true },
   { key: 'shared' as const, title: 'Общие', items: data.value?.shared ?? [], editable: !!data.value?.can_edit_shared },
 ])
-defineExpose({ show })
+defineExpose({ show, close: () => (panel.value = false) })
 </script>
 
 <template>
   <button v-if="!bare" type="button" class="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-wine-50 text-wine-800 transition hover:bg-wine-100 dark:bg-night-line dark:text-wine-100"
     aria-label="Быстрые ответы" title="Быстрые ответы" @mousedown.prevent @click="show"><Icon name="bolt" :size="20" /></button>
+
+  <div v-if="inline && panel" class="mb-2 rounded-2xl bg-white p-1.5 shadow-lift ring-1 ring-wine-100 dark:bg-night-card dark:ring-night-line">
+    <div class="flex items-center gap-1 px-2 pb-1">
+      <p class="flex-1 text-xs font-semibold uppercase tracking-wide muted">Быстрые ответы</p>
+      <button type="button" class="h-8 rounded-lg px-2 text-sm font-semibold text-wine-700 dark:text-wine-300" @mousedown.prevent @click="settings">Настроить</button>
+      <button type="button" class="grid h-8 w-8 place-items-center rounded-lg muted" aria-label="Закрыть" @mousedown.prevent @click="panel = false"><Icon name="x" :size="18" /></button>
+    </div>
+    <p v-if="error" class="px-2 pb-2 text-sm text-red-600">{{ error }}</p>
+    <div v-else-if="!data" class="px-2 pb-2 text-sm muted">Загружаем…</div>
+    <ul v-else-if="all.length" class="max-h-[min(36vh,260px)] space-y-1 overflow-y-auto overscroll-contain">
+      <li v-for="(r, i) in all" :key="i">
+        <button type="button" class="w-full rounded-xl px-3 py-2 text-left transition hover:bg-wine-50 active:bg-wine-50 dark:hover:bg-night-line dark:active:bg-night-line"
+          @mousedown.prevent @click="pick(r)">
+          <span class="block text-sm font-semibold">{{ r.title }}</span>
+          <span class="block truncate text-sm muted">{{ fill(r.text) }}</span>
+        </button>
+      </li>
+    </ul>
+    <div v-else class="px-2 pb-2 text-sm muted">Шаблонов пока нет. <button type="button" class="font-semibold text-wine-700 dark:text-wine-300" @mousedown.prevent @click="settings">Добавить</button></div>
+  </div>
 
   <BottomSheet :open="open" title="Быстрые ответы" @close="open = false">
     <p v-if="error" class="mb-3 text-sm text-red-600">{{ error }}</p>

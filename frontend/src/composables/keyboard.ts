@@ -47,6 +47,49 @@ export function installKeyboard() {
       if (Math.abs(gap) < 2 || Math.abs(gap) > 500) gap = 0
     }
     setVar('--vv-gap', `${gap}px`)
+    fit()
+    if (debug) showDebug()
+  }
+  // Самопроверка: пока печатаем в окне чата, смотрим, где фактически низ поля ввода. Если он ниже видимой
+  // области (iPhone по-разному считает размеры в Safari, на экране «Домой» и в разных версиях iOS) —
+  // укорачиваем окно чата ровно на разницу (--kb-fix). Поправка копится: каждое измерение уже с ней.
+  let fix = 0
+  const fit = () => {
+    const el = document.activeElement as HTMLElement | null
+    const box = kbOpen.value && el && isTyping(el) ? el.closest<HTMLElement>('.vv-fit, .chat-screen') : null
+    let next = 0
+    if (box && vv && Math.abs(vv.scale - 1) < 0.01) {
+      const target = el!.closest('form') ?? el!
+      const bottom = target.getBoundingClientRect().bottom
+      const visible = vv.offsetTop + vv.height
+      next = Math.round(fix + bottom - visible)
+      if (next < 2 || next > 600) next = 0
+    }
+    if (next !== fix) { fix = next; setVar('--kb-fix', `${fix}px`) }
+  }
+  // ?kbdebug=1 — цифры размеров поверх экрана (чтобы прислать скриншот), ?kbdebug=0 — выключить
+  const q = new URLSearchParams(location.search).get('kbdebug')
+  if (q !== null) localStorage.setItem('kbdebug', q)
+  const debug = localStorage.getItem('kbdebug') === '1'
+  let box: HTMLElement | null = null
+  const showDebug = () => {
+    if (!box) {
+      box = document.createElement('div')
+      box.style.cssText = 'position:fixed;left:4px;top:40%;z-index:99999;background:rgba(0,0,0,.75);color:#fff;font:11px/1.35 monospace;padding:6px 8px;border-radius:8px;pointer-events:none;white-space:pre'
+      document.body.appendChild(box)
+    }
+    const el = document.activeElement as HTMLElement | null
+    const f = el?.closest('form')?.getBoundingClientRect()
+    const c = el?.closest('.vv-fit, .chat-screen')?.getBoundingClientRect()
+    const r = (n?: number) => (n === undefined ? '-' : Math.round(n))
+    box.textContent = [
+      `inner ${window.innerWidth}x${window.innerHeight} scrollY ${r(window.scrollY)}`,
+      `vv h ${r(vv?.height)} top ${r(vv?.offsetTop)} scale ${vv?.scale.toFixed(2)}`,
+      `kb ${kbOpen.value} fix ${fix} lock ${locks}`,
+      `box ${r(c?.top)}..${r(c?.bottom)}`,
+      `form ${r(f?.top)}..${r(f?.bottom)}`,
+      `ua ${navigator.userAgent.match(/OS [\d_]+|Android [\d.]+/)?.[0] ?? ''} ${matchMedia('(display-mode: standalone)').matches ? 'pwa' : ''}`,
+    ].join('\n')
   }
   sync()
   vv?.addEventListener('resize', sync)
@@ -61,6 +104,8 @@ export function installKeyboard() {
       const was = kbOpen.value
       kbOpen.value = isTyping(document.activeElement)
       root.classList.toggle('kb-open', kbOpen.value)
+      // Клавиатура выезжает с анимацией — перепроверяем положение поля, когда она встала
+      if (kbOpen.value) { setTimeout(sync, 150); setTimeout(sync, 400); setTimeout(sync, 800) }
       // iPhone: после закрытия клавиатуры видимая область остаётся сдвинутой, и нижнее меню «отклеивается»
       // и ездит по странице до следующей прокрутки. Возвращаем страницу на место.
       sync()

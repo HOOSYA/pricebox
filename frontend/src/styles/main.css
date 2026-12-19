@@ -32,9 +32,9 @@ html.scroll-lock, html.scroll-lock body { overflow: hidden; overscroll-behavior:
 /* Экраны чата на телефоне держатся за видимую область (над клавиатурой): Chrome на Android при открытой
    клавиатуре не уменьшает 100dvh/inset-0 — поле ввода оказывалось под клавиатурой. --vvh/--vvt — keyboard.ts */
 @media (max-width: 1023.98px) {
-  .vv-fit { top: var(--vvt, 0px) !important; bottom: auto !important; height: var(--vvh, 100dvh) !important; }
+  .vv-fit { top: var(--vvt, 0px) !important; bottom: auto !important; height: calc(var(--vvh, 100dvh) - var(--kb-fix, 0px)) !important; }
   .chat-screen { position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: calc(var(--vvh, 100dvh) - var(--nav-h) - var(--safe-bottom)); }
-  html.kb-open .chat-screen { height: var(--vvh, 100dvh); }
+  html.kb-open .chat-screen { height: calc(var(--vvh, 100dvh) - var(--kb-fix, 0px)); }
 }
 /* Свой крестик очистки есть — системный убираем */
 input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }

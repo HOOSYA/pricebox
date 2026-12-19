@@ -46,10 +46,10 @@ onBeforeUnmount(() => lock(false))
 
 <template>
   <Teleport to="body">
-    <Transition name="fade"><div v-if="open" class="fixed inset-0 z-50 bg-wine-950/40 backdrop-blur-[2px]" @click="emit('close')" /></Transition>
+    <Transition name="fade"><div v-if="open" class="fixed inset-0 z-[70] bg-wine-950/40 backdrop-blur-[2px]" @click="emit('close')" /></Transition>
     <Transition name="sheet">
       <section v-if="open" role="dialog" aria-modal="true" :aria-label="title"
-        class="fixed inset-x-0 z-50 mx-auto flex flex-col rounded-t-4xl bg-cream shadow-lift dark:bg-night-card"
+        class="fixed inset-x-0 z-[70] mx-auto flex flex-col rounded-t-4xl bg-cream shadow-lift dark:bg-night-card"
         :class="[wide ? 'max-w-4xl' : 'max-w-xl', drag ? '' : 'transition-transform']"
         :style="{ bottom: 'var(--kb, 0px)', maxHeight: 'min(90dvh, calc(var(--vvh, 100dvh) - 8px))', transform: drag ? `translateY(${drag}px)` : undefined }">
         <header class="shrink-0 cursor-grab touch-none px-5 pt-2.5" @touchstart.passive="start" @touchmove.passive="move" @touchend="end" @touchcancel="end">

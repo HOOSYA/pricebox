@@ -272,9 +272,9 @@ defineExpose({ focus: () => input.value?.focus(), reload: load })
         </div>
         <div v-for="n in uploading" :key="'u' + n" class="grid h-16 w-16 shrink-0 animate-pulse place-items-center rounded-xl bg-wine-50 text-wine-400 dark:bg-night-line"><Icon name="camera" :size="20" /></div>
       </div>
+      <QuickReplies v-if="staff" ref="quick" bare inline :client-name="clientName" @pick="insert" />
       <div class="flex items-end gap-2">
         <AttachButton :disabled="pending.length + uploading >= MAX_PHOTOS" :quick="staff" @files="pick" @quick="quick?.show()" />
-        <QuickReplies v-if="staff" ref="quick" bare :client-name="clientName" @pick="insert" />
         <textarea ref="input" v-model="text" rows="1" maxlength="2000" enterkeyhint="send"
           class="input h-11 min-h-11 flex-1 resize-none overflow-hidden py-2.5 leading-snug" :placeholder="placeholder || (staff ? 'Сообщение клиенту' : 'Сообщение менеджеру')"
           @input="grow" @keydown.enter.exact="(e: KeyboardEvent) => { if (!touch()) { e.preventDefault(); send() } }" />
