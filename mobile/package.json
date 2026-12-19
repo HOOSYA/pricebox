@@ -1,11 +1,11 @@
 {
   "name": "flowerdash-mobile",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Нативное приложение (Android, позже iOS) — оболочка Capacitor над сайтом магазина",
   "scripts": {
     "sync": "cap sync android",
-    "assets": "capacitor-assets generate --android --iconBackgroundColor '#7A1230' --splashBackgroundColor '#FBF7F5' --splashBackgroundColorDark '#1a1214'"
+    "assets": "capacitor-assets generate --android --splashBackgroundColor '#FBF7F5' --splashBackgroundColorDark '#1a1214' && cp android-icon/*.xml android/app/src/main/res/mipmap-anydpi-v26/"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.0",

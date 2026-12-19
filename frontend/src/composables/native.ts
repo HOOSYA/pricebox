@@ -54,6 +54,7 @@ export function initNative(router: Router) {
   syncStatusBar()
   new MutationObserver(syncStatusBar).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   plugins().SplashScreen?.hide().catch(() => {})
+  installExternalLinks(router)
 
   const app = plugins().App
   if (!app) return
@@ -76,4 +77,36 @@ export function initNative(router: Router) {
   })
   // Возврат в приложение — обновить данные страницы (как при возврате во вкладку)
   app.addListener('resume', () => document.dispatchEvent(new Event('visibilitychange')))
+}
+
+/** Внешние ссылки в приложении. У WebView нет отдельных окон: window.open и target=_blank открывали t.me прямо в нём,
+ *  t.me перенаправлял на tg:// — WebView не умеет такую схему и показывал экран «Нет связи».
+ *  Теперь: свои страницы — роутером, чужие (Telegram, MAX, WhatsApp, tel:, mailto:) — переходом, который оболочка
+ *  перехватывает и отдаёт системе (откроется нужное приложение), а сама страница остаётся на месте. */
+function installExternalLinks(router: Router) {
+  const own = (u: URL) => /^https?:$/.test(u.protocol) && u.host === location.host
+  const go = (raw: string) => {
+    let u: URL
+    try { u = new URL(raw, location.href) } catch { return }
+    if (own(u)) {
+      if (u.pathname.startsWith('/api/') || u.pathname.startsWith('/media/')) location.href = u.href  // файлы — как есть
+      else router.push(u.pathname + u.search + u.hash)
+    } else location.href = u.href
+  }
+  const orig = window.open.bind(window)
+  window.open = ((url?: string | URL, target?: string, features?: string) => {
+    if (!url) return orig(url, target, features)
+    go(String(url))
+    return null
+  }) as typeof window.open
+  document.addEventListener('click', (e) => {
+    if (e.defaultPrevented || e.button !== 0) return
+    const a = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null
+    if (!a || a.hasAttribute('download')) return
+    let u: URL
+    try { u = new URL(a.href, location.href) } catch { return }
+    if (own(u) && a.target !== '_blank') return  // обычная ссылка внутри сайта
+    e.preventDefault()
+    go(u.href)
+  })
 }

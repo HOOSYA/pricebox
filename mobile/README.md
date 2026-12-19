@@ -21,7 +21,7 @@
 
 Нужен только Docker: JDK, Node и Android SDK живут в образе `flowerdash-android-build` (`docker/Dockerfile`),
 кэш Gradle и SDK — в томах `flowerdash-gradle`, `flowerdash-android-sdk`. Номер версии (`versionCode`)
-растёт автоматически (дата и час сборки), название версии — `version` из `package.json`.
+растёт автоматически (27 000 000 + минуты с 01.01.2026), название версии — `version` из `package.json`.
 
 ## Ключ подписи — ВАЖНО
 

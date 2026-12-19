@@ -7,7 +7,8 @@ cd "$(dirname "$0")"
 KEYDIR=${KEYDIR:-/root/.flowerdash-android}
 IMAGE=flowerdash-android-build
 VERSION_NAME=$(node -p "require('./package.json').version" 2>/dev/null || grep -m1 '"version"' package.json | sed 's/.*: "\(.*\)".*/\1/')
-VERSION_CODE=${VERSION_CODE:-$(date +%y%m%d%H)}
+# Номер сборки = 27 000 000 + минуты с 01.01.2026: растёт с каждой сборкой, больше первых сборок (26121901), влезает в int
+VERSION_CODE=${VERSION_CODE:-$(( 27000000 + ($(date +%s) - 1767225600) / 60 ))}
 
 docker build -q -t $IMAGE docker >/dev/null
 mkdir -p "$KEYDIR" dist
