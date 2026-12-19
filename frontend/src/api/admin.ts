@@ -1,4 +1,5 @@
 import type { Order, OrderStatus } from './types'
+import { isNativeApp, nativeSaveFile } from '@/composables/native'
 import { api, tokens } from './client'
 
 /** Запрос от имени сотрудника */
@@ -100,6 +101,7 @@ export async function downloadAdmin(path: string, query: Record<string, any>, fa
   if (!res.ok) throw new Error(`Ошибка ${res.status}`)
   const blob = await res.blob()
   const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') || '')?.[1] || fallbackName
+  if (isNativeApp() && await nativeSaveFile(blob, name).catch(() => false)) return
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob); a.download = name; a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 2000)

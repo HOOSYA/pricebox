@@ -6,6 +6,7 @@ import { initTheme } from './composables/theme'
 import { installKeyboard } from './composables/keyboard'
 import { inMessenger, waitForTelegram } from './composables/telegram'
 import { installPullRefresh } from './composables/pullRefresh'
+import { initNative } from './composables/native'
 import { useAuth } from './stores/auth'
 import './styles/main.css'
 import { registerSW } from 'virtual:pwa-register'
@@ -36,6 +37,7 @@ router.afterEach(() => sessionStorage.removeItem('chunk_reload'))
 
 const app = createApp(App).use(createPinia()).use(router)
 app.mount('#app')
+initNative(router)
 
 waitForTelegram().then(() => {
   initTheme()

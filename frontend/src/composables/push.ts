@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { api } from '@/api/client'
+import { isNativeApp } from './native'
 
 /** Push-уведомления на это устройство (сайт или установленное приложение). */
 export type PushState = 'unsupported' | 'ios-install' | 'denied' | 'off' | 'on'
@@ -9,7 +10,7 @@ const busy = ref(false)
 const error = ref('')
 
 const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-export const isStandalone = () => matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true
+export const isStandalone = () => isNativeApp() || matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true
 
 function b64ToBytes(s: string): Uint8Array {
   const pad = '='.repeat((4 - (s.length % 4)) % 4)

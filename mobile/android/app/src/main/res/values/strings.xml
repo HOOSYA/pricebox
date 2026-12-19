@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Цветомания Опт</string>
+    <string name="title_activity_main">Цветомания Опт</string>
+    <string name="package_name">ru.tsvetomaniaopt.app</string>
+    <string name="custom_url_scheme">ru.tsvetomaniaopt.app</string>
+</resources>

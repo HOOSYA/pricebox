@@ -1,3 +1,4 @@
+import { nativeHaptic } from './native'
 import { pageBg } from './brand'
 /** Тонкая обёртка над Telegram Web Apps SDK (https://core.telegram.org/bots/webapps). */
 interface TgWebApp {
@@ -40,7 +41,7 @@ export function waitForTelegram(timeout = 1500): Promise<TgWebApp | null> {
 
 export function haptic(kind: 'light' | 'success' | 'error' = 'light') {
   const h = tg()?.HapticFeedback
-  if (!h) return
+  if (!h) { nativeHaptic(kind); return }
   if (kind === 'light') h.impactOccurred('light')
   else h.notificationOccurred(kind)
 }

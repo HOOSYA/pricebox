@@ -2,6 +2,7 @@
 // Все способы входа одним блоком: Telegram и MAX (через бота), VK ID, почта — ссылкой или паролем.
 // Используется на странице входа и на экране «У меня уже есть аккаунт» (exclude — уже выбранный способ).
 import { computed, nextTick, onMounted, ref } from 'vue'
+import { isNativeApp } from '@/composables/native'
 import { useAuth } from '@/stores/auth'
 import { ApiError } from '@/api/client'
 import { isMiniApp } from '@/composables/telegram'
@@ -61,7 +62,8 @@ onMounted(async () => {
   if (pr) mode.value = pr.email_magic ? 'magic' : 'password'
   await nextTick()
   // Виджет Telegram (если включён разработчиком и настроен /setdomain) — дополнительно к входу через бота
-  if (pr?.telegram_widget && pr.telegram_bot && tgBox.value && show('telegram')) {
+  // В приложении всплывающее окно виджета не работает — там вход через бота (открывается приложение Telegram)
+  if (pr?.telegram_widget && pr.telegram_bot && tgBox.value && show('telegram') && !isNativeApp()) {
     ;(window as any).onTelegramAuth = (user: Record<string, unknown>) => run(async () => finish(await auth.loginTelegramWidget(user)))
     const s = document.createElement('script')
     s.src = 'https://telegram.org/js/telegram-widget.js?22'

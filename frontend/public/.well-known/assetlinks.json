@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "ru.tsvetomaniaopt.app",
+    "sha256_cert_fingerprints": ["13:54:5A:C6:F3:E0:86:D9:F7:51:40:EB:97:F5:DB:55:A3:97:7A:8E:25:5F:7B:36:AA:FD:4E:A6:68:1C:44:E5"]
+  }
+}]

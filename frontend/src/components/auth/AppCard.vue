@@ -5,11 +5,12 @@ import { computed } from 'vue'
 import { inMessenger } from '@/composables/telegram'
 import { usePush } from '@/composables/push'
 import Icon from '@/components/Icon.vue'
+import { isNativeApp } from '@/composables/native'
 
 const { state, busy, error, enable, disable } = usePush()
 const hidden = inMessenger()
 const hint = computed(() => ({
-  'unsupported': 'Этот браузер не поддерживает уведомления.',
+  'unsupported': isNativeApp() ? 'В приложении уведомления появятся со следующим обновлением. Пока они приходят в Telegram или MAX, если те подключены.' : 'Этот браузер не поддерживает уведомления.',
   'ios-install': 'На iPhone уведомления работают в установленном приложении — добавьте сайт на экран «Домой».',
   'denied': 'Уведомления запрещены в настройках браузера для этого сайта.',
   'off': 'Статусы заказов и ответы менеджера — сразу на телефон.',

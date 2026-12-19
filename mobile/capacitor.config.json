@@ -1,0 +1,43 @@
+{
+  "appId": "ru.tsvetomaniaopt.app",
+  "appName": "Цветомания Опт",
+  "webDir": "www",
+  "server": {
+    "url": "https://tsvetomania-opt.ru/?source=android",
+    "androidScheme": "https",
+    "errorPath": "offline.html",
+    "allowNavigation": [
+      "tsvetomania-opt.ru",
+      "*.tsvetomania-opt.ru",
+      "id.vk.com",
+      "login.vk.com",
+      "oauth.vk.com",
+      "id.vk.ru",
+      "login.vk.ru"
+    ]
+  },
+  "android": {
+    "appendUserAgent": "FlowerdashApp/1 Android",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1200,
+      "launchAutoHide": true,
+      "backgroundColor": "#FBF7F5",
+      "showSpinner": false
+    },
+    "Keyboard": {
+      "resize": "native"
+    },
+    "PushNotifications": {
+      "presentationOptions": [
+        "badge",
+        "sound",
+        "alert"
+      ]
+    }
+  }
+}

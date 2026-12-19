@@ -11,11 +11,17 @@ import Icon from '@/components/Icon.vue'
 const { isIOS, isStandalone, installEvent, install } = usePush()
 const show = !inMessenger() && !isStandalone()
 const ios = isIOS()
+const android = /android/i.test(navigator.userAgent)
 const help = ref(false)
+// Нативное приложение для Android (APK с сайта). Показываем, только если файл выложен на сервер.
+const APK = '/media/uploads/app/android.apk'
+const apk = ref(false)
+if (show && android) fetch(APK, { method: 'HEAD' }).then((r) => { apk.value = r.ok }).catch(() => {})
 async function go() {
-  if (installEvent.value) await install()
+  if (installEvent.value && !apk.value) await install()
   else help.value = true
 }
+async function pwa() { help.value = false; if (installEvent.value) await install() }
 </script>
 
 <template>
@@ -37,6 +43,18 @@ async function go() {
         <li class="flex gap-3"><span class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-wine-700 text-xs font-bold text-white">3</span>
           <span>Пролистайте и выберите <b>«На экран „Домой“»</b>, затем <b>«Добавить»</b>.</span></li>
       </ol>
+      <div v-else-if="apk" class="space-y-3 pb-3 text-sm">
+        <a :href="APK" download="tsvetomania-opt.apk" class="btn-primary h-14 w-full text-base"><Icon name="download" :size="20" />Скачать приложение для Android</a>
+        <ol class="space-y-3">
+          <li class="flex gap-3"><span class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-wine-700 text-xs font-bold text-white">1</span>
+            <span>Откройте скачанный файл <b>tsvetomania-opt.apk</b> (в уведомлении о загрузке или в папке «Загрузки»).</span></li>
+          <li class="flex gap-3"><span class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-wine-700 text-xs font-bold text-white">2</span>
+            <span>Если телефон спросит — разрешите установку из этого источника (браузера) и нажмите <b>«Установить»</b>.</span></li>
+          <li class="flex gap-3"><span class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-wine-700 text-xs font-bold text-white">3</span>
+            <span>Откройте <b>«Цветомания Опт»</b> и войдите — корзина и заказы те же, что на сайте.</span></li>
+        </ol>
+        <button v-if="installEvent" type="button" class="btn-ghost h-11 w-full text-sm" @click="pwa">Или установить через браузер</button>
+      </div>
       <ol v-else class="space-y-3 pb-3 text-sm">
         <li class="flex gap-3"><span class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-wine-700 text-xs font-bold text-white">1</span>
           <span>Откройте меню браузера — <b>⋮</b> в правом верхнем углу.</span></li>
