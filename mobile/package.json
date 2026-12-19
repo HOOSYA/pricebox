@@ -1,7 +1,7 @@
 {
   "name": "flowerdash-mobile",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Нативное приложение (Android, позже iOS) — оболочка Capacitor над сайтом магазина",
   "scripts": {
     "sync": "cap sync android",
