@@ -63,7 +63,7 @@ export interface Customer {
   id: number; name: string; phone: string | null; email: string | null; company: string | null; providers?: string[]
   access?: 'approved' | 'pending' | 'rejected'
   contacts?: Contact[]
-  staff_role?: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing' | null
+  staff_role?: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing' | 'storekeeper' | null
   /** Персональная скидка, % — применяется к сумме заказа */
   discount_pct?: number
 }
@@ -109,6 +109,8 @@ export interface OrderItem {
   id: number; product_id: number | null; title: string; pack_qty: number | null; price_unit: PriceUnit
   unit_price: number; qty: number; line_total: number; image: string | null
   status?: ItemStatus; status_label?: string; status_note?: string | null; replacement?: Replacement | null
+  // склад — только у сотрудников
+  picked?: number | null; wh_mark?: 'short' | 'missing' | 'quality' | 'missort' | null; wh_mark_label?: string | null; wh_note?: string | null; wh_qty?: number | null
 }
 export const ITEM_STATUS: Record<ItemStatus, { label: string; cls: string }> = {
   ok: { label: 'В заказе', cls: '' },

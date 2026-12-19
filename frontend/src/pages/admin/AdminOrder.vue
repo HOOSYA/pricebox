@@ -88,6 +88,20 @@ async function setStatus(s: OrderStatus) {
   if (ok) statusComment.value = ''
 }
 
+// ---- Склад: сборку и отметки кладовщика видит только менеджер; клиент — после подтверждения
+const whMarks = computed(() => (o.value?.items ?? []).filter((it) => it.wh_mark).length)
+const whPicked = computed(() => (o.value?.items ?? []).filter((it) => it.status !== 'removed' && ((it.picked ?? 0) >= it.qty || it.wh_mark)).length)
+const whTotal = computed(() => (o.value?.items ?? []).filter((it) => it.status !== 'removed').length)
+async function whMark(it: OrderItem, action: 'publish' | 'dismiss') {
+  if (action === 'publish' && !confirm(`Сообщить клиенту: «${it.title}» — ${(it.wh_mark_label || '').toLowerCase()}?`)) return
+  await run(() => adminApi(`/admin/orders/${props.id}/items/${it.id}/wh-mark`, { method: 'POST', body: { action } }),
+    action === 'publish' ? 'Клиент увидит отметку в заказе' : 'Отметка склада снята')
+}
+async function confirmAssembled() {
+  if (whMarks.value && !confirm(`Есть отметки склада без решения: ${whMarks.value}. Всё равно подтвердить «Собран»?`)) return
+  await setStatus('assembled')
+}
+
 // ---- Контакты
 const editContact = ref(false)
 const cf = reactive({ name: '', phone: '', company: '', comment: '', desired_date: '' })
@@ -230,6 +244,22 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
           <span class="flex shrink-0 gap-0.5 pt-0.5 text-amber-500"><Icon v-for="n in 5" :key="n" name="star" :size="16" :class="n <= o.rating ? 'fill-current' : 'opacity-30'" /></span>
           <p class="min-w-0 text-sm">{{ o.rating_comment ? `«${o.rating_comment}»` : 'Клиент оценил заказ без комментария' }}<span class="block text-xs muted">Оценка клиента · {{ dateTime(o.rated_at!) }}</span></p>
         </section>
+        <!-- Склад -->
+        <section v-if="o.warehouse?.state === 'picked' && o.status !== 'assembled' && !['done', 'cancelled'].includes(o.status)"
+          class="card border border-emerald-300 bg-emerald-50/80 p-5 dark:border-emerald-800/60 dark:bg-emerald-900/20">
+          <p class="flex items-center gap-2 font-semibold text-emerald-900 dark:text-emerald-100"><Icon name="box" :size="18" />Собран на складе<template v-if="o.warehouse.by"> · {{ o.warehouse.by }}</template></p>
+          <p class="mt-1 text-sm text-emerald-900/80 dark:text-emerald-100/80">{{ dateTime(o.warehouse.done_at!) }}<template v-if="whMarks"> · отметок склада без решения: {{ whMarks }} — они ниже в составе</template>. Клиент увидит «Собран» после подтверждения.</p>
+          <button v-if="o.allowed?.includes('assembled')" class="btn-primary mt-3 h-11 w-full text-sm sm:w-auto" :disabled="busy" @click="confirmAssembled"><Icon name="check" :size="16" />Подтвердить «Собран»</button>
+        </section>
+        <section v-else-if="o.warehouse?.state === 'picking'" class="card flex items-center gap-3 p-4">
+          <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-wine-50 text-wine-700 dark:bg-night-line dark:text-wine-200"><Icon name="box" :size="20" /></span>
+          <div class="min-w-0 flex-1">
+            <p class="text-sm font-semibold">Собирается на складе<template v-if="o.warehouse.by"> · {{ o.warehouse.by }}</template></p>
+            <div class="mt-1.5 h-1.5 overflow-hidden rounded-full bg-wine-50 dark:bg-night-line"><div class="h-full rounded-full bg-wine-600" :style="{ width: (whPicked / Math.max(1, whTotal)) * 100 + '%' }" /></div>
+          </div>
+          <span class="shrink-0 text-sm tabular-nums muted">{{ whPicked }} / {{ whTotal }}</span>
+        </section>
+
         <!-- Статус -->
         <section class="card p-5">
           <p class="text-sm font-semibold">Изменить статус</p>
@@ -261,6 +291,15 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
                   <p v-if="it.status && it.status !== 'ok'" class="mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold" :class="ITEM_STATUS[it.status].cls">
                     {{ ITEM_STATUS[it.status].label }}<template v-if="it.status === 'replace' && it.replacement"> → «{{ it.replacement.title }}», ждём клиента</template><template v-if="it.status === 'replaced' && it.replacement?.original_title"> · было «{{ it.replacement.original_title }}»</template><template v-if="it.status_note && !['replace', 'replaced'].includes(it.status)"> · {{ it.status_note }}</template>
                   </p>
+                  <div v-if="it.wh_mark" class="mt-1.5 rounded-xl bg-amber-50 p-2 text-xs dark:bg-amber-900/25" @click.stop>
+                    <p class="font-semibold text-amber-900 dark:text-amber-100">Склад: {{ it.wh_mark_label }}<template v-if="it.wh_mark === 'short'"> — {{ it.wh_qty }} из {{ it.qty }} уп.</template><span class="font-normal"> · клиент пока не видит</span></p>
+                    <p v-if="it.wh_note" class="text-amber-900/80 dark:text-amber-100/80">{{ it.wh_note }}</p>
+                    <div class="mt-1.5 flex flex-wrap gap-1.5">
+                      <button class="rounded-lg bg-amber-600 px-2.5 py-1.5 font-semibold text-white" :disabled="busy" @click="whMark(it, 'publish')">Сообщить клиенту</button>
+                      <button class="rounded-lg bg-white px-2.5 py-1.5 font-semibold text-amber-900 dark:bg-night-card dark:text-amber-100" :disabled="busy" @click="whMark(it, 'dismiss')">Не проблема</button>
+                    </div>
+                  </div>
+                  <p v-else-if="o.warehouse?.state && (it.picked ?? 0) >= it.qty && it.status !== 'removed'" class="mt-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">✓ взято на складе</p>
                 </div>
                 <p class="shrink-0 text-sm font-semibold tabular-nums" :class="it.status === 'removed' ? 'line-through' : ''">{{ money(it.line_total) }}</p>
                 <button v-if="o.editable" class="-mr-2 grid h-9 w-9 shrink-0 place-items-center rounded-full muted hover:bg-wine-50 dark:hover:bg-night-line" aria-label="Наличие, замена, убрать" @click.stop="openItem(it)"><Icon name="more" :size="18" /></button>

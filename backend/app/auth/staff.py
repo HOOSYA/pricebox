@@ -135,14 +135,14 @@ async def update_account(body: MeIn, request: Request, db: DB, tenant: CurrentTe
 class StaffIn(BaseModel):
     email: EmailStr
     name: str = Field(default="", max_length=200)
-    role: str = Field(pattern="^(developer|owner|admin|manager|purchasing)$")
+    role: str = Field(pattern="^(developer|owner|admin|manager|purchasing|storekeeper)$")
     password: str = Field(min_length=10, max_length=128)
     telegram_id: str | None = Field(default=None, max_length=20)
 
 
 class StaffPatch(BaseModel):
     name: str | None = Field(default=None, max_length=200)
-    role: str | None = Field(default=None, pattern="^(developer|owner|admin|manager|purchasing)$")
+    role: str | None = Field(default=None, pattern="^(developer|owner|admin|manager|purchasing|storekeeper)$")
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=10, max_length=128)
     telegram_id: str | None = Field(default=None, max_length=20)
@@ -279,7 +279,7 @@ INVITE_TTL = 7 * 86400
 
 
 class InviteIn(BaseModel):
-    role: str = Field(pattern="^(developer|owner|admin|manager|purchasing)$")
+    role: str = Field(pattern="^(developer|owner|admin|manager|purchasing|storekeeper)$")
 
 
 @staff_admin.post("/invites")

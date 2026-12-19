@@ -46,6 +46,35 @@ async def mark_item(oid: int, iid: int, body: MarkIn, request: Request, db: DB, 
     return await _detail(db, tenant, o, staff)
 
 
+class WhMarkIn(BaseModel):
+    action: str = Field(pattern="^(publish|dismiss)$")
+
+
+@router.post("/orders/{oid}/items/{iid}/wh-mark")
+async def confirm_wh_mark(oid: int, iid: int, body: WhMarkIn, request: Request, db: DB, tenant: CurrentTenant, staff: SalesStaff):
+    """Отметка кладовщика: «Сообщить клиенту» — становится отметкой позиции (её видит клиент), «Не проблема» — снимается."""
+    o = await _order(db, tenant, oid, lock=True, staff=staff)
+    it = items.find_item(o, iid)
+    if not it.wh_mark:
+        raise HTTPException(409, "Отметки склада по этой позиции уже нет")
+    if body.action == "publish":
+        status = {"short": "missing", "missing": "missing", "quality": "quality", "missort": "missort"}[it.wh_mark]
+        note = it.wh_note or ""
+        if it.wh_mark == "short":
+            note = f"в наличии {it.wh_qty or 0} из {it.qty} уп." + (f" — {note}" if note else "")
+        items.mark(db, o, it, status, note or None, staff, tenant)
+        await audit(db, tenant.id, staff.id, "order.wh_mark_publish", "order", o.id, {"item": iid, "mark": it.wh_mark}, request)
+        it.wh_mark, it.wh_note, it.wh_qty = None, None, None
+        await _after(db, o, "items", f"item:{iid}:{status}:{int(service.utcnow().timestamp())}")
+    else:
+        if it.wh_mark == "missing" and not it.picked:
+            it.picked = None
+        await audit(db, tenant.id, staff.id, "order.wh_mark_dismiss", "order", o.id, {"item": iid, "mark": it.wh_mark}, request)
+        it.wh_mark, it.wh_note, it.wh_qty = None, None, None
+        await _after(db, o, "items")
+    return await _detail(db, tenant, o, staff)
+
+
 class ReplaceIn(BaseModel):
     product_id: int
     qty: int = Field(ge=1, le=service.MAX_QTY)

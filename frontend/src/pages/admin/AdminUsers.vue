@@ -7,7 +7,7 @@ import { dateTime } from '@/api/format'
 import Icon from '@/components/Icon.vue'
 import BottomSheet from '@/components/BottomSheet.vue'
 
-type Role = 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing'
+type Role = 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing' | 'storekeeper'
 interface StaffB { id: number; role: Role; role_label: string; is_active: boolean; email: string; name: string; telegram_id: string | null; last_login_at: string | null; sessions?: number }
 interface Row {
   key: string; customer_id: number | null; staff: StaffB | null; name: string; email: string | null; phone: string | null; company: string | null
@@ -22,7 +22,7 @@ interface Detail {
 }
 
 const ROLE_OPTS: { v: Role; l: string }[] = [
-  { v: 'manager', l: 'Менеджер' }, { v: 'admin', l: 'Старший менеджер' }, { v: 'purchasing', l: 'Закупка' },
+  { v: 'manager', l: 'Менеджер' }, { v: 'admin', l: 'Старший менеджер' }, { v: 'purchasing', l: 'Закупка' }, { v: 'storekeeper', l: 'Кладовщик' },
   { v: 'owner', l: 'Владелец' }, { v: 'developer', l: 'Разработчик' }]
 
 const q = ref('')

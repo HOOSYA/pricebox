@@ -107,7 +107,7 @@ async function resetPassword() {
   try { tempPw.value = await adminApi(`/admin/customers/${props.id}/password`, { method: 'POST' }) } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
 }
 // Доступ к управлению: сотрудник = этот же аккаунт сайта, без отдельной регистрации
-const grantRole = ref<'manager' | 'admin' | 'owner' | 'purchasing' | 'developer'>('manager')
+const grantRole = ref<'manager' | 'admin' | 'owner' | 'purchasing' | 'storekeeper' | 'developer'>('manager')
 const isDev = computed(() => me.value?.role === 'developer')
 const canTouch = (role: string) => role === 'developer' ? isDev.value : role === 'owner' ? (isDev.value || me.value?.role === 'owner') : true
 const grantNotify = ref(true)
@@ -278,7 +278,7 @@ const vkUrl = (x: CustomerFull) => x.identities.vk ? `https://vk.com/id${x.ident
             <div v-if="canManage(me) && c.staff.id !== me?.id" class="mt-3 flex flex-wrap gap-2">
               <select :value="c.staff.role" class="input h-9 w-auto flex-1 py-0 text-sm" :disabled="busy || !canTouch(c.staff.role)"
                 @change="grant(($event.target as HTMLSelectElement).value as any)">
-                <option value="manager">Менеджер</option><option value="admin">Старший менеджер</option><option value="purchasing">Закупка</option>
+                <option value="manager">Менеджер</option><option value="admin">Старший менеджер</option><option value="purchasing">Закупка</option><option value="storekeeper">Кладовщик</option>
                 <option v-if="canTouch('owner') || c.staff.role === 'owner'" value="owner">Владелец</option>
                 <option v-if="isDev || c.staff.role === 'developer'" value="developer">Разработчик</option>
               </select>
@@ -291,6 +291,7 @@ const vkUrl = (x: CustomerFull) => x.identities.vk ? `https://vk.com/id${x.ident
               <option value="manager">Менеджер — свои клиенты и их заказы</option>
               <option value="admin">Старший менеджер — все клиенты, назначение менеджеров</option>
               <option value="purchasing">Закупка — прайс, каталог, наличие</option>
+              <option value="storekeeper">Кладовщик — сборка заказов, без цен и контактов</option>
               <option v-if="canTouch('owner')" value="owner">Владелец — всё, включая сотрудников</option>
               <option v-if="isDev" value="developer">Разработчик — полный доступ и подключения</option>
             </select>

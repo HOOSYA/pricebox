@@ -50,6 +50,7 @@ export interface AdminOrder extends Order {
   notifications?: { kind: string; status: string; recipient: string; at: string; error: string | null }[]
   allowed?: OrderStatus[]
   editable?: boolean
+  warehouse?: { state: 'picking' | 'picked' | null; by: string | null; started_at: string | null; done_at: string | null }
 }
 
 export interface OrderList {
@@ -77,7 +78,7 @@ export interface CustomerFull {
   orders: AdminOrder[]; favorites: { title: string; qty: number; orders: number }[]
   manager_notes: { id: number; text: string; at: string; by: string | null }[]
   activity: { at: string; kind: string; text: string; order_id?: number }[]
-  staff: { id: number; role: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing'; role_label: string; email: string; notify: boolean } | null
+  staff: { id: number; role: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing' | 'storekeeper'; role_label: string; email: string; notify: boolean } | null
 }
 
 /** Похожий аккаунт (возможный дубль) */
@@ -114,7 +115,7 @@ export async function switchToAdmin(): Promise<boolean> {
   } catch { return false }
 }
 
-export interface StaffMe { id: number; name: string; email: string; role: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing'; perms?: string[] }
+export interface StaffMe { id: number; name: string; email: string; role: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing' | 'storekeeper'; perms?: string[] }
 /** Есть ли у сотрудника право (список прав приходит с сервера; разработчику доступно всё) */
 export const can = (m: StaffMe | null, perm: string) => m?.role === 'developer' || !!m?.perms?.includes(perm)
 let mePromise: Promise<StaffMe> | null = null
@@ -133,7 +134,7 @@ export function team(): Promise<Team> {
   teamPromise ??= adminApi<Team>('/admin/team').catch((e) => { teamPromise = null; throw e })
   return teamPromise
 }
-export const salesStaff = (t: Team | null) => (t?.staff ?? []).filter((s) => s.role !== 'purchasing')
+export const salesStaff = (t: Team | null) => (t?.staff ?? []).filter((s) => s.role !== 'purchasing' && s.role !== 'storekeeper')
 
 /** Клиент, который заказывал регулярно, но давно молчит */
 export interface LostCustomer {

@@ -26,6 +26,8 @@ interface Dash {
 }
 interface TodoOrder { id: number; number: number; name: string; total: number; at: string }
 interface Todo {
+  picked?: { n: number; items: TodoOrder[] }
+  wh_marks?: { n: number; items: (TodoOrder & { marks: number })[] }
   new: { n: number; items: TodoOrder[] }
   claims: { n: number; items: TodoOrder[] }
   chats: { n: number; items: { id: number; name: string; since: string; n: number; text: string }[] }
@@ -61,7 +63,7 @@ function ago(iso: string) {
 const late = (iso: string, min: number) => now.value - new Date(iso).getTime() > min * 60_000
 const todoCount = computed(() => {
   const t = d.value?.todo
-  return t ? t.new.n + t.claims.n + t.chats.n + t.pending + t.unassigned : 0
+  return t ? t.new.n + t.claims.n + t.chats.n + t.pending + t.unassigned + (t.picked?.n ?? 0) + (t.wh_marks?.n ?? 0) : 0
 })
 
 const preWhen = (iso: string | null) => iso ? new Date(iso).toLocaleString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
@@ -121,6 +123,30 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
               <span v-if="c.text" class="block truncate text-xs muted">{{ c.text }}</span>
             </span>
             <span class="todo-age" :class="late(c.since, 15) ? 'todo-late' : ''">{{ ago(c.since) }}</span>
+          </RouterLink>
+          <div class="h-2" />
+        </div>
+
+        <div v-if="d.todo.picked?.n" class="card overflow-hidden">
+          <div class="flex items-center gap-3 p-4 pb-2">
+            <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-emerald-600 text-white"><Icon name="box" :size="20" /></span>
+            <p class="min-w-0 flex-1 font-semibold">Собраны — подтвердить <span class="tabular-nums">{{ d.todo.picked.n }}</span></p>
+          </div>
+          <RouterLink v-for="o in d.todo.picked.items" :key="o.id" :to="`/admin/orders/${o.id}`" class="todo-row">
+            <span class="min-w-0 flex-1 truncate">№{{ o.number }} · {{ o.name }}</span>
+            <span class="todo-age" :class="late(o.at, 30) ? 'todo-late' : ''">{{ ago(o.at) }}</span>
+          </RouterLink>
+          <div class="h-2" />
+        </div>
+
+        <div v-if="d.todo.wh_marks?.n" class="card overflow-hidden">
+          <div class="flex items-center gap-3 p-4 pb-2">
+            <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-amber-500 text-white"><Icon name="alert" :size="20" /></span>
+            <p class="min-w-0 flex-1 font-semibold">Отметки склада <span class="tabular-nums">{{ d.todo.wh_marks.n }}</span></p>
+          </div>
+          <RouterLink v-for="o in d.todo.wh_marks.items" :key="o.id" :to="`/admin/orders/${o.id}`" class="todo-row">
+            <span class="min-w-0 flex-1 truncate">№{{ o.number }} · {{ o.name }}<span class="muted"> · {{ o.marks }}</span></span>
+            <span class="todo-age" :class="late(o.at, 20) ? 'todo-late' : ''">{{ ago(o.at) }}</span>
           </RouterLink>
           <div class="h-2" />
         </div>

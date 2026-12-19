@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { adminApi } from '@/api/admin'
 import { api, tokens } from '@/api/client'
 import { useTheme } from '@/composables/theme'
@@ -14,6 +14,7 @@ import { restorePhotoJobs } from '@/composables/photoQueue'
 const info = useInfo()
 
 const router = useRouter()
+const route = useRoute()
 const { isDark, toggle } = useTheme()
 const me = ref<{ name: string; email: string; role: string; role_label: string; account: string | null; perms: string[] } | null>(null)
 const NAV = [
@@ -21,6 +22,7 @@ const NAV = [
   { to: '/admin/orders', label: 'Заказы', icon: 'list', badge: true, perm: ['orders'] },
   { to: '/admin/chats', label: 'Чаты', icon: 'chat', chats: true, perm: ['orders'] },
   { to: '/admin/customers', label: 'Клиенты', icon: 'users', perm: ['orders'], pending: true },
+  { to: '/admin/warehouse', label: 'Склад', icon: 'box', perm: ['warehouse'] },
   { to: '/admin/supply', label: 'Закупка', icon: 'truck', perm: ['supply', 'items'], module: 'supply' },
   { to: '/admin/preorder', label: 'Предзаказ', icon: 'calendar', perm: ['preorder'], module: 'preorder' },
   { to: '/admin/mailing', label: 'Рассылка', icon: 'mail', perm: ['mailing'], module: 'mailing' },
@@ -32,7 +34,11 @@ const NAV = [
 // Пункты меню — по правам роли (настраиваются разработчиком в «Настройки → Права»)
 const can = (p: string) => !!me.value?.perms?.includes(p)
 const isSales = computed(() => can('orders'))
-const nav = computed(() => NAV.filter((n) => (!n.perm || n.perm.some(can)) && (!('module' in n) || info.has(n.module as string))))
+// Кладовщик (только склад): без панели со суммами, каталога и прайса
+const isKeeper = computed(() => can('warehouse') && !can('orders') && !can('catalog'))
+const KEEPER_HIDE = new Set(['/admin', '/admin/catalog', '/admin/prices'])
+const nav = computed(() => NAV.filter((n) => (!n.perm || n.perm.some(can)) && (!('module' in n) || info.has(n.module as string))
+  && !(isKeeper.value && KEEPER_HIDE.has(n.to))))
 // Телефон: снизу 4 главных раздела + «Меню» (все разделы плитками, тема, магазин, выход)
 const tabs = computed(() => nav.value.slice(0, 4))
 const rest = computed(() => nav.value.slice(tabs.value.length))
@@ -56,6 +62,7 @@ async function poll() {
 }
 onMounted(async () => {
   try { me.value = await adminApi('/admin/auth/account') } catch { tokens.staff = null; router.replace('/admin/login'); return }
+  if (isKeeper.value && route.path === '/admin') router.replace('/admin/warehouse')
   poll()
   timer = window.setInterval(poll, 60_000)
   restorePhotoJobs()  // фото, не дошедшие до сервера в прошлый раз, уходят снова
@@ -103,10 +110,10 @@ function logout() { api('/auth/logout', { method: 'POST', staff: true }).finally
         </div>
       </div>
     </aside>
-    <main class="min-w-0 flex-1 overflow-x-clip px-4 pt-4 sm:px-8 sm:py-6 lg:pb-6" :style="{ paddingBottom: 'calc(72px + var(--safe-bottom))' }"><RouterView /></main>
+    <main class="min-w-0 flex-1 overflow-x-clip px-4 pt-4 sm:px-8 sm:py-6 lg:pb-6" :style="{ paddingBottom: route.meta.pick ? '0' : 'calc(72px + var(--safe-bottom))' }"><RouterView /></main>
 
     <!-- Нижнее меню на телефоне -->
-    <nav class="hide-on-kb stick-bottom fixed inset-x-0 bottom-0 z-40 border-t border-wine-100/70 bg-white/90 backdrop-blur-xl dark:border-night-line dark:bg-night-card/90 lg:hidden"
+    <nav v-if="!route.meta.pick" class="hide-on-kb stick-bottom fixed inset-x-0 bottom-0 z-40 border-t border-wine-100/70 bg-white/90 backdrop-blur-xl dark:border-night-line dark:bg-night-card/90 lg:hidden"
       :style="{ paddingBottom: 'var(--safe-bottom)' }" aria-label="Разделы управления">
       <ul class="flex h-16 items-stretch">
         <li v-for="n in tabs" :key="n.to" class="min-w-0 flex-1">

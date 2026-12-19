@@ -16,7 +16,7 @@ import BackupsForm from '@/components/admin/BackupsForm.vue'
 import AuthMethodsForm from '@/components/admin/AuthMethodsForm.vue'
 import { openLink } from '@/composables/telegram'
 
-interface Staff { id: number; email: string; name: string; role: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing'; role_label: string; telegram_id: string | null; is_active: boolean; last_login_at: string | null; account: string | null; customer_id?: number | null; perms?: string[] }
+interface Staff { id: number; email: string; name: string; role: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing' | 'storekeeper'; role_label: string; telegram_id: string | null; is_active: boolean; last_login_at: string | null; account: string | null; customer_id?: number | null; perms?: string[] }
 interface Integr {
   telegram: BotStatus
   telegram_staff: BotStatus
@@ -143,7 +143,7 @@ const setAccess = (patch: Partial<Access>) => run('access', async () => {
 }, 'Сохранено')
 
 // ---------- сотрудники: приглашение ссылкой, роли
-const inviteRole = ref<'manager' | 'admin' | 'owner' | 'purchasing' | 'developer'>('manager')
+const inviteRole = ref<'manager' | 'admin' | 'owner' | 'purchasing' | 'storekeeper' | 'developer'>('manager')
 const invite = ref<{ url: string; role_label: string; days: number } | null>(null)
 const copied = ref(false)
 async function loadStaff() { staff.value = (await adminApi<{ items: Staff[] }>('/admin/staff')).items }
@@ -185,7 +185,7 @@ const GROUPS = computed(() => [
     ] : []),
     ...(can('orders') || can('ordering_shop') ? [{ k: 'ordering', l: 'Приём заказов', d: 'Дни и часы', icon: 'clock' }] : []),
     ...(can('notify_settings') ? [{ k: 'telegram', l: 'Оповещения', d: 'Кому приходят заказы', icon: 'send' }] : []),
-    { k: 'staff', l: 'Сотрудники', d: 'Приглашения и роли', icon: 'users' },
+    ...(can('staff') || can('orders') ? [{ k: 'staff', l: 'Сотрудники', d: 'Приглашения и роли', icon: 'users' }] : []),
     ...(isOwner.value ? [{ k: 'backups', l: 'Резервные копии', d: 'Копии базы и восстановление', icon: 'box' }] : []),
   ] },
   ...(isDev.value ? [{ title: 'Система', items: [
@@ -386,7 +386,7 @@ const initials = (s: Staff) => (s.account || s.name || s.email || '?').trim().sp
             <p class="text-sm muted">Одноразовая ссылка — человек входит любым способом и сразу получает доступ</p>
             <div class="mt-4 flex flex-wrap gap-2">
               <select v-model="inviteRole" class="input h-11 min-w-0 flex-1 py-0 text-sm sm:w-auto sm:flex-none">
-                <option value="manager">Менеджер</option><option value="admin">Старший менеджер</option><option value="purchasing">Закупка</option><option v-if="me?.role === 'owner' || isDev" value="owner">Владелец</option><option v-if="isDev" value="developer">Разработчик</option>
+                <option value="manager">Менеджер</option><option value="admin">Старший менеджер</option><option value="purchasing">Закупка</option><option value="storekeeper">Кладовщик</option><option v-if="me?.role === 'owner' || isDev" value="owner">Владелец</option><option v-if="isDev" value="developer">Разработчик</option>
               </select>
               <button class="btn-primary h-11 text-sm" :disabled="busy === 'staff'" @click="makeInvite">Создать ссылку</button>
             </div>
@@ -421,7 +421,7 @@ const initials = (s: Staff) => (s.account || s.name || s.email || '?').trim().sp
                 </div>
                 <div v-if="canAdmin && s.id !== me?.id && canTouch(s.role)" class="flex w-full items-center gap-1 pl-[52px] sm:w-auto sm:pl-0">
                   <select :value="s.role" class="input h-9 min-w-0 flex-1 py-0 pr-8 text-sm sm:w-auto sm:flex-none" :disabled="!s.is_active" @change="setRole(s, ($event.target as HTMLSelectElement).value)">
-                    <option value="manager">Менеджер</option><option value="admin">Старший менеджер</option><option value="purchasing">Закупка</option><option v-if="me?.role === 'owner' || isDev" value="owner">Владелец</option><option v-if="isDev" value="developer">Разработчик</option>
+                    <option value="manager">Менеджер</option><option value="admin">Старший менеджер</option><option value="purchasing">Закупка</option><option value="storekeeper">Кладовщик</option><option v-if="me?.role === 'owner' || isDev" value="owner">Владелец</option><option v-if="isDev" value="developer">Разработчик</option>
                   </select>
                   <button class="grid h-9 w-9 place-items-center rounded-full muted hover:bg-wine-50 dark:hover:bg-night-line" :title="s.is_active ? 'Отключить доступ' : 'Вернуть доступ'" :aria-label="s.is_active ? 'Отключить доступ' : 'Вернуть доступ'" @click="toggleStaff(s)">
                     <Icon :name="s.is_active ? 'x' : 'refresh'" :size="16" />

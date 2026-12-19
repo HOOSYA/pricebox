@@ -77,7 +77,16 @@ async def require_staff(request: Request, db: DB, tenant: CurrentTenant) -> Staf
         raise HTTPException(401, "Требуется вход в админку")
     from app.orders.team import attach
 
-    return attach(tenant, user)  # права роли с учётом настроек разработчика
+    user = attach(tenant, user)  # права роли с учётом настроек разработчика
+    perms = set(getattr(user, "_perms", set())) - {"dev"}
+    if perms == {"warehouse"} and not request.url.path.startswith(KEEPER_PATHS):
+        # Только склад: без цен, сумм и контактов — сервер не отдаёт остальные разделы управления
+        raise HTTPException(403, "Недостаточно прав")
+    return user
+
+
+# Кладовщику (только право «Склад») доступны: склад, свой профиль и уведомления, поток событий
+KEEPER_PATHS = ("/api/admin/warehouse", "/api/admin/auth/", "/api/admin/events", "/api/admin/team/me/", "/api/admin/me/")
 
 
 def require_perm(perm: str):

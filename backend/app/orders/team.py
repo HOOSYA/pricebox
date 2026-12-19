@@ -6,6 +6,7 @@
   admin      — Старший менеджер: все клиенты и заказы, назначение менеджеров, приём заказов для всех
   manager    — Менеджер: только свои клиенты и их заказы, приём заказов для своих клиентов
   purchasing — Закупка: прайс, каталог, наличие позиций в заказах (без контактов клиентов и рассылок)
+  storekeeper — Кладовщик: стена заказов и сборка (без цен, сумм и контактов клиентов)
 """
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -16,13 +17,13 @@ from app.models import Customer, Order, StaffUser, Tenant
 
 TZ = ZoneInfo("Europe/Moscow")
 ROLES = {"developer": "Разработчик", "owner": "Владелец", "admin": "Старший менеджер", "manager": "Менеджер",
-         "purchasing": "Закупка"}
+         "purchasing": "Закупка", "storekeeper": "Кладовщик"}
 # Разработчик — полный доступ ко всему (как владелец) + подключения: боты, почта
 SENIOR = ("developer", "owner", "admin")
 SALES = ("developer", "owner", "admin", "manager")
 CATALOG = ("developer", "owner", "admin", "manager", "purchasing")
 ITEMS = ("developer", "owner", "admin", "manager", "purchasing")  # отметки наличия по позициям
-RANK = {"developer": -1, "owner": 0, "admin": 1, "manager": 2, "purchasing": 3}
+RANK = {"developer": -1, "owner": 0, "admin": 1, "manager": 2, "purchasing": 3, "storekeeper": 4}
 
 
 def SENIOR_FOR(tenant: Tenant | None) -> set[str]:  # noqa: N802
@@ -67,14 +68,16 @@ PERMS = {
     "company": ("Компания и оформление", "Название, логотип, цвет, контакты и тексты для клиентов"),
     "staff": ("Сотрудники", "Приглашения, роли, отключение доступа"),
     "delete": ("Удаление", "Удаление заказов и клиентов"),
+    "warehouse": ("Склад: сборка заказов", "Стена заказов и сборка по позициям — без цен, сумм и контактов клиентов"),
 }
 DEFAULT_PERMS = {
     "owner": set(PERMS),
     "admin": set(PERMS),
     "manager": {"orders", "items", "mailing"},
     "purchasing": {"all_clients", "items", "supply", "catalog", "preorder"},
+    "storekeeper": {"warehouse"},
 }
-EDITABLE_ROLES = ("owner", "admin", "manager", "purchasing")
+EDITABLE_ROLES = ("owner", "admin", "manager", "purchasing", "storekeeper")
 
 
 def role_perms(tenant: Tenant | None, role: str) -> set[str]:

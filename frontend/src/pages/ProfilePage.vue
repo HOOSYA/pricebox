@@ -58,7 +58,7 @@ const ThemeCard = defineComponent({
       }, m === 'light' ? 'Светлая' : m === 'dark' ? 'Тёмная' : 'Авто'))),
   ]),
 })
-const ROLE: Record<string, string> = { developer: 'разработчик', owner: 'владелец', admin: 'старший менеджер', manager: 'менеджер', purchasing: 'закупка' }
+const ROLE: Record<string, string> = { developer: 'разработчик', owner: 'владелец', admin: 'старший менеджер', manager: 'менеджер', purchasing: 'закупка', storekeeper: 'кладовщик' }
 </script>
 
 <template>

@@ -124,6 +124,17 @@ async def _order_detail(db, tenant, o: Order) -> dict:
     d["customer"] = {"id": c.id, "name": c.name, "phone": c.phone, "email": c.email, "company": c.company,
                      "orders": stats[0], "spent": float(stats[1])} if c else None
     d["history"], d["notes"] = hist, notes
+    # Склад — только для сотрудников: кто собирает, что взято, отметки кладовщика на подтверждение
+    from app.models.orders import WH_MARKS
+    wh_by = await db.get(StaffUser, o.wh_by) if o.wh_by else None
+    d["warehouse"] = {"state": o.wh_state, "by": (wh_by.name or wh_by.email) if wh_by else None,
+                      "started_at": o.wh_started_at, "done_at": o.wh_done_at}
+    by_id = {it.id: it for it in o.items}
+    for x in d.get("items") or []:
+        it = by_id.get(x["id"])
+        if it:
+            x.update(picked=it.picked, wh_mark=it.wh_mark, wh_mark_label=WH_MARKS.get(it.wh_mark or ""),
+                     wh_note=it.wh_note, wh_qty=it.wh_qty)
     mx = (await db.execute(select(AuthIdentity).where(AuthIdentity.customer_id == o.customer_id,
                                                       AuthIdentity.provider == "max"))).scalars().first()
     d["max"] = {"id": mx.provider_uid, "username": (mx.data or {}).get("username")} if mx else None
@@ -712,7 +723,10 @@ async def _todo(db, tenant, staff: StaffUser) -> dict:
         txt = (m.text or "").strip().replace("\n", " ")
         return (txt[:80] + "…") if len(txt) > 80 else (txt or "Фото")
 
+    from app.orders.warehouse import wh_counts
+
     return {
+        **await wh_counts(db, tenant.id, list(team.order_scope(staff))),
         "new": {"n": new_n or 0, "items": [brief(o) for o in new_rows]},
         "claims": {"n": claims_n or 0, "items": [{**brief(o), "at": o.claim_at or o.created_at} for o in claim_rows]},
         "chats": {"n": chats_n or 0, "items": [
@@ -922,7 +936,7 @@ async def merge_customer(cid: int, body: MergeIn, request: Request, db: DB, tena
 # ---------------- Доступ к управлению из карточки клиента ----------------
 
 class StaffGrant(BaseModel):
-    role: str = Field(pattern="^(developer|owner|admin|manager|purchasing)$")
+    role: str = Field(pattern="^(developer|owner|admin|manager|purchasing|storekeeper)$")
     notify: bool = True  # получать заказы в Telegram (если клиент входил через Telegram)
 
 

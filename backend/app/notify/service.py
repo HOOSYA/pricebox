@@ -265,7 +265,7 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
         from app.orders.events import publish
 
         await publish(o.tenant_id, o.customer_id, o.id, kind)
-    if kind.startswith(("item:", "decision:", "chat:", "claim:", "rating:")):
+    if kind.startswith(("item:", "decision:", "chat:", "claim:", "rating:", "wh:")):
         return await notify_work(db, ctx, kind)
     if not await tg.enabled():
         log.info("Telegram не настроен — уведомление по заказу №%s пропущено", o.number)
@@ -395,6 +395,26 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
         elif m.author == "staff":
             name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
             await to_client(f"💬 <b>{esc(name)}</b> по заказу №{o.number}:\n\n{body}", "chat")
+        return retry
+
+    if kind.startswith("wh:"):
+        # Склад — только менеджеру заказа (без менеджера — старшим); клиенту ничего: сначала решает менеджер
+        chats = order_recipients(tenant, staff, o.manager_id, "order_chat")
+        if kind.startswith("wh:done:"):
+            marks = sum(1 for it in o.items if it.wh_mark)
+            text = (f"📦 <b>Заказ №{o.number} собран на складе</b> · {who}\n"
+                    + (f"Отметок склада: {marks} — проверьте и подтвердите «Собран»." if marks else "Подтвердите «Собран» — тогда клиент увидит."))
+            await send(chats, text, staff_kb, "wh")
+        elif kind.startswith("wh:mark:"):
+            it = await db.get(OrderItem, int(kind.split(":")[2]))
+            if not it or it.order_id != o.id or not it.wh_mark:
+                return False
+            from app.models.orders import WH_MARKS
+            what = WH_MARKS.get(it.wh_mark, it.wh_mark)
+            extra = f" ({it.wh_qty} из {it.qty} уп.)" if it.wh_mark == "short" else ""
+            text = (f"⚠️ <b>Склад, заказ №{o.number}</b> · {who}\n«{esc(it.title)}»: {what.lower()}{extra}"
+                    + (f"\n{esc(it.wh_note)}" if it.wh_note else "") + "\n\nКлиент пока не видит — решите в заказе.")
+            await send(chats, text, staff_kb, "wh")
         return retry
 
     if kind.startswith("rating:"):

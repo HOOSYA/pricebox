@@ -48,6 +48,11 @@ class Order(Base, Timestamped):
     # Претензия после получения (цветы приехали плохие и т. п.): open — ждёт менеджера, resolved — решена
     claim_status: Mapped[str | None] = mapped_column(String(10))
     claim_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Сборка на складе — видит только менеджер; клиент увидит «Собран», когда менеджер подтвердит
+    wh_state: Mapped[str | None] = mapped_column(String(12))  # None | picking | picked
+    wh_by: Mapped[int | None] = mapped_column(ForeignKey("staff_users.id", ondelete="SET NULL"))
+    wh_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    wh_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     items: Mapped[list["OrderItem"]] = relationship(lazy="selectin", cascade="all, delete-orphan")
 
@@ -68,6 +73,11 @@ class OrderItem(Base):
     status: Mapped[str] = mapped_column(String(16), default="ok", server_default="ok")
     status_note: Mapped[str | None] = mapped_column(Text)
     replacement: Mapped[dict | None] = mapped_column(JSONB)
+    # Склад: взято упаковок; отметка кладовщика ждёт менеджера (short — взял меньше: wh_qty из qty)
+    picked: Mapped[int | None] = mapped_column(Integer)
+    wh_mark: Mapped[str | None] = mapped_column(String(12))
+    wh_note: Mapped[str | None] = mapped_column(Text)
+    wh_qty: Mapped[int | None] = mapped_column(Integer)
 
 
 ITEM_STATUSES = {
@@ -81,6 +91,7 @@ ITEM_STATUSES = {
     "removed": "Убран из заказа",
 }
 ITEM_PROBLEMS = ("check", "missing", "quality", "missort")
+WH_MARKS = {"short": "Взял меньше", "missing": "Нет на складе", "quality": "Качество", "missort": "Пересорт"}
 
 
 class SupplyMark(Base):

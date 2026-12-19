@@ -104,8 +104,8 @@ async def site_cmd(args: list[str]):
 
 
 async def create_staff(email: str, role: str, name: str = ""):
-    if role not in ("developer", "owner", "admin", "manager", "purchasing"):
-        sys.exit("role: developer | owner | admin | manager | purchasing")
+    if role not in ("developer", "owner", "admin", "manager", "purchasing", "storekeeper"):
+        sys.exit("role: developer | owner | admin | manager | purchasing | storekeeper")
     password = os.environ.get("STAFF_PASSWORD") or getpass.getpass("Пароль: ")
     if len(password) < 10:
         sys.exit("Пароль должен быть не короче 10 символов")

@@ -225,7 +225,7 @@ async def delete_staff(sid: int, request: Request, db: DB, tenant: CurrentTenant
 class StaffPatch(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     email: EmailStr | None = None
-    role: str | None = Field(default=None, pattern="^(developer|owner|admin|manager|purchasing)$")
+    role: str | None = Field(default=None, pattern="^(developer|owner|admin|manager|purchasing|storekeeper)$")
     is_active: bool | None = None
     telegram_id: str | None = Field(default=None, max_length=20)
 
