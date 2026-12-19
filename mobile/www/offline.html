@@ -1,18 +1,88 @@
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Нет связи</title>
+<title>Подключение</title>
 <style>
   html,body{margin:0;height:100%;font-family:system-ui,-apple-system,Roboto,sans-serif;background:#FBF7F5;color:#2a1a1f}
   @media (prefers-color-scheme:dark){html,body{background:#1a1214;color:#f3e7ea}}
   main{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;text-align:center;box-sizing:border-box}
-  h1{font-size:22px;margin:16px 0 8px} p{margin:0;opacity:.7;line-height:1.45}
-  button{margin-top:24px;height:52px;padding:0 28px;border:0;border-radius:16px;background:#7A1230;color:#fff;font-size:16px;font-weight:600}
+  h1{font-size:22px;margin:16px 0 8px} p{margin:0;opacity:.7;line-height:1.45;max-width:320px}
+  .btns{margin-top:24px;display:flex;flex-direction:column;gap:10px;width:100%;max-width:300px}
+  button{height:52px;padding:0 28px;border:0;border-radius:16px;background:#7A1230;color:#fff;font-size:16px;font-weight:600}
+  button.ghost{background:transparent;color:inherit;opacity:.75}
+  .spin{width:40px;height:40px;border:3px solid rgba(122,18,48,.2);border-top-color:#7A1230;border-radius:50%;animation:s 0.9s linear infinite}
+  @keyframes s{to{transform:rotate(360deg)}}
+  small{margin-top:18px;opacity:.45;font-size:12px}
+  [hidden]{display:none!important}
 </style></head>
 <body><main>
-  <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#7A1230" stroke-width="1.8" stroke-linecap="round"><path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0M12 19h.01"/><path d="M3 3l18 18"/></svg>
-  <h1>Нет связи с сервером</h1>
-  <p>Проверьте интернет. Корзина и заказы сохранены — как только связь появится, всё откроется.</p>
-  <button onclick="location.href='https://tsvetomania-opt.ru/?source=android'">Повторить</button>
+  <div id="wait" class="spin"></div>
+  <svg id="icon" hidden width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#7A1230" stroke-width="1.8" stroke-linecap="round"><path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0M12 19h.01"/><path d="M3 3l18 18"/></svg>
+  <h1 id="title">Подключаемся…</h1>
+  <p id="text"></p>
+  <div class="btns" id="btns" hidden>
+    <button id="retry">Повторить</button>
+    <button id="home" class="ghost" hidden>На главную</button>
+  </div>
+  <small id="code"></small>
 </main>
-<script>addEventListener('online',()=>location.href='https://tsvetomania-opt.ru/?source=android')</script>
+<script>
+// Сюда оболочка приводит, если страница не загрузилась: ?kind=net|http&code=…&url=… (старые сборки — без параметров).
+// Сбой бывает коротким (переключение Wi-Fi/мобильной сети, обновление сайта), поэтому сначала тихо пробуем
+// снова и показываем ошибку, только если связи правда нет. Пробуем и дальше — само откроется, когда появится связь.
+var HOME = 'https://tsvetomania-opt.ru/?source=android'
+var q = new URLSearchParams(location.search)
+var kind = q.get('kind') || 'net', code = +(q.get('code') || 0), url = q.get('url') || ''
+if (/iPhone|iPad|iOS/.test(navigator.userAgent)) HOME = HOME.replace('android', 'ios')
+if (!/^https:\/\/([a-z0-9-]+\.)?tsvetomania-opt\.ru\//.test(url)) url = HOME
+var $ = function (id) { return document.getElementById(id) }
+var tries = 0, timer = 0, leaving = false
+
+function go(to) {
+  if (leaving) return
+  leaving = true
+  // одна и та же страница падает снова и снова (сервер есть, а она — ошибка 5xx) — не крутимся, ведём на главную
+  try {
+    var k = 'retry:' + to, r = JSON.parse(sessionStorage.getItem(k) || '[0,0]')
+    if (to !== HOME && Date.now() - r[1] < 60000 && r[0] >= 2) to = HOME
+    sessionStorage.setItem(k, JSON.stringify([Date.now() - r[1] < 60000 ? r[0] + 1 : 1, Date.now()]))
+  } catch (e) {}
+  location.replace(to)
+}
+function show(title, text, home) {
+  $('wait').hidden = true; $('icon').hidden = false; $('btns').hidden = false
+  $('title').textContent = title; $('text').textContent = text; $('home').hidden = !home
+  $('code').textContent = code ? (kind === 'http' ? 'Ответ сервера: ' + code : 'Код ошибки: ' + code) : ''
+}
+function failed() {
+  if (!navigator.onLine) show('Нет интернета', 'Телефон сейчас не в сети. Включите мобильный интернет или Wi-Fi — приложение откроется само.')
+  else show('Сервер не отвечает', 'Интернет есть, но сайт пока не открывается. Пробуем снова автоматически — обычно это меньше минуты.')
+}
+function probe() {
+  clearTimeout(timer)
+  tries++
+  var ctl = window.AbortController ? new AbortController() : null
+  var t = setTimeout(function () { ctl && ctl.abort() }, 8000)
+  // no-cors: ответ не читаем, важно только, что сервер ответил
+  fetch('https://tsvetomania-opt.ru/api/health?t=' + Date.now(), { mode: 'no-cors', cache: 'no-store', signal: ctl && ctl.signal })
+    .then(function () { clearTimeout(t); go(url) })
+    .catch(function () {
+      clearTimeout(t)
+      if (tries === 3) failed()
+      timer = setTimeout(probe, tries < 3 ? 1500 : Math.min(15000, 3000 * (tries - 2)))
+    })
+}
+
+if (kind === 'http' && code >= 400 && code < 500) {
+  // Сервер ответил, но такой страницы нет или нет доступа — это не «нет связи»
+  show('Страница не открылась', code === 404 ? 'Такой страницы нет — возможно, ссылка устарела.' : 'Нет доступа к этой странице.', true)
+  $('retry').textContent = 'Назад'
+  $('retry').onclick = function () { history.length > 2 ? history.go(-2) : go(HOME) }
+} else {
+  probe()
+  $('retry').onclick = function () { $('wait').hidden = false; $('icon').hidden = true; $('title').textContent = 'Подключаемся…'; tries = 2; probe() }
+  addEventListener('online', function () { tries = 2; probe() })
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { tries = 2; probe() } })
+}
+$('home').onclick = function () { go(HOME) }
+</script>
 </body></html>

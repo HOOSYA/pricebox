@@ -27,7 +27,7 @@ from app.core import integrations
 from app.core.config import settings
 from app.core.deps import DB, CurrentTenant, OptCustomer, get_redis
 from app.models import PushSubscription, Tenant
-from app.notify import fcm
+from app.notify import apns, fcm
 
 log = logging.getLogger("push")
 router = APIRouter(prefix="/api/push", tags=["push"])
@@ -107,30 +107,62 @@ def plain(html: str) -> str:
     return t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&amp;", "&").strip()
 
 
-async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_html: str, url: str | None = None) -> int:
-    """Push на все устройства клиента. key — защита от повторной отправки (повтор задачи очереди)."""
+# Эмодзи и пиктограммы: в Telegram они к месту, в уведомлении телефона — лишний шум рядом с иконкой приложения
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u2190-\u21FF\u2300-\u23FF\uFE0F\u200D]+")
+
+
+def clean(text: str) -> str:
+    """Текст для уведомления: без HTML, эмодзи и служебных подсказок бота, без лишних пустых строк."""
+    t = _EMOJI.sub("", plain(text))
+    t = re.sub(r"\n*Ответьте на это сообщение \(Reply\).*$", "", t, flags=re.S)
+    t = "\n".join(re.sub(r"[ \t]+", " ", line).strip() for line in t.split("\n"))
+    return re.sub(r"\n\s*\n+", "\n", t).strip(" \n·:")
+
+
+def short(text: str, n: int) -> str:
+    text = (text or "").strip()
+    return text if len(text) <= n else text[: n - 1].rstrip(" ,.;:—-") + "…"
+
+
+def compose(text_html: str, push: tuple[str, str] | None, fallback_title: str) -> tuple[str, str]:
+    """Заголовок и текст уведомления: свои короткие (push, обычный текст без HTML — эмодзи из сообщения клиента
+    не трогаем) или из текста сообщения бота без эмодзи и разметки."""
+    if push:
+        title = " ".join((push[0] or "").split())
+        body = re.sub(r"\n\s*\n+", "\n", (push[1] or "").strip())
+    else:
+        lines = clean(text_html).split("\n", 1)
+        title, body = lines[0], (lines[1] if len(lines) > 1 else "")
+    return short(title or fallback_title, 80), short(body.replace("\n", " · ") if not push else body, 300)
+
+
+async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_html: str, url: str | None = None,
+                        push: tuple[str, str] | None = None) -> int:
+    """Push на все устройства клиента. key — защита от повторной отправки (повтор задачи очереди).
+    push — (заголовок, текст) для телефона; без него берётся текст сообщения бота без эмодзи и разметки."""
     subs = (await db.execute(select(PushSubscription).where(PushSubscription.customer_id == customer_id))).scalars().all()
     if not subs:
         return 0
     if not await get_redis().set(f"push:{key}", 1, nx=True, ex=7 * 86400):
         return 0
     tenant = await db.get(Tenant, tenant_id)
-    lines = plain(text_html).split("\n", 1)
-    data = {"title": lines[0][:120] or tenant.title, "body": (lines[1].strip() if len(lines) > 1 else "")[:400],
-            "url": url or "/", "tag": key.split(":")[0] + ":" + str(customer_id)}
+    title, body = compose(text_html, push, tenant.title)
+    data = {"title": title, "body": body, "url": url or "/", "tag": key.split(":")[0] + ":" + str(customer_id)}
     sent = 0
-    native = [s for s in subs if s.endpoint.startswith(fcm.PREFIX)]
-    web = [s for s in subs if not s.endpoint.startswith(fcm.PREFIX)]
-    if native:  # приложение Android
+    web = [s for s in subs if not s.endpoint.startswith((fcm.PREFIX, apns.PREFIX))]
+    for mod in (fcm, apns):  # приложения Android (Firebase) и iPhone (Apple)
+        native = [s for s in subs if s.endpoint.startswith(mod.PREFIX)]
+        if not native:
+            continue
         try:
-            n, gone, bad = await fcm.send(native, data)
+            n, gone, bad = await mod.send(native, data)
             sent += n
             for s in gone:
                 await db.delete(s)
             for s in bad:
                 s.failed += 1
         except Exception as e:  # noqa: BLE001
-            log.info("fcm: %s", e)
+            log.info("%s: %s", mod.__name__, e)
     keys = vapid(tenant) if web else None
     if keys:
         priv, pub = keys
@@ -154,7 +186,8 @@ async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_htm
     return sent
 
 
-async def send_staff(db, telegram_id: str, key: str, text_html: str, url: str | None = None) -> int:
+async def send_staff(db, telegram_id: str, key: str, text_html: str, url: str | None = None,
+                     push: tuple[str, str] | None = None) -> int:
     """Push сотруднику (уведомление, которое ушло ему в Telegram): на устройства его аккаунта — приложение и сайт."""
     from app.models import StaffUser
 
@@ -164,7 +197,7 @@ async def send_staff(db, telegram_id: str, key: str, text_html: str, url: str | 
                                                    StaffUser.is_active.is_(True)))).scalars().first()
     if not st or not st.customer_id:
         return 0
-    return await send_customer(db, st.tenant_id, st.customer_id, f"staff:{key}", text_html, url)
+    return await send_customer(db, st.tenant_id, st.customer_id, f"staff:{key}", text_html, url, push)
 
 
 def url_from(markup: dict | None) -> str | None:
@@ -222,15 +255,18 @@ async def subscribe(body: SubIn, db: DB, tenant: CurrentTenant, customer: OptCus
 
 class NativeIn(BaseModel):
     token: str = Field(min_length=20, max_length=1000, pattern=r"^[A-Za-z0-9_:\-]+$")
-    platform: str = Field(default="android", max_length=20)
+    platform: str = Field(default="android", pattern=r"^(android|ios)$")
 
 
 @router.post("/native")
 async def native(body: NativeIn, db: DB, tenant: CurrentTenant, customer: OptCustomer):
-    """Токен устройства из приложения (Firebase). Уведомления приходят на аккаунт, в который вошли в приложении."""
+    """Токен устройства из приложения: Android — Firebase, iPhone — Apple (APNs).
+    Уведомления приходят на аккаунт, в который вошли в приложении."""
     if not customer:
         raise HTTPException(401, "Войдите, чтобы получать уведомления")
-    endpoint = fcm.PREFIX + body.token
+    if body.platform == "ios" and not re.fullmatch(r"[0-9a-fA-F]{64,200}", body.token):
+        raise HTTPException(422, "Неверный токен устройства")
+    endpoint = (apns.PREFIX + body.token.lower()) if body.platform == "ios" else (fcm.PREFIX + body.token)
     old = (await db.execute(select(PushSubscription).where(PushSubscription.endpoint == endpoint))).scalar_one_or_none()
     if old and old.customer_id == customer.id:
         old.failed = 0
@@ -269,5 +305,6 @@ async def test(db: DB, tenant: CurrentTenant, customer: OptCustomer):
     if not customer:
         raise HTTPException(401, "Требуется вход")
     n = await send_customer(db, tenant.id, customer.id, f"test:{customer.id}:{int(time.time())}",
-                            f"{tenant.title}\nУведомления включены — сюда придут статусы заказов и ответы менеджера.", "/profile")
+                            f"{tenant.title}\nУведомления включены. Сюда придут статусы заказов и ответы менеджера.", "/profile",
+                            push=(tenant.title, "Уведомления включены. Сюда придут статусы заказов и ответы менеджера."))
     return {"sent": n}

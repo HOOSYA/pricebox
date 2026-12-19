@@ -43,7 +43,7 @@ export async function enablePush() {
     try {
       const t = await nativePushEnable()
       state.value = t ? 'on' : await nativePushState()
-      if (!t && state.value !== 'denied') error.value = 'Не удалось включить уведомления — попробуйте ещё раз'
+      if (!t && state.value !== 'denied' && state.value !== 'unsupported') error.value = 'Не удалось включить уведомления — попробуйте ещё раз'
       if (t) api('/push/test', { method: 'POST' }).catch(() => {})
     } catch (e) { error.value = (e as Error).message || 'Не удалось включить уведомления' } finally { busy.value = false }
     return

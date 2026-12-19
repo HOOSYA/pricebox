@@ -108,6 +108,7 @@ async def status(staff: DevStaff):
         "telegram_staff": await _tg_status(cfg, "staff", stored),
         "can_store_tokens": bool(settings.secrets_key),
         "fcm": await _fcm_status(),
+        "apns": await _apns_status(),
         "smtp": {
             "configured": cfg.email, "builtin": builtin, "from": cfg.smtp_from,
             "relay": os.environ.get("MAIL_RELAYHOST") or None,
@@ -223,6 +224,52 @@ async def delete_fcm(request: Request, db: DB, tenant: CurrentTenant, staff: Dev
     if st.pop("fcm", None) is not None:
         tenant.settings = st
         await audit(db, tenant.id, staff.id, "settings.fcm_removed", "tenant", tenant.id, {}, request)
+        await db.commit()
+        integrations.invalidate()
+    return await status(staff)
+
+
+async def _apns_status() -> dict:
+    from app.notify import apns
+
+    acc = await apns.account()
+    return {"configured": bool(acc), "key_id": acc["key_id"] if acc else None, "team_id": acc["team_id"] if acc else None,
+            "bundle_id": acc["bundle_id"] if acc else apns.BUNDLE_ID}
+
+
+class ApnsIn(BaseModel):
+    key: str = Field(min_length=100, max_length=5000)
+    key_id: str = Field(min_length=10, max_length=20)
+    team_id: str = Field(min_length=10, max_length=20)
+
+
+@router.put("/apns", dependencies=[rate_limit("apns-key", 10, 300)])
+async def set_apns(body: ApnsIn, request: Request, db: DB, tenant: CurrentTenant, staff: DevStaff):
+    """Ключ APNs (.p8) для push в приложение iPhone. Хранится зашифрованным, обратно не отдаётся."""
+    from app.notify import apns
+
+    if not settings.secrets_key:
+        raise HTTPException(422, "На сервере не задан SECRETS_KEY — ключ сохранить нельзя")
+    if tenant.slug != settings.default_tenant:
+        raise HTTPException(422, "Уведомления в приложении настраиваются в основном магазине")
+    try:
+        acc = apns.parse_key(body.key, body.key_id, body.team_id)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+    tenant.settings = {**(tenant.settings or {}), "apns": {"key": integrations.encrypt(json.dumps(acc)),
+                                                           "key_id": acc["key_id"], "team_id": acc["team_id"]}}
+    await audit(db, tenant.id, staff.id, "settings.apns", "tenant", tenant.id, {"key_id": acc["key_id"]}, request)
+    await db.commit()
+    integrations.invalidate()
+    return await status(staff)
+
+
+@router.delete("/apns")
+async def delete_apns(request: Request, db: DB, tenant: CurrentTenant, staff: DevStaff):
+    st = dict(tenant.settings or {})
+    if st.pop("apns", None) is not None:
+        tenant.settings = st
+        await audit(db, tenant.id, staff.id, "settings.apns_removed", "tenant", tenant.id, {}, request)
         await db.commit()
         integrations.invalidate()
     return await status(staff)

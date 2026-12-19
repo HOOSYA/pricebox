@@ -22,6 +22,7 @@ interface Integr {
   telegram_staff: BotStatus
   can_store_tokens: boolean
   fcm: { configured: boolean; project_id: string | null; client_email: string | null }
+  apns?: { configured: boolean; key_id: string | null; team_id: string | null; bundle_id: string }
   smtp: { configured: boolean; builtin: boolean; from: string; relay: string | null
     dns: { domain: string; spf: string; dkim_name: string; dkim: string | null; dmarc_name: string; dmarc: string } | null }
 }
@@ -42,7 +43,7 @@ const canTouch = (role: string) => role === 'developer' ? isDev.value : role ===
 const can = (p: string) => hasPerm(me.value, p)
 const canAdmin = computed(() => can('staff'))
 
-const msg = reactive<Record<string, { ok?: string; err?: string }>>({ account: {}, ordering: {}, telegram: {}, fcm: {}, recips: {}, mail: {}, staff: {}, access: {} })
+const msg = reactive<Record<string, { ok?: string; err?: string }>>({ account: {}, ordering: {}, telegram: {}, fcm: {}, apns: {}, recips: {}, mail: {}, staff: {}, access: {} })
 const busy = ref('')
 async function run(key: string, fn: () => Promise<unknown>, ok?: string) {
   busy.value = key; msg[key] = {}
@@ -116,6 +117,28 @@ async function uploadFcm(e: Event) {
 const removeFcm = () => {
   if (!confirm('Отключить уведомления в приложении Android?')) return
   run('fcm', async () => { integ.value = await adminApi<Integr>('/admin/integrations/fcm', { method: 'DELETE' }) }, 'Отключено')
+}
+
+// ---------- push в приложение iPhone (Apple, ключ .p8): файл + Key ID + Team ID, ключ обратно не отдаётся
+const apnsForm = reactive({ key: '', file: '', key_id: '', team_id: '' })
+const apnsFile = ref<HTMLInputElement | null>(null)
+async function pickApns(e: Event) {
+  const el = e.target as HTMLInputElement
+  const f = el.files?.[0]
+  el.value = ''
+  if (!f) return
+  apnsForm.key = await f.text()
+  apnsForm.file = f.name
+  const m = /AuthKey_([A-Z0-9]{10})/i.exec(f.name)  // Key ID обычно в имени файла
+  if (m && !apnsForm.key_id) apnsForm.key_id = m[1].toUpperCase()
+}
+const saveApns = () => run('apns', async () => {
+  integ.value = await adminApi<Integr>('/admin/integrations/apns', { method: 'PUT', body: { key: apnsForm.key, key_id: apnsForm.key_id, team_id: apnsForm.team_id } })
+  Object.assign(apnsForm, { key: '', file: '', key_id: '', team_id: '' })
+}, 'Ключ сохранён — уведомления на iPhone включены')
+const removeApns = () => {
+  if (!confirm('Отключить уведомления в приложении iPhone?')) return
+  run('apns', async () => { integ.value = await adminApi<Integr>('/admin/integrations/apns', { method: 'DELETE' }) }, 'Отключено')
 }
 
 // ---------- привязка своего Telegram через бота сотрудников
@@ -495,6 +518,38 @@ const initials = (s: Staff) => (s.account || s.name || s.email || '?').trim().sp
                 <li>console.firebase.google.com → проект → Настройки проекта (шестерёнка)</li>
                 <li>«Сервисные аккаунты» → «Создать закрытый ключ» → скачается файл .json</li>
                 <li>Загрузите его кнопкой выше. Ключ хранится зашифрованным и обратно не показывается</li>
+              </ol>
+            </details>
+          </section>
+          <section v-if="integ.apns" class="card mt-3 p-5 text-sm">
+            <div class="flex items-start gap-3">
+              <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl" :class="integ.apns.configured ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' : 'bg-wine-50 text-wine-800 dark:bg-night-line dark:text-wine-100'"><Icon name="bell" :size="20" /></span>
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold">iPhone · Apple</p>
+                <p v-if="integ.apns.configured" class="mt-0.5 break-all muted">Key ID {{ integ.apns.key_id }} · Team ID {{ integ.apns.team_id }} · {{ integ.apns.bundle_id }}</p>
+                <p v-else class="mt-0.5 muted">Не подключено. Нужен ключ APNs из аккаунта Apple Developer — уведомления придут в приложение из App Store или TestFlight.</p>
+              </div>
+            </div>
+            <div class="mt-4 grid grid-cols-2 gap-2">
+              <button class="btn-ghost col-span-2 h-10 justify-start truncate px-3" :disabled="busy === 'apns' || !integ.can_store_tokens" @click="apnsFile?.click()">
+                <Icon name="upload" :size="16" />{{ apnsForm.file || (integ.apns.configured ? 'Новый ключ (.p8)' : 'Файл ключа (.p8)') }}</button>
+              <input v-model.trim="apnsForm.key_id" class="input h-10 text-sm uppercase" placeholder="Key ID" maxlength="10" autocapitalize="characters" />
+              <input v-model.trim="apnsForm.team_id" class="input h-10 text-sm uppercase" placeholder="Team ID" maxlength="10" autocapitalize="characters" />
+              <input ref="apnsFile" type="file" accept=".p8" class="hidden" @change="pickApns" />
+            </div>
+            <div class="mt-2 flex flex-wrap gap-2">
+              <button class="btn-primary h-10 px-4 max-sm:flex-1" :disabled="busy === 'apns' || !apnsForm.key || apnsForm.key_id.length !== 10 || apnsForm.team_id.length !== 10" @click="saveApns">Сохранить</button>
+              <button v-if="integ.apns.configured" class="btn-ghost h-10 px-4" :disabled="busy === 'apns'" @click="removeApns">Отключить</button>
+            </div>
+            <p v-if="msg.apns.err" class="mt-3 font-medium text-red-700 dark:text-red-300">{{ msg.apns.err }}</p>
+            <p v-if="msg.apns.ok" class="mt-3 font-medium text-emerald-700 dark:text-emerald-400">{{ msg.apns.ok }}</p>
+            <details class="group mt-3">
+              <summary class="flex cursor-pointer list-none items-center justify-between font-semibold">Где взять ключ<Icon name="chevron" :size="16" class="muted transition group-open:rotate-90" /></summary>
+              <ol class="mt-2 list-decimal space-y-1.5 pl-5">
+                <li>developer.apple.com → Certificates, IDs &amp; Profiles → Keys → «+»</li>
+                <li>Отметьте Apple Push Notifications service (APNs), создайте и скачайте файл AuthKey_….p8 (скачать можно только один раз)</li>
+                <li>Key ID — рядом с ключом, Team ID — в разделе Membership. Bundle ID приложения: {{ integ.apns.bundle_id }}</li>
+                <li>У идентификатора приложения включите Push Notifications и соберите версию для TestFlight</li>
               </ol>
             </details>
           </section>

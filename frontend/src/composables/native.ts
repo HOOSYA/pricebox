@@ -120,12 +120,18 @@ function installExternalLinks(router: Router) {
   })
 }
 
-// ---------------- Push в приложении (Firebase) ----------------
-// Firebase встраивается в сборку, только если при сборке был google-services.json — тогда оболочка добавляет «fcm»
-// в User-Agent. Без него вызов register() уронил бы приложение, поэтому без метки push в приложении не включаем.
+// ---------------- Push в приложении (Android — Firebase, iPhone — Apple) ----------------
+// Android: Firebase встраивается в сборку, только если при сборке был google-services.json — тогда оболочка добавляет
+// «fcm» в User-Agent. Без него вызов register() уронил бы приложение, поэтому без метки push не включаем.
+// iPhone: метка «apns» — сборка, которая передаёт токен Apple. Без права на push (сборка не из App Store/TestFlight)
+// Apple токен не выдаёт — запоминаем это и честно пишем в профиле.
 const FCM_TOKEN = 'fcm-token'
 const FCM_OFF = 'fcm-off'  // клиент сам выключил уведомления в профиле
-export const nativePushAvailable = () => isNativeApp() && !!plugins().PushNotifications && /\bfcm\b/.test(navigator.userAgent)
+const NO_APNS = 'apns-unavailable'
+export const nativePushAvailable = () => isNativeApp() && !!plugins().PushNotifications &&
+  (nativePlatform() === 'ios' ? /\bapns\b/.test(navigator.userAgent) : /\bfcm\b/.test(navigator.userAgent))
+/** iPhone: сборка без права на уведомления (установлена не из App Store / TestFlight) */
+export const nativePushBlocked = () => nativePlatform() === 'ios' && !!localStorage.getItem(NO_APNS)
 export const nativePushToken = () => localStorage.getItem(FCM_TOKEN)
 let tokenWaiters: ((t: string | null) => void)[] = []
 let synced = ''
@@ -165,13 +171,14 @@ export async function nativePushDisable() {
   const auth = localStorage.getItem('auth_token')
   if (tok && auth) {
     await fetch('/api/push/unsubscribe', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${auth}` },
-      body: JSON.stringify({ endpoint: 'fcm:' + tok }) }).catch(() => {})
+      body: JSON.stringify({ endpoint: nativePlatform() === 'ios' ? 'apns:' + tok.toLowerCase() : 'fcm:' + tok }) }).catch(() => {})
   }
 }
 
-export async function nativePushState(): Promise<'on' | 'off' | 'denied'> {
+export async function nativePushState(): Promise<'on' | 'off' | 'denied' | 'unsupported'> {
   const pn = plugins().PushNotifications
   if (!pn) return 'off'
+  if (nativePushBlocked()) return 'unsupported'
   const perm = (await pn.checkPermissions()).receive
   if (perm === 'denied') return 'denied'
   return perm === 'granted' && nativePushToken() && !localStorage.getItem(FCM_OFF) ? 'on' : 'off'
@@ -180,14 +187,18 @@ export async function nativePushState(): Promise<'on' | 'off' | 'denied'> {
 function initNativePush(router: Router) {
   const pn = plugins().PushNotifications
   if (!pn || !nativePushAvailable()) return
-  pn.createChannel({ id: 'orders', name: 'Заказы и сообщения', description: 'Статусы заказов, ответы менеджера, новые заказы',
+  if (nativePlatform() !== 'ios') pn.createChannel({ id: 'orders', name: 'Заказы и сообщения', description: 'Статусы заказов, ответы менеджера, новые заказы',
     importance: 5, visibility: 1, vibration: true, lights: true, lightColor: '#7A1230' }).catch(() => {})
   pn.addListener('registration', ({ value }: { value: string }) => {
     localStorage.setItem(FCM_TOKEN, value)
+    localStorage.removeItem(NO_APNS)
     tokenWaiters.forEach((w) => w(value)); tokenWaiters = []
     syncNativePush().catch(() => {})
   })
-  pn.addListener('registrationError', () => { tokenWaiters.forEach((w) => w(null)); tokenWaiters = [] })
+  pn.addListener('registrationError', (e: { error?: string }) => {
+    if (nativePlatform() === 'ios' && /aps-environment|entitlement/i.test(e?.error ?? '')) localStorage.setItem(NO_APNS, '1')
+    tokenWaiters.forEach((w) => w(null)); tokenWaiters = []
+  })
   // Нажали на уведомление — открыть заказ / чат
   pn.addListener('pushNotificationActionPerformed', (a: { notification?: { data?: { url?: string } } }) => {
     const url = a?.notification?.data?.url
@@ -201,7 +212,7 @@ function initNativePush(router: Router) {
   pn.addListener('pushNotificationReceived', () => nativeHaptic('light'))
   // Вход выполнен — регистрируем устройство (первый раз Android спросит разрешение), выход/смена аккаунта — заново
   const tick = () => {
-    if (!localStorage.getItem('auth_token') || localStorage.getItem(FCM_OFF)) return
+    if (!localStorage.getItem('auth_token') || localStorage.getItem(FCM_OFF) || nativePushBlocked()) return
     pn.checkPermissions().then(({ receive }) => {
       if (receive === 'granted') { if (nativePushToken()) syncNativePush().catch(() => {}); else pn.register().catch(() => {}) }
       else if (receive !== 'denied' && !localStorage.getItem('fcm-asked')) {

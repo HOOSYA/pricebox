@@ -17,7 +17,7 @@
     ]
   },
   "android": {
-    "appendUserAgent": "FlowerdashApp/1 Android",
+    "appendUserAgent": "FlowerdashApp/1 Android dl",
     "allowMixedContent": false,
     "captureInput": true,
     "webContentsDebuggingEnabled": false
@@ -41,7 +41,7 @@
     }
   },
   "ios": {
-    "appendUserAgent": "FlowerdashApp/1 iOS",
+    "appendUserAgent": "FlowerdashApp/1 iOS apns",
     "contentInset": "never",
     "scrollEnabled": true,
     "limitsNavigationsToAppBoundDomains": false,

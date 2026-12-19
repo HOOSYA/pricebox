@@ -39,4 +39,6 @@ docker run --rm -v "$PWD":/m -v "$KEYDIR":/k:ro -v flowerdash-gradle:/root/.grad
 '
 cp android/app/build/outputs/apk/release/app-release.apk "dist/tsvetomania-opt-$VERSION_NAME.apk"
 cp android/app/build/outputs/bundle/release/app-release.aab "dist/tsvetomania-opt-$VERSION_NAME.aab"
+# Номер сборки для кнопки «Обновить» в приложении: выкладывается рядом с APK (app/android.json в томе медиа)
+printf '{"version":"%s","build":%s}\n' "$VERSION_NAME" "$VERSION_CODE" > "dist/android-$VERSION_NAME.json"
 ls -la dist

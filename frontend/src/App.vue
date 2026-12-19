@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import BottomNav from '@/components/BottomNav.vue'
 import TopBar from '@/components/TopBar.vue'
 import OfflineBadge from '@/components/OfflineBadge.vue'
+import AppUpdate from '@/components/AppUpdate.vue'
 import PhotoViewer from '@/components/PhotoViewer.vue'
 import { viewer } from '@/composables/viewer'
 import { tg } from '@/composables/telegram'
@@ -41,5 +42,6 @@ watch(() => route.path, (p) => {
   </RouterView>
   <BottomNav v-if="!isAdmin" />
   <OfflineBadge />
+  <AppUpdate />
   <PhotoViewer :product-id="viewer?.id ?? null" :title="viewer?.title" :first="viewer?.first" @close="viewer = null" />
 </template>
