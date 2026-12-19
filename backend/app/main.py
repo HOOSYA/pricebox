@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from app.core.deps import get_redis, rate_limit
 
 from app.auth import router as auth_router
 from app.auth import staff as staff_router
@@ -74,6 +75,25 @@ async def unhandled(request: Request, exc: Exception):
 
 @app.get("/api/health")
 async def health():
+    return {"ok": True}
+
+
+@app.post("/api/diag/kb", dependencies=[rate_limit("diag", 40, 600)])
+async def diag_kb(request: Request):
+    """Замеры экрана с телефона при открытой клавиатуре в чате (разбор, почему поле ввода уходит под клавиатуру).
+    Только числа и короткие строки, последние 200 записей на неделю."""
+    import json as _json
+    try:
+        raw = await request.json()
+    except Exception:
+        return {"ok": False}
+    if not isinstance(raw, dict):
+        return {"ok": False}
+    clean = {str(k)[:24]: (v if isinstance(v, (int, float, bool)) or v is None else str(v)[:160]) for k, v in list(raw.items())[:40]}
+    r = get_redis()
+    await r.lpush("diag:kb", _json.dumps(clean, ensure_ascii=False))
+    await r.ltrim("diag:kb", 0, 199)
+    await r.expire("diag:kb", 7 * 86400)
     return {"ok": True}
 
 

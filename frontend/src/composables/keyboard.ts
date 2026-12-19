@@ -67,6 +67,27 @@ export function installKeyboard() {
     }
     if (next !== fix) { fix = next; setVar('--kb-fix', `${fix}px`) }
   }
+  // Замеры при открытой клавиатуре в чате уходят на сервер (только размеры, без текста) — по ним видно, что
+  // именно считает конкретный телефон. Не больше 6 за загрузку страницы.
+  let reports = 0
+  const report = () => {
+    const el = document.activeElement as HTMLElement | null
+    const c = kbOpen.value && el ? el.closest<HTMLElement>('.vv-fit, .chat-screen') : null
+    if (!c || reports >= 6) return
+    reports++
+    const f = (el!.closest('form') ?? el!).getBoundingClientRect()
+    const b = c.getBoundingClientRect()
+    const cs = getComputedStyle(c)
+    const r = Math.round
+    const body = {
+      v: 1, path: location.pathname.replace(/\d+/g, 'N'), ios: IOS, pwa: matchMedia('(display-mode: standalone)').matches,
+      os: navigator.userAgent.match(/OS [\d_]+|Android [\d.]+/)?.[0] ?? '', app: /FlowerdashApp|Telegram|MAX/i.exec(navigator.userAgent)?.[0] ?? '',
+      iw: window.innerWidth, ih: window.innerHeight, ch: document.documentElement.clientHeight, sh: screen.height,
+      sy: r(window.scrollY), vvh: r(vv?.height ?? -1), vvt: r(vv?.offsetTop ?? -1), vvs: vv?.scale ?? -1, pgt: r(vv?.pageTop ?? -1),
+      bt: r(b.top), bb: r(b.bottom), ft: r(f.top), fb: r(f.bottom), fix, ctop: cs.top, chgt: cs.height, pos: cs.position, lock: locks,
+    }
+    fetch('/api/diag/kb', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive: true }).catch(() => {})
+  }
   // ?kbdebug=1 — цифры размеров поверх экрана (чтобы прислать скриншот), ?kbdebug=0 — выключить
   const q = new URLSearchParams(location.search).get('kbdebug')
   if (q !== null) localStorage.setItem('kbdebug', q)
@@ -105,7 +126,7 @@ export function installKeyboard() {
       kbOpen.value = isTyping(document.activeElement)
       root.classList.toggle('kb-open', kbOpen.value)
       // Клавиатура выезжает с анимацией — перепроверяем положение поля, когда она встала
-      if (kbOpen.value) { setTimeout(sync, 150); setTimeout(sync, 400); setTimeout(sync, 800) }
+      if (kbOpen.value) { setTimeout(sync, 150); setTimeout(sync, 400); setTimeout(sync, 800); setTimeout(report, 1000) }
       // iPhone: после закрытия клавиатуры видимая область остаётся сдвинутой, и нижнее меню «отклеивается»
       // и ездит по странице до следующей прокрутки. Возвращаем страницу на место.
       sync()
