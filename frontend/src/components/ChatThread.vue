@@ -152,6 +152,11 @@ function insert(t: string) {
   text.value = text.value.trim() ? `${text.value.trimEnd()} ${t}` : t
   nextTick(() => { grow(); input.value?.focus() })
 }
+// Клавиатура с подсказками (Android, iPhone) набирает слово «черновиком»: событие ввода приходит раньше, чем
+// черновик перенёсся на новую строку, и поле вырастало только после пробела. Меряем после отрисовки и на
+// каждое изменение черновика.
+let growRaf = 0
+function growSoon() { cancelAnimationFrame(growRaf); growRaf = requestAnimationFrame(() => { grow(); growRaf = requestAnimationFrame(grow) }) }
 function grow() {
   const el = input.value
   if (!el) return
@@ -277,7 +282,7 @@ defineExpose({ focus: () => input.value?.focus(), reload: load })
         <AttachButton :disabled="pending.length + uploading >= MAX_PHOTOS" :quick="staff" @files="pick" @quick="quick?.show()" />
         <textarea ref="input" v-model="text" rows="1" maxlength="2000" enterkeyhint="send"
           class="input h-11 min-h-11 flex-1 resize-none overflow-hidden py-2.5 leading-snug" :placeholder="placeholder || (staff ? 'Сообщение клиенту' : 'Сообщение менеджеру')"
-          @input="grow" @keydown.enter.exact="(e: KeyboardEvent) => { if (!touch()) { e.preventDefault(); send() } }" />
+          @input="growSoon" @compositionupdate="growSoon" @compositionend="growSoon" @keyup="growSoon" @keydown.enter.exact="(e: KeyboardEvent) => { if (!touch()) { e.preventDefault(); send() } }" />
         <button class="btn-primary h-11 w-11 shrink-0 p-0" :disabled="!canSend" aria-label="Отправить" @mousedown.prevent><Icon name="send" :size="18" /></button>
       </div>
       <p v-if="error" class="mt-2 text-xs text-red-600">{{ error }}</p>

@@ -68,6 +68,11 @@ async function pick(all: File[]) {
   }
 }
 
+// Клавиатура с подсказками (Android, iPhone) набирает слово «черновиком»: событие ввода приходит раньше, чем
+// черновик перенёсся на новую строку, и поле вырастало только после пробела. Меряем после отрисовки и на
+// каждое изменение черновика.
+let growRaf = 0
+function growSoon() { cancelAnimationFrame(growRaf); growRaf = requestAnimationFrame(() => { grow(); growRaf = requestAnimationFrame(grow) }) }
 function grow() {
   const el = input.value
   if (!el) return
@@ -163,7 +168,7 @@ defineExpose({ open })
         <AttachButton :disabled="pending.length + uploading >= MAX_PHOTOS" @files="pick" />
         <textarea ref="input" v-model="text" rows="1" maxlength="2000" enterkeyhint="send"
           class="input h-11 min-h-11 flex-1 resize-none overflow-hidden py-2.5 leading-snug" :placeholder="staff ? 'Ответ клиенту' : 'Сообщение менеджеру'"
-          @focus="open" @input="grow" @keydown.enter.exact="(e) => { if (!mobile()) { e.preventDefault(); send() } }" />
+          @focus="open" @input="growSoon" @compositionupdate="growSoon" @compositionend="growSoon" @keyup="growSoon" @keydown.enter.exact="(e) => { if (!mobile()) { e.preventDefault(); send() } }" />
         <button class="btn-primary h-11 w-11 shrink-0 p-0" :disabled="!canSend" aria-label="Отправить" @mousedown.prevent><Icon name="send" :size="18" /></button>
       </div>
     </form>
