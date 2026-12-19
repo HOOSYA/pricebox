@@ -91,8 +91,9 @@ function logout() { api('/auth/logout', { method: 'POST', staff: true }).finally
           <button class="grid h-9 w-9 shrink-0 place-items-center rounded-full hover:bg-wine-50 dark:hover:bg-night-line" :aria-label="isDark ? 'Светлая тема' : 'Тёмная тема'" @click="toggle">
             <Icon :name="isDark ? 'sun' : 'moon'" :size="18" />
           </button>
-          <button class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-wine-700 px-3 text-sm font-semibold text-white lg:hidden" @click="toShop">
-            <Icon name="store" :size="16" />В магазин
+          <!-- в магазин — значком (подпись есть в меню «Меню»), место в шапке не занимает -->
+          <button class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-wine-700 text-white lg:hidden" aria-label="В магазин" title="В магазин" @click="toShop">
+            <Icon name="store" :size="17" />
           </button>
         </div>
         <nav class="hidden flex-col gap-1 px-3 lg:flex">

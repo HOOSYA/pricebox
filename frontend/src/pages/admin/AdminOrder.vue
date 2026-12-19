@@ -250,7 +250,6 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
       <span class="text-sm muted">{{ dateTime(o.created_at) }}<template v-if="o.manager"> · 👤 {{ o.manager }}</template></span>
       <span v-if="o.rating" class="rounded-full px-2.5 py-1 text-xs font-bold" :class="o.rating <= 3 ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-100'"
         :title="o.rating_comment || 'Оценка клиента'">★ {{ o.rating }}/5</span>
-      <button v-if="canManage(me)" class="btn ml-auto h-9 gap-1.5 px-3 text-sm text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" :disabled="busy" @click="remove"><Icon name="trash" :size="16" />Удалить</button>
     </header>
 
     <div class="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px] lg:mt-5">
@@ -537,6 +536,11 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
           </div>
         </section>
       </aside>
+    </div>
+
+    <!-- удаление — в конце страницы (на телефоне — во вкладке «Детали»), чтобы не нажать случайно -->
+    <div v-if="canManage(me)" class="mt-8 flex justify-center border-t border-wine-100 pt-5 dark:border-night-line lg:justify-end" :class="tabCls('info')">
+      <button class="btn h-10 gap-1.5 px-4 text-sm text-red-600 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-900/20" :disabled="busy" @click="remove"><Icon name="trash" :size="16" />Удалить заказ</button>
     </div>
 
     <div class="h-20 lg:hidden" aria-hidden="true" /><!-- место под круглую кнопку чата -->

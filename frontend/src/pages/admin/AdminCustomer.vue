@@ -143,7 +143,6 @@ const vkUrl = (x: CustomerFull) => x.identities.vk ? `https://vk.com/id${x.ident
       <Avatar :name="c.name || c.company" :src="c.avatar" :id="c.id" :size="52" />
       <h1 class="h-serif text-3xl">{{ c.name || 'Без имени' }}</h1>
       <p v-if="c.company" class="pb-1 text-lg muted">{{ c.company }}</p>
-      <button v-if="can(me, 'delete')" class="btn ml-auto h-9 gap-1.5 px-3 text-sm text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" :disabled="busy" @click="remove"><Icon name="trash" :size="16" />Удалить клиента</button>
     </header>
     <p class="mt-1 text-sm muted">Клиент с {{ dateTime(c.created_at) }}<template v-if="c.last_seen_at"> · был {{ dateTime(c.last_seen_at) }}</template></p>
 
@@ -368,6 +367,10 @@ const vkUrl = (x: CustomerFull) => x.identities.vk ? `https://vk.com/id${x.ident
           </ol>
         </section>
       </aside>
+    </div>
+    <!-- удаление — в самом конце страницы, чтобы не нажать случайно -->
+    <div v-if="can(me, 'delete')" class="mt-8 flex justify-center border-t border-wine-100 pt-5 dark:border-night-line lg:justify-end">
+      <button class="btn h-10 gap-1.5 px-4 text-sm text-red-600 hover:bg-red-50 dark:text-red-300 dark:hover:bg-red-900/20" :disabled="busy" @click="remove"><Icon name="trash" :size="16" />Удалить клиента</button>
     </div>
   </template>
 </template>

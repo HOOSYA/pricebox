@@ -40,8 +40,9 @@ const tabs = computed(() => [
   { key: 'hidden', label: 'Будут скрыты', n: s.value.hidden },
 ])
 
+const loadError = ref('')
 async function loadVersion() {
-  v.value = await adminApi<PriceVersion>(`/admin/prices/${props.id}`)
+  try { v.value = await adminApi<PriceVersion>(`/admin/prices/${props.id}`) } catch (e) { loadError.value = (e as Error).message; return }
   if (v.value.status === 'parsing') timer = setTimeout(loadVersion, 1500)
   else if (v.value.status === 'mapping') initMapping()
   else if (filter.value === 'pending' && !v.value.stats.pending) filter.value = 'all'
@@ -123,7 +124,8 @@ const colLetter = (i: number) => String.fromCharCode(65 + (i % 26))
 
 <template>
   <BackButton to="/admin/prices" label="Прайс" />
-  <div class="mt-2 flex flex-wrap items-start justify-between gap-4">
+  <p v-if="loadError" class="card mt-4 p-5 text-sm">{{ loadError }}</p>
+  <div v-if="v" class="mt-2 flex flex-wrap items-start justify-between gap-4">
     <div>
       <h1 class="h-serif text-2xl sm:text-3xl">{{ v?.file_name }}</h1>
       <p class="mt-1 text-sm muted">{{ v && STATUS_LABEL[v.status] }} · загружен {{ dateTime(v?.uploaded_at) }}<template v-if="v?.price_date"> · дата в файле {{ v.price_date }}</template></p>
@@ -168,10 +170,10 @@ const colLetter = (i: number) => String.fromCharCode(65 + (i % 26))
 
   <template v-else-if="v">
     <!-- Сводка -->
-    <section class="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-7">
+    <section class="mt-4 grid grid-cols-3 gap-2 sm:mt-6 sm:grid-cols-4 sm:gap-3 xl:grid-cols-7">
       <div v-for="t in [['Позиций', s.total], ['Обновятся', s.updated], ['Новые', s.new], ['Цены', s.price_changed], [vocab.pack_qty_short, s.pack_changed], ['Будут скрыты', s.hidden], ['Спорные', s.pending]]" :key="String(t[0])"
-        class="card p-4" :class="t[0] === 'Спорные' && Number(t[1]) > 0 ? 'ring-2 ring-amber-400' : ''">
-        <p class="text-xs muted">{{ t[0] }}</p><p class="text-2xl font-bold tabular-nums">{{ t[1] ?? 0 }}</p>
+        class="card min-w-0 p-3 sm:p-4" :class="t[0] === 'Спорные' && Number(t[1]) > 0 ? 'ring-2 ring-amber-400' : ''">
+        <p class="truncate text-xs muted">{{ t[0] }}</p><p class="text-xl font-bold tabular-nums sm:text-2xl">{{ t[1] ?? 0 }}</p>
       </div>
     </section>
 

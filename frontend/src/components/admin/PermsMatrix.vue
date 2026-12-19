@@ -10,6 +10,7 @@ interface Data { perms: Perm[]; roles: Role[] }
 const data = ref<Data | null>(null)
 const draft = ref<Record<string, Set<string>>>({})
 const busy = ref(false)
+const mrole = ref("")
 const ok = ref('')
 const err = ref('')
 
@@ -38,7 +39,24 @@ const reset = () => { if (confirm('Вернуть права всех ролей
 
 <template>
   <section class="card p-5">
-    <div v-if="data" class="-mx-6 overflow-x-auto px-6">
+    <!-- телефон: выбираем роль, ниже — её права переключателями (таблица на всю ширину не помещается) -->
+    <div v-if="data" class="lg:hidden">
+      <div class="no-scrollbar -mx-5 flex gap-2 overflow-x-auto px-5">
+        <button v-for="r in data.roles" :key="r.role" type="button" class="chip h-9 shrink-0 text-sm" :class="(mrole || data.roles[0]?.role) === r.role ? 'chip-active' : ''"
+          @click="mrole = r.role">{{ r.label }}<span v-if="r.custom" class="text-[10px] opacity-75">●</span></button>
+      </div>
+      <ul class="mt-3 divide-y divide-wine-50 dark:divide-night-line">
+        <li v-for="p in data.perms" :key="p.key">
+          <label class="flex cursor-pointer items-start gap-3 py-3">
+            <span class="min-w-0 flex-1"><span class="block text-sm font-medium">{{ p.label }}<span v-if="!isDefault(data.roles.find((x) => x.role === (mrole || data!.roles[0]?.role))!, p.key)" class="ml-1 text-[10px] text-wine-600 dark:text-wine-300">●</span></span>
+              <span class="block text-xs muted">{{ p.hint }}</span></span>
+            <input type="checkbox" class="toggle mt-0.5 shrink-0" :disabled="busy" :checked="draft[mrole || data.roles[0]?.role]?.has(p.key)"
+              @change="toggle(mrole || data.roles[0]?.role, p.key)" />
+          </label>
+        </li>
+      </ul>
+    </div>
+    <div v-if="data" class="-mx-6 overflow-x-auto px-6 max-lg:hidden">
       <table class="w-full min-w-[640px] text-sm">
         <thead>
           <tr class="text-left">

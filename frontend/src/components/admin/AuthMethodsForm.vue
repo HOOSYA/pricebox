@@ -53,7 +53,7 @@ onMounted(() => load().catch((e) => { err.value = (e as Error).message }))
 </script>
 
 <template>
-  <div v-if="cfg" class="grid gap-4">
+  <div v-if="cfg" class="grid min-w-0 grid-cols-1 gap-4 [&>*]:min-w-0">
     <section class="card p-5">
       <p class="text-lg font-semibold">Способы входа</p>
       <p class="mt-1 text-sm muted">Способы входа на странице входа. У клиента один аккаунт на все способы.</p>
@@ -121,7 +121,7 @@ onMounted(() => load().catch((e) => { err.value = (e as Error).message }))
         <button v-if="cfg.max.has_token" class="btn-ghost h-10 px-4 text-sm" :disabled="busy !== ''" @click="connectMax">{{ busy === 'max' ? 'Проверяем…' : 'Проверить и переподключить' }}</button>
         <button v-if="cfg.max.source === 'db'" class="btn-ghost h-10 px-4 text-sm" :disabled="busy !== ''" @click="put({ max_token: '' }, 'Сохранённый токен удалён')">Удалить токен</button>
       </div>
-      <p class="mt-3 text-xs muted">Адрес вебхука: <code>{{ cfg.max.webhook }}</code></p>
+      <p class="mt-3 text-xs muted">Адрес вебхука: <code class="break-all">{{ cfg.max.webhook }}</code></p>
     </section>
 
     <section class="card p-5">

@@ -102,12 +102,13 @@ async function restore() {
     <section v-if="st?.items?.length" class="card overflow-hidden">
       <p class="px-5 pt-5 font-semibold">Копии базы</p>
       <ul class="mt-2 divide-y divide-wine-50 dark:divide-night-line">
-        <li v-for="i in st.items" :key="i.name" class="flex flex-wrap items-center gap-3 px-5 py-3">
+        <li v-for="i in st.items" :key="i.name" class="flex items-center gap-3 px-5 py-3">
           <div class="min-w-0 flex-1">
-            <p class="text-sm font-semibold">{{ when(i.mtime) }}</p>
-            <p class="truncate text-xs muted">{{ size(i.size) }} · {{ i.name }}</p>
+            <p class="whitespace-nowrap text-sm font-semibold">{{ when(i.mtime) }}</p>
+            <p class="mt-0.5 flex min-w-0 items-center gap-2 text-xs muted">
+              <span class="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold" :class="KIND[i.kind].cls">{{ KIND[i.kind].l }}</span>
+              <span class="truncate">{{ size(i.size) }}<span class="max-sm:hidden"> · {{ i.name }}</span></span></p>
           </div>
-          <span class="shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold" :class="KIND[i.kind].cls">{{ KIND[i.kind].l }}</span>
           <button class="btn-ghost h-9 shrink-0 whitespace-nowrap px-3 text-xs" :disabled="working" @click="openRestore(i)">Восстановить</button>
         </li>
       </ul>
