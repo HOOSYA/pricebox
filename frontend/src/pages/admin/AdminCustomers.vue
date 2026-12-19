@@ -78,18 +78,18 @@ onMounted(() => { load(); loadLost(); loadTeam().then((t) => (tm.value = t)).cat
   </template>
   <template v-else>
 
-  <div class="mt-5 grid grid-cols-1 gap-2" :class="tm?.me.senior ? 'sm:grid-cols-[minmax(0,1fr)_auto_auto]' : 'sm:grid-cols-[minmax(0,1fr)_auto]'">
-    <label class="relative">
+  <div class="mt-4 grid grid-cols-2 gap-2" :class="tm?.me.senior ? 'sm:grid-cols-[minmax(0,1fr)_auto_auto]' : 'sm:grid-cols-[minmax(0,1fr)_auto]'">
+    <label class="relative col-span-2 sm:col-span-1">
       <Icon name="search" :size="18" class="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 muted" />
-      <input v-model="q" class="input h-11 pl-11" placeholder="Имя, телефон, компания, email, @telegram" />
+      <input v-model="q" type="search" class="input h-11 pl-11" placeholder="Имя, телефон, компания, email, @telegram" />
     </label>
-    <select v-if="tm?.me.senior" v-model="who" class="input h-11 sm:w-52" aria-label="Менеджер">
+    <select v-if="tm?.me.senior" v-model="who" class="input h-10 min-w-0 text-sm sm:h-11 sm:w-52" aria-label="Менеджер">
       <option value="">Все клиенты</option>
       <option value="mine">Мои клиенты</option>
       <option value="none">Без менеджера</option>
       <option v-for="m in salesStaff(tm)" :key="m.id" :value="String(m.id)">{{ m.name }}</option>
     </select>
-    <select v-model="sort" class="input h-11 sm:w-56" aria-label="Сортировка">
+    <select v-model="sort" class="input h-10 min-w-0 text-sm sm:h-11 sm:w-56" :class="tm?.me.senior ? '' : 'col-span-2 sm:col-span-1'" aria-label="Сортировка">
       <option value="recent">Недавняя активность</option>
       <option value="orders">Больше заказов</option>
       <option value="spent">Больше сумма</option>

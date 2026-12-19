@@ -141,16 +141,16 @@ const roleClass = (r: Role) => r === 'developer' ? 'bg-violet-100 text-violet-80
   </div>
   <p v-if="error" class="mt-3 text-sm font-medium text-red-700 dark:text-red-300">{{ error }}</p>
 
-  <ul class="mt-4 grid gap-2">
-    <li v-for="r in items" :key="r.key">
-      <button class="card flex w-full items-start gap-3 p-4 text-left transition hover:ring-1 hover:ring-wine-200 dark:hover:ring-wine-900" @click="show(r)">
+  <ul class="mt-4 grid grid-cols-1 gap-2">
+    <li v-for="r in items" :key="r.key" class="min-w-0">
+      <button class="card flex w-full items-start gap-3 p-3 text-left sm:p-4 transition hover:ring-1 hover:ring-wine-200 dark:hover:ring-wine-900" @click="show(r)">
         <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-wine-50 text-sm font-bold text-wine-700 dark:bg-night-line dark:text-wine-200">
           {{ (r.name || r.email || '?').trim().charAt(0).toUpperCase() || '?' }}
         </span>
         <span class="min-w-0 flex-1">
           <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
             <b class="truncate">{{ r.name || 'Без имени' }}</b>
-            <span class="text-xs muted">{{ r.customer_id ? '#' + r.customer_id : 'без аккаунта сайта' }}</span>
+            <span class="text-xs muted max-sm:hidden">{{ r.customer_id ? '#' + r.customer_id : 'без аккаунта сайта' }}</span>
             <span v-if="r.staff" class="rounded-full px-2 py-0.5 text-[11px] font-semibold" :class="roleClass(r.staff.role)">{{ r.staff.role_label }}</span>
             <span v-if="r.staff && !r.staff.is_active" class="rounded-full bg-zinc-200 px-2 py-0.5 text-[11px] font-semibold text-zinc-700 dark:bg-zinc-700 dark:text-zinc-200">доступ отключён</span>
             <span v-if="r.staff?.id === meId" class="text-xs font-semibold text-wine-700 dark:text-wine-300">это вы</span>
@@ -160,11 +160,10 @@ const roleClass = (r: Role) => r === 'developer' ? 'bg-violet-100 text-violet-80
             <span v-if="r.phone" class="rounded-full bg-wine-50/70 px-2 py-0.5 text-xs dark:bg-night-line">{{ r.phone }}</span>
             <span v-if="r.email && !r.logins.some((l) => l.uid === r.email)" class="rounded-full bg-wine-50/70 px-2 py-0.5 text-xs dark:bg-night-line">{{ r.email }}</span>
           </span>
-          <span class="mt-1 block text-xs muted">
-            Заказов: {{ r.orders }}<template v-if="r.manager"> · менеджер {{ r.manager }}</template>
-            <template v-if="r.last_seen_at"> · был {{ dateTime(r.last_seen_at) }}</template>
-            <template v-else-if="r.created_at"> · создан {{ dateTime(r.created_at) }}</template>
-          </span>
+          <span class="mt-1 line-clamp-1 text-xs muted">{{ [
+            r.orders ? `заказов: ${r.orders}` : '', r.manager ? `менеджер ${r.manager}` : '',
+            r.last_seen_at ? `был ${dateTime(r.last_seen_at)}` : r.created_at ? `создан ${dateTime(r.created_at)}` : '',
+          ].filter(Boolean).join(' · ') }}</span>
         </span>
         <Icon name="chevron" :size="18" class="mt-2 shrink-0 muted" />
       </button>

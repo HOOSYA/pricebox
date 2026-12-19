@@ -92,7 +92,7 @@ const tgLink = (o: OrderList['items'][number]) => o.telegram?.username ? `https:
   <div class="flex items-end justify-between gap-3">
     <div>
       <h1 class="h-serif text-3xl">Заказы</h1>
-      <p v-if="data" class="mt-1 text-sm tabular-nums muted">Найдено {{ data.total }} на {{ money(data.amount) }}</p>
+      <p v-if="data" class="mt-1 whitespace-nowrap text-sm tabular-nums muted"><span class="max-sm:hidden">Найдено </span>{{ data.total }}<span class="max-sm:hidden"> на</span><span class="sm:hidden"> ·</span> {{ money(data.amount) }}</p>
     </div>
     <div class="ml-auto flex shrink-0 rounded-2xl bg-wine-50 p-1 dark:bg-night-line" role="tablist" aria-label="Вид">
       <button v-for="v in ([['list', 'Список', 'list'], ['board', 'Доска', 'grid']] as const)" :key="v[0]" type="button" role="tab" :aria-selected="view === v[0]"
@@ -167,20 +167,21 @@ const tgLink = (o: OrderList['items'][number]) => o.telegram?.username ? `https:
 
   <!-- Карточки (телефон) -->
   <ul class="mt-4 space-y-2 md:hidden">
-    <li v-for="o in items" :key="o.id" class="card p-4">
+    <li v-for="o in items" :key="o.id" class="card relative p-4">
       <RouterLink :to="`/admin/orders/${o.id}`" class="block">
         <div class="flex items-center justify-between gap-2">
           <p class="font-semibold">№{{ o.number }} <span class="text-sm font-normal muted">· {{ dateTime(o.created_at) }}</span></p>
           <span class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold" :class="ORDER_STATUS[o.status].cls">{{ ORDER_STATUS[o.status].label }}</span>
         </div>
         <p class="mt-1 text-sm">{{ o.contact.name }}<span v-if="o.contact.company" class="muted"> · {{ o.contact.company }}</span><span v-if="o.kind === 'preorder'" class="ml-1 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">предзаказ</span><span v-if="o.unread" class="ml-1 rounded-full bg-wine-700 px-1.5 py-0.5 text-[10px] font-bold text-white">💬 {{ o.unread }}</span><span v-if="o.problems" class="ml-1 rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-900/40 dark:text-red-200">⚠ {{ o.problems }}</span><span v-if="o.decisions" class="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800 dark:bg-violet-900/40 dark:text-violet-200">ждём клиента</span><span v-if="o.claim_status === 'open'" class="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">претензия</span><span v-if="o.rating" class="ml-1 whitespace-nowrap text-[11px] font-semibold" :class="o.rating <= 3 ? 'text-red-600 dark:text-red-300' : 'text-amber-600 dark:text-amber-300'">★ {{ o.rating }}</span></p>
-        <p v-if="tm?.me.senior" class="text-[11px]" :class="o.manager ? 'text-sky-700 dark:text-sky-300' : 'text-amber-700 dark:text-amber-300'">{{ o.manager ? '👤 ' + o.manager : 'без менеджера' }}</p>
-        <p v-if="o.delivery" class="mt-1 flex items-start gap-1.5 text-xs"><Icon :name="deliveryIcon(o.delivery.type)" :size="14" class="mt-px shrink-0 muted" /><span class="line-clamp-2">{{ o.delivery.type_label }}<span v-if="deliveryPlace(o.delivery)" class="muted"> · {{ deliveryPlace(o.delivery) }}</span></span></p>
-        <p class="mt-1 text-sm tabular-nums"><b>{{ money(o.total) }}</b> <span class="muted">· {{ o.positions }} поз.</span></p>
+        <p v-if="o.delivery" class="mt-1 flex items-start gap-1.5 text-xs"><Icon :name="deliveryIcon(o.delivery.type)" :size="14" class="mt-px shrink-0 muted" /><span class="line-clamp-1">{{ o.delivery.type_label }}<span v-if="deliveryPlace(o.delivery)" class="muted"> · {{ deliveryPlace(o.delivery) }}</span></span></p>
+        <!-- сумма, позиции и менеджер — одной строкой; справа место под кнопки связи -->
+        <p class="mt-1.5 pr-24 text-sm tabular-nums"><b>{{ money(o.total) }}</b> <span class="muted">· {{ o.positions }} поз.</span>
+          <span v-if="tm?.me.senior" class="text-xs" :class="o.manager ? 'text-sky-700 dark:text-sky-300' : 'text-amber-700 dark:text-amber-300'"> · {{ o.manager || 'без менеджера' }}</span></p>
       </RouterLink>
-      <div class="mt-3 flex gap-2">
-        <a v-if="o.contact.phone" :href="telHref(o.contact.phone)" @click="callTo($event, o.contact.phone)" class="btn-ghost h-9 flex-1 text-sm"><Icon name="phone" :size="16" />Позвонить</a>
-        <a v-if="tgLink(o)" :href="tgLink(o)!" target="_blank" rel="noopener" class="btn-ghost h-9 flex-1 text-sm"><Icon name="send" :size="16" />Telegram</a>
+      <div class="absolute bottom-3 right-3 flex gap-1.5">
+        <a v-if="tgLink(o)" :href="tgLink(o)!" target="_blank" rel="noopener" class="grid h-10 w-10 place-items-center rounded-full bg-wine-50 text-wine-800 dark:bg-night-line dark:text-wine-100" aria-label="Написать в Telegram"><Icon name="send" :size="17" /></a>
+        <a v-if="o.contact.phone" :href="telHref(o.contact.phone)" @click="callTo($event, o.contact.phone)" class="grid h-10 w-10 place-items-center rounded-full bg-wine-50 text-wine-800 dark:bg-night-line dark:text-wine-100" :aria-label="`Позвонить ${o.contact.name}`"><Icon name="phone" :size="17" /></a>
       </div>
     </li>
   </ul>

@@ -235,20 +235,19 @@ const since = (at: string) => dayMonth(at.slice(0, 10))
             <span class="text-[11px] muted">уп.<template v-if="g.pack_qty && g.pack_qty > 1"> · {{ g.qty * g.pack_qty }} шт.</template></span>
           </span>
         </button>
+        <!-- без отметки — только значок «Проблема» в той же строке (отдельная строка «Без проблем» удваивала список) -->
+        <button v-if="!badge(g) && g.lines.some(actionable)" class="-mr-1 grid h-10 w-10 shrink-0 place-items-center rounded-full text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line"
+          :disabled="busy" aria-label="Отметить проблему" title="Отметить проблему" @click="report(g)"><Icon name="alert" :size="18" /></button>
       </div>
 
-      <!-- Состояние и действия -->
-      <div class="flex items-center gap-2 border-t border-wine-50 px-3 py-2 dark:border-night-line">
+      <!-- Состояние и действия — только когда есть отметка -->
+      <div v-if="badge(g)" class="flex items-center gap-2 border-t border-wine-50 px-3 py-2 dark:border-night-line">
         <template v-if="badge(g)">
           <span class="flex min-w-0 flex-1 items-center gap-1.5 rounded-xl px-2 py-1 text-xs font-semibold" :class="badge(g)!.cls">
             <Icon :name="badge(g)!.icon" :size="14" class="shrink-0" /><span class="truncate">{{ badge(g)!.text }}<template v-if="badge(g)!.note"> · {{ badge(g)!.note }}</template></span>
           </span>
           <button class="btn-ghost h-9 w-9 shrink-0 p-0" :disabled="busy" aria-label="Изменить отметку" title="Изменить отметку" @click="report(g)"><Icon name="edit" :size="16" /></button>
           <button class="btn h-9 shrink-0 bg-emerald-600 px-3 text-sm text-white hover:bg-emerald-700" :disabled="busy" @click="found(g)"><Icon name="check" :size="16" />Нашлось</button>
-        </template>
-        <template v-else>
-          <span class="flex-1 text-xs muted">Без проблем</span>
-          <button v-if="g.lines.some(actionable)" class="btn-ghost h-9 shrink-0 px-3 text-sm" :disabled="busy" @click="report(g)"><Icon name="alert" :size="16" />Проблема</button>
         </template>
       </div>
 

@@ -71,7 +71,7 @@ const statusClass = (s: string) => ({
       @dragover.prevent="drag = true" @dragleave="drag = false" @drop.prevent="onDrop">
       <Icon name="box" :size="36" class="text-wine-500" />
       <span class="font-semibold">{{ busy ? 'Загружаем…' : 'Загрузить новый прайс' }}</span>
-      <span class="text-sm muted">XLS или XLSX — перетащите файл или нажмите. Каталог не изменится до вашего подтверждения.</span>
+      <span class="text-sm muted">XLS или XLSX<span class="max-lg:hidden"> — перетащите файл или нажмите</span><span class="lg:hidden"> — нажмите, чтобы выбрать файл</span>. Каталог не изменится до вашего подтверждения.</span>
       <input type="file" accept=".xls,.xlsx" class="hidden" :disabled="busy" @change="upload(($event.target as HTMLInputElement).files?.[0])" />
       <p v-if="error" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
     </label>
