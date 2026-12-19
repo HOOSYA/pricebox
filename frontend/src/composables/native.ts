@@ -120,16 +120,16 @@ function installExternalLinks(router: Router) {
   })
 }
 
-// ---------------- Push в приложении (Android — Firebase, iPhone — Apple) ----------------
+// ---------------- Push в приложении Android (Firebase) ----------------
 // Android: Firebase встраивается в сборку, только если при сборке был google-services.json — тогда оболочка добавляет
 // «fcm» в User-Agent. Без него вызов register() уронил бы приложение, поэтому без метки push не включаем.
-// iPhone: метка «apns» — сборка, которая передаёт токен Apple. Без права на push (сборка не из App Store/TestFlight)
-// Apple токен не выдаёт — запоминаем это и честно пишем в профиле.
+// iPhone: уведомления присылает сайт, добавленный на экран «Домой» (Web Push, push.ts). Приложение-оболочка iOS умеет
+// передать токен Apple (метка «apns»), но без аккаунта Apple Developer прав на push у него нет — поэтому там не включаем.
 const FCM_TOKEN = 'fcm-token'
 const FCM_OFF = 'fcm-off'  // клиент сам выключил уведомления в профиле
 const NO_APNS = 'apns-unavailable'
 export const nativePushAvailable = () => isNativeApp() && !!plugins().PushNotifications &&
-  (nativePlatform() === 'ios' ? /\bapns\b/.test(navigator.userAgent) : /\bfcm\b/.test(navigator.userAgent))
+  nativePlatform() !== 'ios' && /\bfcm\b/.test(navigator.userAgent)  // iPhone — уведомления через сайт на экране «Домой» (Web Push)
 /** iPhone: сборка без права на уведомления (установлена не из App Store / TestFlight) */
 export const nativePushBlocked = () => nativePlatform() === 'ios' && !!localStorage.getItem(NO_APNS)
 export const nativePushToken = () => localStorage.getItem(FCM_TOKEN)

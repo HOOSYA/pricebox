@@ -521,7 +521,8 @@ const initials = (s: Staff) => (s.account || s.name || s.email || '?').trim().sp
               </ol>
             </details>
           </section>
-          <section v-if="integ.apns" class="card mt-3 p-5 text-sm">
+          <!-- iPhone: уведомления через сайт на экране «Домой» (Web Push). Блок ключа APNs — если появится приложение в App Store -->
+          <section v-if="integ.apns && false" class="card mt-3 p-5 text-sm">
             <div class="flex items-start gap-3">
               <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl" :class="integ.apns.configured ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' : 'bg-wine-50 text-wine-800 dark:bg-night-line dark:text-wine-100'"><Icon name="bell" :size="20" /></span>
               <div class="min-w-0 flex-1">

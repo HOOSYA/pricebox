@@ -3,10 +3,8 @@
 # при установке (Sideloadly / AltStore) или, с аккаунтом Apple Developer, отправляют в TestFlight.
 name: iOS
 
+# Пока iPhone работает через сайт на экране «Домой» (PWA) — сборка только вручную (Actions → iOS → Run workflow)
 on:
-  push:
-    branches: [devop]
-    paths: ["mobile/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
 concurrency:

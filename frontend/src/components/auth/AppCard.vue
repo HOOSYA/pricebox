@@ -5,12 +5,12 @@ import { computed } from 'vue'
 import { inMessenger } from '@/composables/telegram'
 import { usePush } from '@/composables/push'
 import Icon from '@/components/Icon.vue'
-import { isNativeApp, nativePushBlocked } from '@/composables/native'
+import { isNativeApp, nativePlatform } from '@/composables/native'
 
 const { state, busy, error, enable, disable } = usePush()
 const hidden = inMessenger()
 const hint = computed(() => ({
-  'unsupported': nativePushBlocked() ? 'Эта сборка приложения установлена не из App Store, и Apple не даёт ей присылать уведомления. В версии из App Store или TestFlight они включатся здесь. Пока они приходят в Telegram или MAX, если те подключены.'
+  'unsupported': nativePlatform() === 'ios' ? 'На iPhone уведомления приходят от сайта на экране «Домой»: откройте tsvetomania-opt.ru в Safari → «Поделиться» → «На экран „Домой“», войдите и включите уведомления там.'
     : isNativeApp() ? 'В этой версии приложения уведомлений нет — обновите приложение. Пока они приходят в Telegram или MAX, если те подключены.' : 'Этот браузер не поддерживает уведомления.',
   'ios-install': 'На iPhone уведомления работают в установленном приложении — добавьте сайт на экран «Домой».',
   'denied': isNativeApp() ? 'Уведомления запрещены: Настройки телефона → Приложения → Цветомания Опт → Уведомления.' : 'Уведомления запрещены в настройках браузера для этого сайта.',
