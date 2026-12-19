@@ -199,7 +199,30 @@ const colLetter = (i: number) => String.fromCharCode(65 + (i % 26))
         </template>
       </div>
 
-      <div class="card mt-4 overflow-x-auto">
+      <!-- Телефон: строка прайса карточкой, нажатие — сравнить -->
+      <ul class="card mt-4 divide-y divide-wine-50 overflow-hidden sm:hidden dark:divide-night-line">
+        <li v-for="r in rows" :key="r.id">
+          <component :is="editable ? 'button' : 'div'" class="flex w-full gap-3 px-4 py-3 text-left" :class="editable ? 'active:bg-wine-50 dark:active:bg-night-line' : ''" @click="editable && openRow(r)">
+            <img v-if="r.decision !== 'new' && r.product?.image" :src="r.product.image" class="h-14 w-11 shrink-0 rounded-xl object-cover" alt="" />
+            <span v-else class="grid h-14 w-11 shrink-0 place-items-center rounded-xl bg-wine-50 text-[10px] font-bold text-wine-700 dark:bg-night-line dark:text-wine-200">{{ r.decision === 'new' ? 'НОВ' : '—' }}</span>
+            <span class="min-w-0 flex-1">
+              <span class="block text-sm font-medium leading-snug">{{ r.name }}</span>
+              <span v-if="r.decision === 'new'" class="block truncate text-xs muted">новая карточка<template v-if="r.product"> · похожа на «{{ r.product.title }}»</template></span>
+              <span v-else-if="r.product" class="block truncate text-xs"><span :class="confClass(r.confidence)">{{ r.confidence }}%</span> <span class="muted">→ {{ r.product.title }}</span></span>
+              <span v-for="e in r.errors" :key="e" class="block text-xs text-red-600">{{ e }}</span>
+              <span class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
+                <span class="font-semibold tabular-nums">{{ money(r.parsed.price_per_stem) }}<span v-if="priceDelta(r)" class="ml-1 font-normal" :class="priceDelta(r)! > 0 ? 'text-red-600' : 'text-emerald-600'">{{ priceDelta(r)! > 0 ? '+' : '' }}{{ money(priceDelta(r)) }}</span></span>
+                <span class="muted tabular-nums">по {{ r.parsed.pack_qty ?? '—' }}<span v-if="r.current_price && r.current_price.pack_qty !== r.parsed.pack_qty" class="text-amber-600"> (было {{ r.current_price.pack_qty }})</span></span>
+                <span class="font-semibold">{{ DECISION_LABEL[r.decision] }}</span>
+              </span>
+            </span>
+            <Icon v-if="editable" name="chevron" :size="16" class="mt-1 shrink-0 muted" />
+          </component>
+        </li>
+        <li v-if="!rows.length" class="px-4 py-10 text-center text-sm muted">Нет строк</li>
+      </ul>
+
+      <div class="card mt-4 hidden overflow-x-auto sm:block">
         <table class="w-full text-sm">
           <thead class="text-left text-xs uppercase tracking-wide muted"><tr>
             <th class="px-4 py-3">Строка прайса</th><th class="px-3 py-3">Карточка каталога</th>

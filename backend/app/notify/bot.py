@@ -14,7 +14,7 @@
 """
 import logging
 from urllib.parse import quote as urlquote
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
@@ -34,7 +34,7 @@ from app.customers.phone import normalize_phone
 from app.core.queue import enqueue
 from app.core.security import utcnow
 from app.models import (
-    AuthIdentity, Customer, CustomerNote, NotificationLog, Order, PriceItem, PriceVersion, Product, StaffUser, Tenant,
+    AuthIdentity, Customer, Order, PriceItem, PriceVersion, Product, StaffUser, Tenant,
 )
 from app.models.orders import ORDER_STATUSES
 from app.notify import service as ns

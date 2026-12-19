@@ -333,7 +333,6 @@ async def invite_accept(token: str, request: Request, db: DB, tenant: CurrentTen
 import secrets  # noqa: E402
 
 from app.core import integrations  # noqa: E402
-from app.core.deps import get_redis  # noqa: E402
 from app.core.security import TelegramAuthError, verify_webapp_init_data  # noqa: E402
 
 LINK_TTL = 900

@@ -215,7 +215,6 @@ class MappingIn(BaseModel):
 
 @router.post("/{vid}/mapping")
 async def mapping(vid: int, body: MappingIn, request: Request, db: DB, tenant: CurrentTenant, user: CatalogAdmin):
-    from app.models import ImportProfile
 
     v = await _version(db, tenant, vid)
     for sheet, m in body.column_map.items():

@@ -80,7 +80,18 @@ const statusClass = (s: string) => ({
   <section class="card mt-6 overflow-hidden">
     <h2 class="px-6 pt-5 text-lg font-semibold">История загрузок</h2>
     <div class="overflow-x-auto">
-      <table class="mt-3 w-full text-sm">
+      <ul class="mt-2 divide-y divide-wine-50 sm:hidden dark:divide-night-line">
+        <li v-for="v in data?.items" :key="v.id">
+          <RouterLink :to="`/admin/prices/${v.id}`" class="flex items-center gap-3 px-6 py-3 active:bg-wine-50 dark:active:bg-night-line">
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-sm font-medium">{{ v.file_name }}<span v-if="v.is_current" class="ml-1 text-xs text-wine-600">● текущий</span></span>
+              <span class="block text-xs muted">{{ dateTime(v.uploaded_at) }} · {{ v.stats.total ?? '—' }} поз. · новых {{ v.stats.new ?? 0 }} · скрыто {{ v.stats.hidden ?? 0 }}</span>
+            </span>
+            <span class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold" :class="statusClass(v.status)">{{ STATUS_LABEL[v.status] }}</span>
+          </RouterLink>
+        </li>
+      </ul>
+      <table class="mt-3 hidden w-full text-sm sm:table">
         <thead class="text-left text-xs uppercase tracking-wide muted"><tr>
           <th class="px-6 py-2">Файл</th><th class="px-3 py-2">Загружен</th><th class="px-3 py-2">Статус</th>
           <th class="px-3 py-2 text-right">Позиций</th><th class="px-3 py-2 text-right">Новых</th><th class="px-3 py-2 text-right">Скрыто</th><th class="px-6 py-2" />
