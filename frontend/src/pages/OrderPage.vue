@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { deliveryPlace } from '@/composables/delivery'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '@/api/client'
@@ -151,7 +152,10 @@ async function cancel() {
         <dl class="mt-4 grid grid-cols-[auto,1fr] gap-x-4 gap-y-1.5 text-sm">
           <dt class="muted">Контакт</dt><dd>{{ order.contact.name }}, {{ order.contact.phone }}</dd>
           <template v-if="order.contact.company"><dt class="muted">Компания</dt><dd>{{ order.contact.company }}</dd></template>
-          <template v-if="order.desired_date"><dt class="muted">Получение</dt><dd>{{ dayMonth(order.desired_date) }}</dd></template>
+          <template v-if="order.delivery"><dt class="muted">{{ order.delivery.type === 'pickup' ? 'Получение' : 'Доставка' }}</dt>
+            <dd><span class="font-medium">{{ order.delivery.type_label }}</span><template v-if="deliveryPlace(order.delivery)"><br />{{ deliveryPlace(order.delivery) }}</template>
+              <span v-if="order.delivery.contact_name || order.delivery.contact_phone" class="block text-xs muted">Принимает: {{ [order.delivery.contact_name, order.delivery.contact_phone].filter(Boolean).join(' · ') }}</span></dd></template>
+          <template v-if="order.desired_date"><dt class="muted">Дата</dt><dd>{{ dayMonth(order.desired_date) }}</dd></template>
           <template v-if="order.comment"><dt class="muted">Комментарий</dt><dd class="whitespace-pre-line">{{ order.comment }}</dd></template>
         </dl>
       </section>

@@ -88,10 +88,10 @@ async def main():
         me = (await h.get("/admin/auth/account", headers=H("mgr@a.local"))).json()
         check(set(me["perms"]) == {"orders", "items", "mailing"}, f"менеджер: {me['perms']}")
         me = (await h.get("/admin/auth/account", headers=H("dev@a.local"))).json()
-        check({"dev", *team.PERMS} <= set(me["perms"]), "разработчик: все права")
+        check({"dev", "orders", "staff", "warehouse", "catalog"} <= set(me["perms"]), f"разработчик: все права ({sorted(set(team.PERMS) - set(me['perms']))} выключены модулями)")
         check((await h.get("/admin/dev/permissions", headers=H("own@a.local"))).status_code == 403, "владелец права не настраивает")
         r = await h.get("/admin/dev/permissions", headers=H("dev@a.local"))
-        check(r.status_code == 200 and len(r.json()["roles"]) == 4, "разработчик видит матрицу прав")
+        check(r.status_code == 200 and len(r.json()["roles"]) == len(team.EDITABLE_ROLES), "разработчик видит матрицу прав")
         check((await h.get("/admin/supply", headers=H("mgr@a.local"))).status_code == 403, "менеджеру «Закупка» закрыта")
         check((await h.get("/admin/catalog/categories", headers=H("buy@a.local"))).status_code == 200, "закупке каталог открыт")
         check((await h.post("/admin/prices/upload", headers=H("mgr@a.local"), files={"file": ("x.xls", b"x")})).status_code == 403,

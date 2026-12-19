@@ -16,6 +16,7 @@ from app.core.deps import DB, CurrentTenant, require_perm
 from app.catalog.public import media_url
 from app.models import Customer, Order, Product, StaffUser
 from app.models.orders import ITEM_STATUSES, WH_MARKS
+from app.orders.delivery import delivery_out
 from app.orders import events, service
 from app.orders.router import notify
 
@@ -57,7 +58,8 @@ def _brief(o: Order, c: Customer | None, names: dict[int, str]) -> dict:
     return {"id": o.id, "number": o.number, "status": o.status, "kind": o.kind, "shop": _shop(o, c),
             "manager": {"id": o.manager_id, "name": names.get(o.manager_id) if o.manager_id else None},
             "wh_state": o.wh_state, "wh_by": names.get(o.wh_by) if o.wh_by else None, "wh_by_id": o.wh_by,
-            "wh_done_at": o.wh_done_at, "created_at": o.created_at, "progress": _progress(o)}
+            "wh_done_at": o.wh_done_at, "created_at": o.created_at, "progress": _progress(o),
+            "delivery": delivery_out(o.delivery, contacts=False)}  # без контактов точки
 
 
 @router.get("")

@@ -4,5 +4,5 @@ from app.models.catalog import (  # noqa: F401
 from app.models.core import (  # noqa: F401
     AuditLog, AuthIdentity, Cart, Customer, EmailToken, NotificationLog, PushSubscription, Session, StaffUser, Tenant,
 )
-from app.models.orders import CustomerNote, Order, OrderItem, OrderMessage, OrderNote, OrderStatusHistory, SupplyMark  # noqa: F401
+from app.models.orders import CustomerNote, CustomerPoint, Order, OrderItem, OrderMessage, OrderNote, OrderStatusHistory, SupplyMark  # noqa: F401
 from app.models.mailing import MailContact, Mailing, MailingRecipient  # noqa: F401

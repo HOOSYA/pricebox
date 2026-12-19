@@ -12,7 +12,7 @@ from app.core.queue import enqueue
 from app.customers import access
 from app.customers.phone import normalize_phone
 from app.models import Order
-from app.orders import service
+from app.orders import delivery as delivery_mod, service
 
 log = logging.getLogger("orders")
 router = APIRouter(prefix="/api", tags=["orders"])
@@ -46,6 +46,7 @@ class OrderIn(BaseModel):
     expected_total: Decimal | None = Field(default=None, ge=0)
     idempotency_key: str = Field(min_length=8, max_length=64)
     kind: str = Field(default="order", pattern="^(order|preorder)$")
+    delivery: delivery_mod.DeliveryIn | None = None
 
     @field_validator("idempotency_key")
     @classmethod
@@ -84,11 +85,14 @@ async def create_order(body: OrderIn, db: DB, tenant: CurrentTenant, customer: C
         raise HTTPException(422, "Проверьте номер телефона")
     contact = {"name": body.name.strip(), "phone": phone, "company": (body.company or "").strip() or None,
                "email": customer.email}
+    existing = (await db.execute(select(Order.id).where(
+        Order.tenant_id == tenant.id, Order.idempotency_key == body.idempotency_key))).scalar_one_or_none()
+    dlv = None if existing else await delivery_mod.resolve(db, customer, body.delivery)
     order, created = await service.create_order(
         db, tenant, customer, items=[(x.product_id, x.qty) for x in body.items], contact=contact,
         comment=(body.comment or "").strip() or None, desired_date=body.desired_date,
         idempotency_key=body.idempotency_key, expected_total=body.expected_total, kind=body.kind,
-        custom=[(x.title, x.qty, x.unit) for x in body.custom],
+        custom=[(x.title, x.qty, x.unit) for x in body.custom], delivery=dlv,
     )
     await db.commit()
     await db.refresh(order)

@@ -6,6 +6,7 @@ import { adminApi, downloadAdmin, salesStaff, team as loadTeam, type OrderList, 
 import { ORDER_STATUS, type OrderStatus } from '@/api/types'
 import { dateTime, money } from '@/api/format'
 import Icon from '@/components/Icon.vue'
+import { deliveryIcon, deliveryPlace } from '@/composables/delivery'
 import { callTo, telHref } from '@/composables/telegram'
 import { useLive } from '@/composables/live'
 import OrdersBoard from '@/components/admin/OrdersBoard.vue'
@@ -150,6 +151,7 @@ const tgLink = (o: OrderList['items'][number]) => o.telegram?.username ? `https:
             <p class="font-medium">{{ o.contact.name }}<span v-if="o.kind === 'preorder'" class="ml-1 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">предзаказ</span><span v-if="o.unread" class="ml-1 rounded-full bg-wine-700 px-1.5 py-0.5 text-[10px] font-bold text-white">💬 {{ o.unread }}</span><span v-if="o.problems" class="ml-1 rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-900/40 dark:text-red-200">⚠ {{ o.problems }}</span><span v-if="o.decisions" class="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800 dark:bg-violet-900/40 dark:text-violet-200">ждём клиента</span><span v-if="o.claim_status === 'open'" class="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">претензия</span><span v-if="o.rating" class="ml-1 whitespace-nowrap text-[11px] font-semibold" :class="o.rating <= 3 ? 'text-red-600 dark:text-red-300' : 'text-amber-600 dark:text-amber-300'">★ {{ o.rating }}</span></p>
             <p class="text-xs muted">{{ o.contact.company }}<template v-if="o.telegram?.username"> · @{{ o.telegram.username }}</template></p>
             <p v-if="tm?.me.senior" class="text-[11px]" :class="o.manager ? 'text-sky-700 dark:text-sky-300' : 'text-amber-700 dark:text-amber-300'">{{ o.manager ? '👤 ' + o.manager : 'без менеджера' }}</p>
+            <p v-if="o.delivery" class="mt-0.5 line-clamp-1 max-w-xs text-xs"><Icon :name="deliveryIcon(o.delivery.type)" :size="13" class="-mt-0.5 mr-1 inline muted" />{{ o.delivery.type_label }}<span v-if="deliveryPlace(o.delivery)" class="muted"> · {{ deliveryPlace(o.delivery) }}</span></p>
             <p v-if="o.comment" class="mt-0.5 line-clamp-1 max-w-xs text-xs italic muted">«{{ o.comment }}»</p>
           </td>
           <td class="whitespace-nowrap px-4 py-3 tabular-nums" @click.stop>
@@ -173,6 +175,7 @@ const tgLink = (o: OrderList['items'][number]) => o.telegram?.username ? `https:
         </div>
         <p class="mt-1 text-sm">{{ o.contact.name }}<span v-if="o.contact.company" class="muted"> · {{ o.contact.company }}</span><span v-if="o.kind === 'preorder'" class="ml-1 rounded-full bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">предзаказ</span><span v-if="o.unread" class="ml-1 rounded-full bg-wine-700 px-1.5 py-0.5 text-[10px] font-bold text-white">💬 {{ o.unread }}</span><span v-if="o.problems" class="ml-1 rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-900/40 dark:text-red-200">⚠ {{ o.problems }}</span><span v-if="o.decisions" class="ml-1 rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800 dark:bg-violet-900/40 dark:text-violet-200">ждём клиента</span><span v-if="o.claim_status === 'open'" class="ml-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">претензия</span><span v-if="o.rating" class="ml-1 whitespace-nowrap text-[11px] font-semibold" :class="o.rating <= 3 ? 'text-red-600 dark:text-red-300' : 'text-amber-600 dark:text-amber-300'">★ {{ o.rating }}</span></p>
         <p v-if="tm?.me.senior" class="text-[11px]" :class="o.manager ? 'text-sky-700 dark:text-sky-300' : 'text-amber-700 dark:text-amber-300'">{{ o.manager ? '👤 ' + o.manager : 'без менеджера' }}</p>
+        <p v-if="o.delivery" class="mt-1 flex items-start gap-1.5 text-xs"><Icon :name="deliveryIcon(o.delivery.type)" :size="14" class="mt-px shrink-0 muted" /><span class="line-clamp-2">{{ o.delivery.type_label }}<span v-if="deliveryPlace(o.delivery)" class="muted"> · {{ deliveryPlace(o.delivery) }}</span></span></p>
         <p class="mt-1 text-sm tabular-nums"><b>{{ money(o.total) }}</b> <span class="muted">· {{ o.positions }} поз.</span></p>
       </RouterLink>
       <div class="mt-3 flex gap-2">

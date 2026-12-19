@@ -11,6 +11,7 @@ import AccessBanner from '@/components/AccessBanner.vue'
 import AccountMethods from '@/components/auth/AccountMethods.vue'
 import NotifySettings from '@/components/auth/NotifySettings.vue'
 import AppCard from '@/components/auth/AppCard.vue'
+import PointsManager from '@/components/PointsManager.vue'
 import InstallBanner from '@/components/InstallBanner.vue'
 import { useLive } from '@/composables/live'
 
@@ -124,6 +125,7 @@ const ROLE: Record<string, string> = { developer: 'разработчик', owne
             <p v-if="msg" class="text-sm text-emerald-700 dark:text-emerald-400">{{ msg }}</p>
             <button class="btn-primary w-full" :disabled="busy">Сохранить</button>
           </form>
+          <PointsManager base="/me/points" class="mt-4" />
           <AccountMethods />
           <AppCard />
           <NotifySettings />

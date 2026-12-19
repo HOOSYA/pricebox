@@ -3,6 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { adminApi } from '@/api/admin'
 import { plural } from '@/api/format'
 import Icon from '@/components/Icon.vue'
+import { deliveryIcon, deliveryPlace } from '@/composables/delivery'
+import type { Delivery } from '@/api/types'
 import { useLive } from '@/composables/live'
 
 interface WallOrder {
@@ -10,6 +12,7 @@ interface WallOrder {
   manager: { id: number | null; name: string | null }
   wh_state: 'picking' | 'picked' | null; wh_by: string | null; wh_by_id: number | null; wh_done_at: string | null; created_at: string
   progress: { total: number; done: number; marks: number }
+  delivery: Delivery | null
 }
 const data = ref<{ items: WallOrder[]; managers: { id: number | null; name: string }[]; me: number } | null>(null)
 const error = ref('')
@@ -99,14 +102,16 @@ const time = (iso: string) => new Date(iso).toLocaleString('ru-RU', { day: 'nume
     <p class="flex items-center gap-1.5 px-1 text-sm font-semibold muted">
       <Icon v-if="isFav(g.id)" name="star" :size="14" class="fill-amber-400 text-amber-500" />{{ g.name }} · {{ g.items.length }}
     </p>
-    <div class="mt-2 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-      <RouterLink v-for="o in g.items" :key="o.id" :to="`/admin/warehouse/${o.id}`" class="card block p-4 transition active:scale-[.99]">
+    <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <RouterLink v-for="o in g.items" :key="o.id" :to="`/admin/warehouse/${o.id}`" class="card block min-w-0 p-4 transition active:scale-[.99]">
         <div class="flex items-start gap-3">
           <div class="min-w-0 flex-1">
             <p class="text-lg font-bold leading-tight">№{{ o.number }}
               <span v-if="o.kind === 'preorder'" class="ml-1 rounded-full bg-sky-100 px-2 py-0.5 align-middle text-[11px] font-bold text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">предзаказ</span>
             </p>
             <p class="truncate text-sm">{{ o.shop }}</p>
+            <p v-if="o.delivery" class="mt-0.5 flex items-center gap-1 text-xs muted"><Icon :name="deliveryIcon(o.delivery.type)" :size="14" class="shrink-0" />
+              <span class="truncate"><b class="font-semibold">{{ o.delivery.type_label }}</b><template v-if="deliveryPlace(o.delivery)"> · {{ deliveryPlace(o.delivery) }}</template></span></p>
           </div>
           <span v-if="o.status === 'assembled'" class="shrink-0 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200">подтверждён</span>
           <span v-else-if="o.wh_state === 'picked'" class="shrink-0 rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">ждёт менеджера</span>

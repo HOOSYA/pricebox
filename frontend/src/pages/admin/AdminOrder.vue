@@ -11,6 +11,9 @@ import { callTo, telHref } from '@/composables/telegram'
 import BottomSheet from '@/components/BottomSheet.vue'
 import OrderChatCard from '@/components/admin/OrderChatCard.vue'
 import { useLive } from '@/composables/live'
+import DeliveryPicker from '@/components/DeliveryPicker.vue'
+import { deliveryBody, deliveryIcon, deliveryPlace, deliveryValid } from '@/composables/delivery'
+import type { CustomerPoint, DeliveryInput } from '@/api/types'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
@@ -27,6 +30,30 @@ const error = ref('')
 const flash = ref('')
 const busy = ref(false)
 
+// Доставка: менеджер меняет способ и адрес, может добавить клиенту новую точку
+const dlvOpen = ref(false)
+const dlvBusy = ref(false)
+const dlvErr = ref('')
+const dlvPoints = ref<CustomerPoint[]>([])
+const dlv = ref<DeliveryInput>({ type: 'internal' })
+async function openDelivery() {
+  const cur = o.value!.delivery
+  dlv.value = { type: cur?.type ?? (undefined as unknown as DeliveryInput['type']), point_id: cur?.point_id ?? null,
+    address: cur && !cur.point_id ? cur.address ?? '' : '', title: cur && !cur.point_id ? cur.title ?? '' : '',
+    contact_name: cur && !cur.point_id ? cur.contact_name ?? '' : '', contact_phone: cur && !cur.point_id ? cur.contact_phone ?? '' : '', save: !!o.value!.customer_id }
+  dlvErr.value = ''; dlvOpen.value = true
+  if (o.value!.customer_id) {
+    try { dlvPoints.value = (await adminApi<{ items: CustomerPoint[] }>(`/admin/customers/${o.value!.customer_id}/points`)).items } catch { dlvPoints.value = [] }
+  }
+}
+async function saveDelivery() {
+  if (!deliveryValid(dlv.value)) { dlvErr.value = dlv.value.type ? 'Укажите адрес' : 'Выберите способ'; return }
+  dlvBusy.value = true; dlvErr.value = ''
+  try {
+    o.value = await adminApi<AdminOrder>(`/admin/orders/${o.value!.id}/delivery`, { method: 'PUT', body: deliveryBody(dlv.value) })
+    dlvOpen.value = false
+  } catch (e) { dlvErr.value = (e as Error).message } finally { dlvBusy.value = false }
+}
 async function load() {
   try { o.value = await adminApi<AdminOrder>(`/admin/orders/${props.id}`) } catch (e) { error.value = (e as Error).message }
 }
@@ -383,6 +410,33 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
       <aside class="space-y-4">
         <OrderChatCard ref="chat" :order-id="o.id" :number="o.number" :status="o.status" :customer-id="o.customer_id" :customer-name="o.contact.name" :tick="chatTick" :unread="o.unread" @read="load" />
         <!-- Клиент -->
+        <!-- Доставка -->
+        <section class="card p-5">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-sm font-semibold">Получение</p>
+            <button v-if="!['done', 'cancelled'].includes(o.status)" class="inline-flex shrink-0 items-center gap-1 text-sm font-semibold text-wine-700 dark:text-wine-300" @click="openDelivery">
+              <Icon name="edit" :size="16" />{{ o.delivery ? 'Изменить' : 'Указать' }}</button>
+          </div>
+          <div v-if="o.delivery" class="mt-2 flex items-start gap-3">
+            <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-wine-50 text-wine-700 dark:bg-night-line dark:text-wine-200"><Icon :name="deliveryIcon(o.delivery.type)" :size="20" /></span>
+            <div class="min-w-0 flex-1 text-sm">
+              <p class="font-semibold">{{ o.delivery.type_label }}</p>
+              <p v-if="deliveryPlace(o.delivery)" class="break-words">{{ deliveryPlace(o.delivery) }}</p>
+              <p v-if="o.delivery.contact_name || o.delivery.contact_phone" class="mt-0.5 text-xs muted">Принимает: {{ o.delivery.contact_name }}
+                <a v-if="o.delivery.contact_phone" :href="telHref(o.delivery.contact_phone)" class="font-semibold text-wine-700 tabular-nums dark:text-wine-300" @click="callTo($event, o.delivery.contact_phone)">{{ o.delivery.contact_phone }}</a></p>
+              <p v-if="o.delivery.note" class="mt-0.5 text-xs muted">{{ o.delivery.note }}</p>
+            </div>
+          </div>
+          <p v-else class="mt-1 text-sm muted">Способ не указан</p>
+        </section>
+        <BottomSheet :open="dlvOpen" title="Получение заказа" @close="dlvOpen = false">
+          <div class="space-y-4 p-4">
+            <DeliveryPicker v-model="dlv" :points="dlvPoints" :can-save="!!o.customer_id" save-label="Сохранить в адреса клиента" />
+            <p v-if="dlvErr" class="text-sm text-wine-600 dark:text-wine-300">{{ dlvErr }}</p>
+            <button class="btn-primary h-12 w-full" :disabled="dlvBusy" @click="saveDelivery">Сохранить</button>
+          </div>
+        </BottomSheet>
+
         <section class="card p-5">
           <div class="flex items-center justify-between gap-2">
             <button type="button" class="flex w-full min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-semibold lg:pointer-events-none" :aria-expanded="!fold.client" @click="toggleFold('client')"><Icon name="chevron" :size="16" class="shrink-0 transition-transform lg:hidden" :class="fold.client ? '' : 'rotate-90'" />Клиент<span v-if="fold.client" class="truncate font-normal muted lg:hidden">{{ foldHint.client }}</span></button>

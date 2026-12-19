@@ -220,6 +220,7 @@ async def ensure_ordering_open(db: AsyncSession, tenant: Tenant, customer: Custo
 async def create_order(
     db: AsyncSession, tenant: Tenant, customer: Customer, *, items: list[tuple[int, int]], contact: dict,
     comment: str | None, desired_date: date | None, idempotency_key: str, expected_total: Decimal | None,
+    delivery=None,
     kind: str = "order", custom: list[tuple[str, int, str]] | None = None,
 ) -> tuple[Order, bool]:
     """Создаёт заказ. Возвращает (заказ, создан_сейчас). Повтор с тем же ключом отдаёт уже созданный заказ."""
@@ -267,7 +268,8 @@ async def create_order(
     disc = clamp_discount(tenant, customer.discount_pct)
     order = Order(
         tenant_id=tenant.id, number=await next_number(db, tenant), customer_id=customer.id, status="new",
-        contact=contact, comment=comment, desired_date=desired_date, subtotal=q2(total), discount_pct=disc,
+        contact=contact, comment=comment, desired_date=desired_date, subtotal=q2(total),
+        delivery=delivery, discount_pct=disc,
         total=with_discount(total, disc), kind=kind, preorder_round=pre_round,
         price_version_id=None if kind == "preorder" else tenant.current_price_version_id, idempotency_key=idempotency_key,
         manager_id=await active_manager_id(db, customer),  # заказ сразу уходит закреплённому менеджеру
@@ -385,6 +387,9 @@ def client_view(d: dict, tenant: Tenant | None) -> dict:
     return d
 
 
+from app.orders.delivery import delivery_out  # noqa: E402
+
+
 def order_out(o: Order, *, telegram: dict | None = None, full: bool = True) -> dict:
     d = {
         "id": o.id, "number": o.number, "status": o.status, "status_label": ORDER_STATUSES.get(o.status, o.status),
@@ -397,6 +402,7 @@ def order_out(o: Order, *, telegram: dict | None = None, full: bool = True) -> d
         "problems": sum(1 for it in o.items if it.status in ("check", "missing", "quality", "missort")),
         "rating": o.rating, "rating_comment": o.rating_comment, "rated_at": o.rated_at,
         "claim_status": o.claim_status, "claim_at": o.claim_at,
+        "delivery": delivery_out(o.delivery),
     }
     if full:
         d["items"] = [item_out(it) for it in sorted(o.items, key=lambda x: x.id or 0)]

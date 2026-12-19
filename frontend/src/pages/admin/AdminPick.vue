@@ -4,6 +4,8 @@ import { useRouter } from 'vue-router'
 import { adminApi } from '@/api/admin'
 import { ApiError } from '@/api/client'
 import Icon from '@/components/Icon.vue'
+import { deliveryIcon, deliveryPlace } from '@/composables/delivery'
+import type { Delivery } from '@/api/types'
 import BottomSheet from '@/components/BottomSheet.vue'
 import SwipeRow from '@/components/admin/SwipeRow.vue'
 import { useLive } from '@/composables/live'
@@ -21,7 +23,7 @@ interface Item {
 interface Detail {
   id: number; number: number; status: string; kind: string; shop: string; manager: { id: number | null; name: string | null }
   wh_state: 'picking' | 'picked' | null; wh_by: string | null; wh_by_id: number | null
-  progress: { total: number; done: number; marks: number }; items: Item[]
+  progress: { total: number; done: number; marks: number }; items: Item[]; delivery: Delivery | null
 }
 const d = ref<Detail | null>(null)
 const me = ref<number | null>(null)
@@ -151,6 +153,8 @@ const facts = (i: Item) => [i.plantation, i.color, i.length ? `${i.length} см`
       <div class="min-w-0 flex-1">
         <p class="text-xl font-bold leading-tight">№{{ d?.number }} <span class="font-normal muted">· {{ d?.manager.name || 'без менеджера' }}</span></p>
         <p class="truncate text-sm muted">{{ d?.shop }}</p>
+        <p v-if="d?.delivery" class="mt-0.5 flex items-start gap-1 text-xs font-medium text-wine-800 dark:text-wine-100"><Icon :name="deliveryIcon(d.delivery.type)" :size="14" class="mt-px shrink-0" />
+          <span class="line-clamp-2">{{ d.delivery.type_label }}<template v-if="deliveryPlace(d.delivery)"> · {{ deliveryPlace(d.delivery) }}</template></span></p>
       </div>
       <button class="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-wine-700 text-white shadow-card" aria-label="Заблокировать касания" @click="locked = true"><Icon name="lock" :size="20" /></button>
     </div>

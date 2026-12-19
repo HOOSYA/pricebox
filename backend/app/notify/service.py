@@ -83,6 +83,12 @@ def order_text(o: Order, tg_user: dict | None, *, v: dict, title: str = "НОВ�
                                     else f'<a href="tg://user?id={esc(tg_user["id"])}">написать</a>'))
     if o.desired_date:
         head.append(f"Желаемая дата: {fmt_date(o.desired_date)}")
+    if (o.delivery or {}).get("type"):
+        from app.orders.delivery import short
+
+        head.append(f"Доставка: {esc(short(o.delivery))}")
+        if o.delivery.get("contact_name") or o.delivery.get("contact_phone"):
+            head.append("Принимает: " + esc(" ".join(x for x in (o.delivery.get("contact_name"), o.delivery.get("contact_phone")) if x)))
     tail = [""]
     if o.discount_pct:
         tail.append(f"Сумма: {money(o.subtotal if o.subtotal is not None else o.total)} · скидка {float(o.discount_pct):g}%")

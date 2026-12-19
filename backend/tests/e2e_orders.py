@@ -119,7 +119,9 @@ async def main(path):
         expected = guest.post("/cart/quote", json={"items": items}).json()["total"]
         body = {"items": items, "name": "Иван", "phone": "8 (916) 123-45-67", "company": "Цветочный магазин",
                 "comment": "Позвоните до 10:00", "desired_date": str(date.today() + timedelta(days=2)),
-                "expected_total": expected, "idempotency_key": uuid.uuid4().hex}
+                "expected_total": expected, "idempotency_key": uuid.uuid4().hex,
+                "delivery": {"type": "internal", "title": "Магазин на Мира", "address": "ул. Мира 1",
+                             "contact_name": "Ольга", "contact_phone": "+79990000001", "save": True}}
         check(guest.post("/orders", json=body).status_code == 401, "гость не может оформить заказ без входа")
         r = me.post("/orders", json=body)
         check(r.status_code == 201, f"заказ создан ({r.status_code} {r.text[:200]})")
@@ -127,8 +129,19 @@ async def main(path):
         check(o["number"] == 1 and o["status"] == "new", f"номер 1, статус «Новый» ({o['number']})")
         check(abs(o["total"] - expected) < 0.01 and len(o["items"]) == 2, "сумма и состав посчитаны сервером")
         check(o["contact"]["phone"] == "+79161234567", "телефон нормализован")
+        check((o.get("delivery") or {}).get("address") == "ул. Мира 1" and o["delivery"]["type_label"] == "Наша доставка",
+              "доставка и адрес сохранены в заказе")
         r2 = me.post("/orders", json=body)
         check(r2.status_code == 201 and r2.json()["id"] == o["id"], "повтор с тем же ключом не создаёт второй заказ")
+        pts = me.get("/me/points").json()["items"]
+        check(len(pts) == 1 and pts[0]["title"] == "Магазин на Мира", f"новый адрес сохранён как точка один раз ({len(pts)})")
+        check(other.get("/me/points").json()["items"] == [], "чужие точки не видны")
+        bad = dict(body, idempotency_key=uuid.uuid4().hex, delivery={"type": "external"})
+        check(me.post("/orders", json=bad).status_code == 422, "доставка без адреса → 422")
+        bad = dict(body, idempotency_key=uuid.uuid4().hex, delivery={"type": "internal", "point_id": pts[0]["id"]})
+        check(other.post("/orders", json=bad).status_code == 404, "чужая точка в заказе → 404")
+        check(other.put(f"/me/points/{pts[0]['id']}", json={"address": "взлом"}).status_code == 404, "чужую точку не изменить")
+        body["delivery"] = {"type": "pickup"}
         check(other.post("/orders", json=body).status_code == 409, "чужой ключ идемпотентности не отдаёт чужой заказ")
 
         bad = dict(body, idempotency_key=uuid.uuid4().hex, expected_total=expected + 100)

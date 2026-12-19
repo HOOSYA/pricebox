@@ -7,6 +7,7 @@ import { useRouter } from 'vue-router'
 import { ORDER_STATUS } from '@/api/types'
 import { dateTime, money } from '@/api/format'
 import Icon from '@/components/Icon.vue'
+import PointsManager from '@/components/PointsManager.vue'
 import { callTo, telHref } from '@/composables/telegram'
 
 const props = defineProps<{ id: string }>()
@@ -198,6 +199,9 @@ const vkUrl = (x: CustomerFull) => x.identities.vk ? `https://vk.com/id${x.ident
             <li v-for="f in c.favorites" :key="f.title" class="flex justify-between gap-3"><span>{{ f.title }}</span><span class="shrink-0 tabular-nums muted">{{ f.orders }} заказ. · {{ f.qty }} уп.</span></li>
           </ul>
         </section>
+
+        <PointsManager :base="`/admin/customers/${c.id}/points`" staff title="Точки и адреса"
+          hint="Магазины клиента: адрес и кто принимает. Выбираются при оформлении и в заказе." />
 
         <section class="card p-5">
           <p class="text-sm font-semibold">Заметки менеджера</p>

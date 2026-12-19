@@ -131,6 +131,20 @@ export interface ChatMessage {
 /** Заказ, к которому можно отнести сообщение общего чата */
 export interface ChatOrder { id: number; number: number; status: OrderStatus }
 
+export type DeliveryType = 'internal' | 'pickup' | 'external'
+export interface Delivery {
+  type: DeliveryType; type_label: string; point_id: number | null; title: string | null; address: string | null
+  note: string | null; contact_name?: string | null; contact_phone?: string | null
+}
+export interface CustomerPoint {
+  id: number; title: string; address: string; contact_name: string | null; contact_phone: string | null
+  note: string | null; last_used_at: string | null
+}
+export interface DeliveryInput {
+  type: DeliveryType; point_id?: number | null; address?: string; title?: string
+  contact_name?: string; contact_phone?: string; note?: string; save?: boolean
+}
+
 export interface Order {
   id: number; number: number; status: OrderStatus; status_label: string; created_at: string; updated_at: string
   total: number; contact: { name?: string; phone?: string; company?: string | null; email?: string | null }
@@ -139,6 +153,7 @@ export interface Order {
   /** order — обычный заказ, preorder — предзаказ */
   kind?: 'order' | 'preorder'; preorder_round?: string | null
   comment: string | null; desired_date: string | null; customer_id: number; positions: number
+  delivery?: Delivery | null
   telegram: { id: string; username: string | null } | null
   decisions?: number; problems?: number; unread?: number
   rating?: number | null; rating_comment?: string | null; rated_at?: string | null

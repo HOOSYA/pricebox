@@ -7,7 +7,9 @@ import { closesText, usePreorder } from '@/composables/preorder'
 import { discountOf } from '@/composables/discount'
 import { useInfo } from '@/stores/info'
 import { api, ApiError } from '@/api/client'
-import type { Order, Quote } from '@/api/types'
+import type { CustomerPoint, DeliveryInput, Order, Quote } from '@/api/types'
+import DeliveryPicker from '@/components/DeliveryPicker.vue'
+import { deliveryBody, deliveryValid } from '@/composables/delivery'
 import { money, plural } from '@/api/format'
 import { haptic } from '@/composables/telegram'
 import Icon from '@/components/Icon.vue'
@@ -33,6 +35,23 @@ const busy = ref(false)
 const error = ref('')
 const changes = ref<string[]>([])
 const editContacts = ref(false)
+
+// Доставка: способ обязателен; последний выбор запоминаем — обычно клиент возит в одну и ту же точку
+const LAST = 'delivery-last'
+const points = ref<CustomerPoint[]>([])
+const last = (() => { try { return JSON.parse(localStorage.getItem(LAST) || 'null') } catch { return null } })()
+const delivery = ref<DeliveryInput>({ type: last?.type, point_id: last?.point_id ?? null, address: '', title: '', contact_name: '', contact_phone: '', save: true })
+const deliveryEl = ref<HTMLElement | null>(null)
+async function loadPoints() {
+  if (!auth.isAuthed) return
+  try {
+    points.value = (await api<{ items: CustomerPoint[] }>('/me/points')).items
+    const d = delivery.value
+    if (d.point_id && !points.value.some((p) => p.id === d.point_id)) d.point_id = null
+    if (d.type && d.type !== 'pickup' && !d.point_id && points.value.length) d.point_id = points.value[0].id
+  } catch { /* выберет адрес вручную */ }
+}
+watch(() => auth.isAuthed, (v) => { if (v) loadPoints() })
 
 const KEY = pre ? 'checkout_key_pre' : 'checkout_key'
 function idemKey() {
@@ -62,6 +81,7 @@ const contactsOk = computed(() => form.name.trim().length > 0 && form.phone.repl
 
 const { state: ordering, load: loadOrdering } = useOrdering()
 onMounted(async () => {
+  loadPoints()
   if (!pre) loadOrdering()
   else reloadPreorder()
   if (!cart.catalogLines.length) return
@@ -74,6 +94,11 @@ onMounted(async () => {
 async function submit() {
   error.value = ''
   if (!contactsOk.value) { editContacts.value = true; error.value = 'Укажите имя и телефон'; return }
+  if (!deliveryValid(delivery.value)) {
+    error.value = delivery.value.type ? 'Укажите адрес доставки' : 'Выберите способ получения'
+    deliveryEl.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    return
+  }
   busy.value = true
   try {
     const order = await api<Order>('/orders', {
@@ -84,8 +109,10 @@ async function submit() {
         name: form.name.trim(), phone: form.phone.trim(), company: form.company.trim() || null,
         comment: form.comment.trim() || null, desired_date: pre ? null : form.desired_date || null,
         expected_total: cart.total, idempotency_key: idemKey(), kind: pre ? 'preorder' : 'order',
+        delivery: deliveryBody(delivery.value),
       },
     })
+    localStorage.setItem(LAST, JSON.stringify({ type: order.delivery?.type ?? delivery.value.type, point_id: order.delivery?.point_id ?? null }))
     // Корзина очищается только после того, как сервер сохранил заказ
     sessionStorage.removeItem(KEY)
     cart.clear()
@@ -176,6 +203,12 @@ async function submit() {
             <span class="text-2xl font-bold tabular-nums text-wine-800 dark:text-wine-50">{{ money(disc.total) }}</span></p>
           <p v-if="cart.customLines.length" class="text-right text-xs muted">без своих позиций — их цену назовёт менеджер</p>
         </div>
+      </section>
+
+      <!-- Получение -->
+      <section ref="deliveryEl" class="card p-5">
+        <p class="mb-3 text-sm font-semibold">Получение *</p>
+        <DeliveryPicker v-model="delivery" :points="points" />
       </section>
 
       <!-- Контакты -->
