@@ -6,6 +6,7 @@ import Icon from '@/components/Icon.vue'
 import { deliveryIcon, deliveryPlace } from '@/composables/delivery'
 import type { Delivery } from '@/api/types'
 import { useLive } from '@/composables/live'
+import { useRouter } from 'vue-router'
 
 interface WallOrder {
   id: number; number: number; status: string; kind: string; shop: string
@@ -31,6 +32,15 @@ function toggleFav(id: number | null) {
 const isFav = (id: number | null) => fav.value.has(String(id ?? 'none'))
 
 let known = new Set<number>()
+const router = useRouter()
+const starting = ref<number | null>(null)
+async function startPick(id: number) {
+  starting.value = id
+  try { await adminApi(`/admin/warehouse/${id}/start`, { method: 'POST', body: { force: false } }); navigator.vibrate?.(30) } catch { /* откроем — там видно, кто собирает */ }
+  starting.value = null
+  router.push(`/admin/warehouse/${id}`)
+}
+
 async function load() {
   try {
     const d = await adminApi<NonNullable<typeof data.value>>('/admin/warehouse')
@@ -125,6 +135,8 @@ const time = (iso: string) => new Date(iso).toLocaleString('ru-RU', { day: 'nume
           <span v-if="o.progress.marks" class="font-semibold text-amber-700 dark:text-amber-300">отметок: {{ o.progress.marks }}</span>
           <span>заказ {{ time(o.created_at) }}</span>
         </p>
+        <button v-if="!o.wh_state && o.status !== 'assembled'" type="button" class="btn-primary mt-3 h-11 w-full text-sm" :disabled="starting === o.id"
+          @click.prevent.stop="startPick(o.id)"><Icon name="box" :size="18" />{{ starting === o.id ? 'Открываем…' : 'Начать сборку' }}</button>
       </RouterLink>
     </div>
   </section>

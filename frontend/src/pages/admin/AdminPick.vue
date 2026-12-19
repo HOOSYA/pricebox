@@ -126,6 +126,24 @@ async function clearMark() {
   if (await call(`/items/${it.id}/mark`, { mark: null })) { await call(`/items/${it.id}/pick`, { picked: null }); sheet.value = null }
 }
 
+async function start(force = false) {
+  busy.value = true
+  try {
+    d.value = await adminApi<Detail>(`/admin/warehouse/${props.id}/start`, { method: 'POST', body: { force } })
+    navigator.vibrate?.(30)
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && !force && confirm(`Заказ собирает ${d.value?.wh_by || 'другой кладовщик'}. Забрать сборку себе?`)) { busy.value = false; return start(true) }
+    alert((e as Error).message)
+  } finally { busy.value = false }
+}
+async function takeAll() {
+  const it = sheet.value!
+  sheet.value = null
+  if (it.mark && !(await call(`/items/${it.id}/mark`, { mark: null }))) return
+  const prev = it.picked
+  if (await call(`/items/${it.id}/pick`, { picked: it.qty })) showToast(`Взял: ${it.title} · ${it.qty} уп.`, () => call(`/items/${it.id}/pick`, { picked: prev }))
+}
+
 async function finish() {
   if (!confirm('Заказ собран? Менеджер получит уведомление и подтвердит.')) return
   if (await call('/done')) navigator.vibrate?.([40, 60, 40])
@@ -170,14 +188,14 @@ const facts = (i: Item) => [i.plantation, i.color, i.length ? `${i.length} см`
         <div class="mt-1.5 h-2.5 overflow-hidden rounded-full bg-wine-50 dark:bg-night-line">
           <div class="h-full rounded-full transition-all" :class="allDone ? 'bg-emerald-500' : 'bg-wine-600'" :style="{ width: (d.progress.done / Math.max(1, d.progress.total)) * 100 + '%' }" />
         </div>
-        <p v-if="!closed" class="mt-2 text-xs muted">Свайп вправо — взял · влево — меньше, нет, пересорт, качество</p>
+        <p v-if="!closed" class="mt-2 text-xs muted">Свайп вправо — взял · влево или касание — меньше, нет, пересорт, качество</p>
       </div>
 
       <section v-for="[kind, list] in groups" :key="kind" class="mt-5">
         <p class="px-1 text-xs font-bold uppercase tracking-wide muted">{{ kind }}</p>
         <ul class="card mt-2 divide-y divide-wine-50 overflow-hidden dark:divide-night-line">
           <li v-for="it in list" :key="it.id">
-            <SwipeRow :disabled="busy || closed" right-label="✓ Взял" left-label="Меньше · нет · пересорт" @right="swipeRight(it)" @left="swipeLeft(it)">
+            <SwipeRow :disabled="busy || closed" right-label="✓ Взял" left-label="Меньше · нет · пересорт" @right="swipeRight(it)" @left="swipeLeft(it)" @tap="swipeLeft(it)">
               <div class="flex items-center gap-3 px-3 py-3">
                 <img v-if="it.image" :src="it.image" class="h-16 w-14 shrink-0 rounded-xl object-cover" alt="" draggable="false" />
                 <div class="min-w-0 flex-1">
@@ -201,7 +219,7 @@ const facts = (i: Item) => [i.plantation, i.color, i.length ? `${i.length} см`
         <p class="px-1 text-xs font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">С отметкой · увидит менеджер</p>
         <ul class="card mt-2 divide-y divide-wine-50 overflow-hidden dark:divide-night-line">
           <li v-for="it in marked" :key="it.id">
-            <SwipeRow :disabled="busy || closed" right-label="Взял всё" left-label="Изменить" @right="swipeRight(it)" @left="swipeLeft(it)">
+            <SwipeRow :disabled="busy || closed" right-label="Взял всё" left-label="Изменить" @right="swipeRight(it)" @left="swipeLeft(it)" @tap="swipeLeft(it)">
               <div class="flex items-center gap-3 bg-amber-50/70 px-3 py-3 dark:bg-amber-900/15">
                 <img v-if="it.image" :src="it.image" class="h-12 w-10 shrink-0 rounded-lg object-cover" alt="" draggable="false" />
                 <div class="min-w-0 flex-1">
@@ -220,7 +238,7 @@ const facts = (i: Item) => [i.plantation, i.color, i.length ? `${i.length} см`
         <p class="px-1 text-xs font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">Взято · {{ taken.length }}</p>
         <ul class="card mt-2 divide-y divide-wine-50 overflow-hidden dark:divide-night-line">
           <li v-for="it in taken" :key="it.id">
-            <SwipeRow :disabled="busy || closed" right-label="Снять «взял»" right-tone="undo" left-label="Отметка" @right="swipeRight(it)" @left="swipeLeft(it)">
+            <SwipeRow :disabled="busy || closed" right-label="Снять «взял»" right-tone="undo" left-label="Отметка" @right="swipeRight(it)" @left="swipeLeft(it)" @tap="swipeLeft(it)">
               <div class="flex items-center gap-3 px-3 py-2.5 opacity-60">
                 <span class="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-emerald-600 text-white"><Icon name="check" :size="16" /></span>
                 <p class="min-w-0 flex-1 truncate text-sm">{{ it.title }}</p>
@@ -237,7 +255,13 @@ const facts = (i: Item) => [i.plantation, i.color, i.length ? `${i.length} см`
   <div v-if="d" class="fixed inset-x-0 bottom-0 z-40 border-t border-wine-100/70 bg-white/95 px-4 pt-3 backdrop-blur-xl dark:border-night-line dark:bg-night-card/95 lg:left-64"
     :style="{ paddingBottom: 'calc(12px + var(--safe-bottom))' }">
     <div class="mx-auto max-w-3xl">
-      <button v-if="!closed" class="btn-primary h-14 w-full text-base" :disabled="!allDone || busy" @click="finish">
+      <button v-if="!closed && !d.wh_state" class="btn-primary h-14 w-full text-base" :disabled="busy" @click="start()">
+        <Icon name="box" :size="20" />Начать сборку
+      </button>
+      <button v-else-if="!closed && otherPicker" class="btn-ghost h-14 w-full text-base" :disabled="busy" @click="start()">
+        Собирает {{ d.wh_by }} · забрать себе
+      </button>
+      <button v-else-if="!closed" class="btn-primary h-14 w-full text-base" :disabled="!allDone || busy" @click="finish">
         <Icon name="check" :size="20" />{{ allDone ? 'Собрано' : `Осталось ${d.progress.total - d.progress.done}` }}
       </button>
       <button v-else-if="d.status !== 'assembled'" class="btn-ghost h-12 w-full" :disabled="busy" @click="reopen">Вернуть в сборку</button>
@@ -270,7 +294,10 @@ const facts = (i: Item) => [i.plantation, i.color, i.length ? `${i.length} см`
   <BottomSheet :open="!!sheet" :title="sheet?.title" @close="sheet = null">
     <template v-if="sheet">
       <p class="text-sm muted">Нужно {{ sheet.qty }} уп.<template v-if="sheet.pack_qty && sheet.pack_qty > 1"> по {{ sheet.pack_qty }} шт.</template> · отметку сначала увидит менеджер</p>
-      <div class="mt-3 grid grid-cols-2 gap-2">
+      <button v-if="(sheet.picked ?? 0) < sheet.qty || sheet.mark" class="mt-3 flex h-14 w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 text-base font-bold text-white active:bg-emerald-700"
+        :disabled="busy" @click="takeAll"><Icon name="check" :size="20" />Взял всё · {{ sheet.qty }} уп.</button>
+      <p class="mt-4 text-xs font-semibold uppercase tracking-wide muted">Или отметка</p>
+      <div class="mt-2 grid grid-cols-2 gap-2">
         <button v-for="m in MARKS" :key="m.k" class="rounded-2xl border-2 p-3 text-left transition"
           :class="form.mark === m.k ? 'border-wine-600 bg-wine-50 dark:bg-night-line' : 'border-wine-100 dark:border-night-line'" @click="form.mark = m.k">
           <span class="block font-semibold">{{ m.l }}</span><span class="block text-xs muted">{{ m.hint }}</span>

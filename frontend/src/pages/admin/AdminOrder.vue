@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import BackButton from '@/components/BackButton.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { adminApi, canManage, staffMe, type AdminOrder, type StaffMe } from '@/api/admin'
+import { adminApi, can, canManage, staffMe, type AdminOrder, type StaffMe } from '@/api/admin'
 import { useRouter } from 'vue-router'
 import { api } from '@/api/client'
 import { ITEM_STATUS, ORDER_STATUS, type OrderItem, type OrderStatus, type Product } from '@/api/types'
@@ -286,6 +286,13 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
           </div>
           <span class="shrink-0 text-sm tabular-nums muted">{{ whPicked }} / {{ whTotal }}</span>
         </section>
+        <!-- Тем, у кого есть доступ к складу (кладовщик, разработчик и т. п.): перейти к сборке этого заказа -->
+        <RouterLink v-if="can(me, 'warehouse') && ['accepted', 'processing', 'awaiting', 'assembled'].includes(o.status)" :to="`/admin/warehouse/${o.id}`"
+          class="card flex items-center gap-3 p-4 transition active:scale-[.99]">
+          <span class="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-wine-700 text-white"><Icon name="box" :size="20" /></span>
+          <span class="min-w-0 flex-1 text-sm font-semibold">{{ !o.warehouse?.state ? 'Начать сборку на складе' : 'Открыть сборку' }}</span>
+          <Icon name="chevron" :size="18" class="shrink-0 muted" />
+        </RouterLink>
 
         <!-- Статус -->
         <section class="card p-5">
