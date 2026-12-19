@@ -3,15 +3,20 @@
 // Закрывается крестиком, Esc, кликом по фону.
 import { onBeforeUnmount, watch } from 'vue'
 import Icon from './Icon.vue'
+import { lockScroll } from '@/composables/keyboard'
 
 const props = defineProps<{ open: boolean; title?: string; subtitle?: string; width?: string }>()
 const emit = defineEmits<{ close: [] }>()
 const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') emit('close') }
+// iPhone: страница под панелью не прокручивается при клавиатуре (иначе панель с полем ввода уезжает)
+let locked = false
+const lock = (v: boolean) => { if (v !== locked) { locked = v; lockScroll(v) } }
 watch(() => props.open, (v) => {
+  lock(v)
   document.documentElement.classList.toggle('sheet-open', v)
   v ? document.addEventListener('keydown', onKey) : document.removeEventListener('keydown', onKey)
 }, { immediate: true })
-onBeforeUnmount(() => { document.documentElement.classList.remove('sheet-open'); document.removeEventListener('keydown', onKey) })
+onBeforeUnmount(() => { lock(false); document.documentElement.classList.remove('sheet-open'); document.removeEventListener('keydown', onKey) })
 </script>
 
 <template>

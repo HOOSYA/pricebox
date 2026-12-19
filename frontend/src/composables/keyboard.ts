@@ -28,16 +28,27 @@ export function installKeyboard() {
   const vv = window.visualViewport
   // Переменные на <html> пересчитывают стили всей страницы — пишем только изменившиеся
   const last: Record<string, string> = {}
+  let nativeKb = 0
+  let vis = { top: 0, bottom: window.innerHeight }
   const setVar = (k: string, v: string) => { if (last[k] !== v) { last[k] = v; root.style.setProperty(k, v) } }
   const sync = () => {
     // iPhone с открытым чатом: Safari всё равно прокручивает страницу к полю ввода — возвращаем её наверх,
     // а окно чата само встаёт над клавиатурой по --vvt/--vvh
     if (IOS && locks > 0 && window.scrollY !== 0) window.scrollTo(0, 0)
-    const h = vv ? vv.height : window.innerHeight
+    let h = vv ? vv.height : window.innerHeight
+    let top = vv ? vv.offsetTop : 0
+    // Приложение на iPhone: клавиатура ложится поверх окна, а видимая область для страницы не меняется
+    // (в замерах — полная высота при открытой клавиатуре). Высоту клавиатуры сообщает само приложение
+    // (событие keyboardWillShow) — вычитаем её, если окно действительно не уменьшилось.
+    if (nativeKb > 0 && kbOpen.value && h + nativeKb > screen.height - 40 && window.innerHeight + nativeKb > screen.height - 40) {
+      h = window.innerHeight - nativeKb
+      top = 0
+    }
+    vis = { top, bottom: top + h }
     setVar('--vvh', `${Math.round(h)}px`)
-    setVar('--vvt', `${Math.round(vv ? vv.offsetTop : 0)}px`)
+    setVar('--vvt', `${Math.round(top)}px`)
     // Сколько снизу закрыто клавиатурой (iOS не сжимает страницу — шторки поднимаем на эту высоту)
-    setVar('--kb', `${Math.max(0, Math.round(window.innerHeight - h - (vv ? vv.offsetTop : 0)))}px`)
+    setVar('--kb', `${Math.max(0, Math.round(window.innerHeight - h - top))}px`)
     // iPhone: после клавиатуры «раскладка» (layout viewport) часто остаётся сдвинутой или укороченной, и всё,
     // что fixed bottom-0, висит над краем экрана, пока не прокрутишь. Считаем разрыв между низом видимой области
     // и низом раскладки и сдвигаем нижние панели на него (класс .stick-bottom). Без зума и без клавиатуры.
@@ -61,7 +72,7 @@ export function installKeyboard() {
     if (box && vv && Math.abs(vv.scale - 1) < 0.01) {
       const target = el!.closest('form') ?? el!
       const bottom = target.getBoundingClientRect().bottom
-      const visible = vv.offsetTop + vv.height
+      const visible = vis.bottom
       next = Math.round(fix + bottom - visible)
       if (next < 2 || next > 600) next = 0
     }
@@ -84,7 +95,7 @@ export function installKeyboard() {
       os: navigator.userAgent.match(/OS [\d_]+|Android [\d.]+/)?.[0] ?? '', app: /FlowerdashApp|Telegram|MAX/i.exec(navigator.userAgent)?.[0] ?? '',
       iw: window.innerWidth, ih: window.innerHeight, ch: document.documentElement.clientHeight, sh: screen.height,
       sy: r(window.scrollY), vvh: r(vv?.height ?? -1), vvt: r(vv?.offsetTop ?? -1), vvs: vv?.scale ?? -1, pgt: r(vv?.pageTop ?? -1),
-      bt: r(b.top), bb: r(b.bottom), ft: r(f.top), fb: r(f.bottom), fix, ctop: cs.top, chgt: cs.height, pos: cs.position, lock: locks,
+      bt: r(b.top), bb: r(b.bottom), ft: r(f.top), fb: r(f.bottom), fix, nkb: nativeKb, ctop: cs.top, chgt: cs.height, pos: cs.position, lock: locks,
     }
     fetch('/api/diag/kb', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive: true }).catch(() => {})
   }
@@ -106,12 +117,20 @@ export function installKeyboard() {
     box.textContent = [
       `inner ${window.innerWidth}x${window.innerHeight} scrollY ${r(window.scrollY)}`,
       `vv h ${r(vv?.height)} top ${r(vv?.offsetTop)} scale ${vv?.scale.toFixed(2)}`,
-      `kb ${kbOpen.value} fix ${fix} lock ${locks}`,
+      `kb ${kbOpen.value} fix ${fix} nkb ${nativeKb} lock ${locks}`,
       `box ${r(c?.top)}..${r(c?.bottom)}`,
       `form ${r(f?.top)}..${r(f?.bottom)}`,
       `ua ${navigator.userAgent.match(/OS [\d_]+|Android [\d.]+/)?.[0] ?? ''} ${matchMedia('(display-mode: standalone)').matches ? 'pwa' : ''}`,
     ].join('\n')
   }
+  // Высота клавиатуры от приложения (Capacitor Keyboard): window-события keyboardWillShow/DidShow/WillHide
+  const onKb = (e: Event) => {
+    const k = Number((e as Event & { keyboardHeight?: number }).keyboardHeight) || 0
+    nativeKb = e.type.includes('Hide') ? 0 : k
+    sync()
+    setTimeout(sync, 120); setTimeout(sync, 400)
+  }
+  for (const n of ['keyboardWillShow', 'keyboardDidShow', 'keyboardWillHide', 'keyboardDidHide']) window.addEventListener(n, onKb)
   sync()
   vv?.addEventListener('resize', sync)
   vv?.addEventListener('scroll', sync)
