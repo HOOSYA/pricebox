@@ -42,7 +42,7 @@ def parse_account(raw: str) -> dict:
         serialization.load_pem_private_key(d["private_key"].encode(), None)
     except Exception:  # noqa: BLE001
         raise ValueError("Закрытый ключ в файле повреждён") from None
-    return {"project_id": d["project_id"], "client_email": d["client_email"], "private_key": d["private_key"],
+    return {"type": "service_account", "project_id": d["project_id"], "client_email": d["client_email"], "private_key": d["private_key"],
             "token_uri": d.get("token_uri") or TOKEN_URL}
 
 
