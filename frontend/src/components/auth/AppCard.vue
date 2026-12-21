@@ -34,5 +34,6 @@ const hint = computed(() => ({
         @change="($event.target as HTMLInputElement).checked ? enable() : disable()" />
     </label>
     <p v-if="error" class="mt-2 text-sm text-wine-600 dark:text-wine-300">{{ error }}</p>
+    <RouterLink to="/net" class="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-wine-700 dark:text-wine-200"><Icon name="wifi-off" :size="14" />Плохо грузится? Проверить связь</RouterLink>
   </section>
 </template>

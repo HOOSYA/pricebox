@@ -96,9 +96,56 @@ def default_subject(summary: dict | None, tenant: Tenant) -> str:
     return f"Актуальный прайс — {tenant.name or tenant.title}"
 
 
+STYLES = ("personal", "designed")
+
+
+def style_of(tenant: Tenant) -> str:
+    """Вид письма: personal — как обычное письмо от менеджера (Gmail чаще кладёт во «Входящие»),
+    designed — оформленное, с баннером и фото новинок (Gmail обычно кладёт в «Промоакции»)."""
+    st = (tenant.settings or {}).get("mailing_style")
+    return st if st in STYLES else "personal"
+
+
+def render_personal(tenant: Tenant, summary: dict | None, text: str, name: str, manager: str | None,
+                    link: str, unsub: str) -> tuple[str, str]:
+    """Личное письмо: обычный текст и одна ссылка, подпись менеджера. Без баннера, кнопок-плашек и картинок —
+    по ним Gmail и узнаёт рекламную рассылку."""
+    from app.core.brand import brand_of
+
+    e = html.escape
+    brand = tenant.name or tenant.title or ""
+    phone = (brand_of(tenant).get("phone") or "").strip()
+    hello = f"Здравствуйте, {name}!" if name else "Здравствуйте!"
+    paras = [x.strip() for x in (text or "").strip().split("\n") if x.strip()]
+    stat = ""
+    if summary:
+        stat = (f"Прайс на {summary['date_text']}: " if summary["date_text"] else "В прайсе ") + f"{summary['items']} позиций" \
+            + (f", новых — {summary['new_count']}" if summary["new_count"] else "") + "."
+    sign = [x for x in (manager, brand, phone) if x]
+    plain = "\n\n".join([hello, *paras, *([stat] if stat else []),
+                          f"Прайс и заказ: {link}\n(ссылка личная — откроется сразу ваш аккаунт)",
+                          "\n".join(sign)]) + f"\n\n—\nНе присылать прайс: {unsub}"
+    P = 'style="margin:0 0 14px"'
+    body = f"<p {P}>{e(hello)}</p>" + "".join(f"<p {P}>{e(x)}</p>" for x in paras)
+    if stat:
+        body += f"<p {P}>{e(stat)}</p>"
+    body += (f'<p {P}><a href="{e(link)}" style="color:#1a56c4">Открыть прайс и оформить заказ</a><br>'
+             f'<span style="color:#777;font-size:13px">Ссылка личная — по ней сразу откроется ваш аккаунт.</span></p>')
+    if sign:
+        body += f'<p style="margin:22px 0 0">{"<br>".join(e(x) for x in sign)}</p>'
+    body += (f'<p style="margin:28px 0 0;color:#999;font-size:12px">Не хотите получать прайс — '
+             f'<a href="{e(unsub)}" style="color:#999">отписаться</a>.</p>')
+    page = ('<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+            f'<title>{e(brand)}</title></head><body style="margin:0;padding:16px;background:#ffffff">'
+            f'<div style="max-width:560px;font:15px/1.55 Arial,Helvetica,sans-serif;color:#222">{body}</div></body></html>')
+    return plain, page
+
+
 def render(tenant: Tenant, summary: dict | None, text: str, name: str, manager: str | None,
-           link: str, unsub: str) -> tuple[str, str]:
+           link: str, unsub: str, style: str | None = None) -> tuple[str, str]:
     """(text, html) письма. HTML — таблицами и встроенными стилями: так его одинаково показывают все почтовики."""
+    if (style or style_of(tenant)) == "personal":
+        return render_personal(tenant, summary, text, name, manager, link, unsub)
     brand = tenant.name or tenant.title or ""
     hello = f"Здравствуйте, {name}!" if name else "Здравствуйте!"
     lines = [hello, ""]
@@ -180,8 +227,20 @@ async def send_one(db, tenant: Tenant, contact: MailContact, mailing: Mailing, s
     plain, page = render(tenant, summary, mailing.text, contact.name, (staff.name or None) if staff else None, link, unsub)
     await db.commit()  # токен ссылки сохранён до отправки
     one_click = f"{settings.public_url.rstrip('/')}/api/mail/unsubscribe?t={unsub_token(contact.id)}"
-    await send_mail(contact.email, mailing.subject, plain, html=page, reply_to=reply_to_of(staff), headers={
-        "List-Unsubscribe": f"<{one_click}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"})
+    personal = style_of(tenant) == "personal"
+    # Личное письмо — от имени менеджера; заголовок отписки (List-Unsubscribe) — признак массовой рассылки,
+    # в личном письме отписка остаётся ссылкой в тексте
+    await send_mail(contact.email, mailing.subject, plain, html=page, reply_to=reply_to_of(staff),
+                    from_name=sender_name(tenant, staff) if personal else None,
+                    headers=None if personal else {"List-Unsubscribe": f"<{one_click}>",
+                                                   "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"})
+
+
+def sender_name(tenant: Tenant, staff: StaffUser | None) -> str:
+    """«Татьяна · Цветомания» — имя отправителя в почте для личного письма."""
+    brand = tenant.name or tenant.title or ""
+    who = ((staff.name or "").strip().split(" ")[0] if staff else "")
+    return f"{who} · {brand}" if who and brand else (who or brand)
 
 
 def _short_error(e: Exception) -> tuple[str, bool]:

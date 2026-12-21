@@ -164,18 +164,19 @@ async def compose(db: DB, tenant: CurrentTenant, staff: CurrentStaff):
             "text": last.text if last else "Добрый день! Отправляю актуальный прайс. Цены и наличие — по ссылке ниже, "
                                             "заказ можно оформить прямо там.",
             "recipients": active, "mail_ready": cfg.email, "test_to": ms.reply_to_of(staff) or "",
-            "sending": bool(last and last.status == "sending")}
+            "sending": bool(last and last.status == "sending"), "style": ms.style_of(tenant)}
 
 
 class PreviewIn(BaseModel):
     text: str = Field(default="", max_length=5000)
+    style: str | None = Field(default=None, pattern="^(personal|designed)$")
 
 
 @router.post("/preview")
 async def preview(body: PreviewIn, db: DB, tenant: CurrentTenant, staff: CurrentStaff):
     _need(staff)
     summary = await ms.price_summary(db, tenant)
-    _, page = ms.render(tenant, summary, body.text, "Анна", staff.name or None, "#", "#")
+    _, page = ms.render(tenant, summary, body.text, "Анна", staff.name or None, "#", "#", body.style)
     return {"html": page}
 
 
@@ -184,6 +185,7 @@ class SendIn(BaseModel):
     text: str = Field(default="", max_length=5000)
     test_to: str | None = Field(default=None, max_length=254)
     contact_ids: list[int] | None = None
+    style: str | None = Field(default=None, pattern="^(personal|designed)$")
 
 
 @router.post("/send", dependencies=[rate_limit("mailing", 30, 3600)])
@@ -198,6 +200,11 @@ async def send(body: SendIn, request: Request, db: DB, tenant: CurrentTenant, st
     if not tenant.current_price_version_id:
         raise HTTPException(409, "Прайс ещё не опубликован")
     summary = await ms.price_summary(db, tenant)
+    if body.style and body.style != ms.style_of(tenant):  # вид письма запоминается для компании
+        from sqlalchemy.orm.attributes import flag_modified
+        tenant.settings = {**(tenant.settings or {}), "mailing_style": body.style}
+        flag_modified(tenant, "settings")
+        await db.commit()
     if body.test_to:
         to = body.test_to.strip().lower()
         if not ms.EMAIL_RE.fullmatch(to):
@@ -205,7 +212,8 @@ async def send(body: SendIn, request: Request, db: DB, tenant: CurrentTenant, st
         plain, page = ms.render(tenant, summary, body.text, staff.name or "", staff.name or None,
                                 f"{ms.settings.public_url.rstrip('/')}/catalog", "#")
         try:
-            await send_mail(to, "[Тест] " + body.subject, plain, html=page, reply_to=ms.reply_to_of(staff))
+            await send_mail(to, "[Тест] " + body.subject, plain, html=page, reply_to=ms.reply_to_of(staff),
+                            from_name=ms.sender_name(tenant, staff) if ms.style_of(tenant) == "personal" else None)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(502, f"Почтовый сервер не принял письмо: {ms._short_error(e)[0]}") from None
         return {"test": True, "to": to}

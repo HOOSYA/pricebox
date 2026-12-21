@@ -13,7 +13,7 @@ interface Contact {
   manager_id: number | null; manager: string | null; customer: { id: number; name: string; orders: number } | null
 }
 interface MailingRow { id: number; subject: string; status: 'sending' | 'done' | 'stopped'; total: number; sent: number; failed: number; created_at: string; by: string | null }
-interface Compose { price: { date_text: string; items: number; new_count: number } | null; subject: string; text: string; recipients: number; mail_ready: boolean; test_to: string; sending: boolean }
+interface Compose { price: { date_text: string; items: number; new_count: number } | null; subject: string; text: string; recipients: number; mail_ready: boolean; test_to: string; sending: boolean; style?: 'personal' | 'designed' }
 interface ImportResult { added: number; already: number; taken: { email: string; manager: string }[]; invalid: string[]; invalid_count: number }
 
 const contacts = ref<Contact[]>([])
@@ -23,7 +23,7 @@ const history = ref<MailingRow[]>([])
 const error = ref('')
 const flash = ref('')
 const busy = ref(false)
-const form = reactive({ subject: '', text: '' })
+const form = reactive({ subject: '', text: '', style: 'personal' as 'personal' | 'designed' })
 const tm = ref<Team | null>(null)
 loadTeam().then((x) => (tm.value = x)).catch(() => {})
 
@@ -37,7 +37,7 @@ async function loadContacts() {
 }
 async function loadCompose(first = false) {
   comp.value = await adminApi<Compose>('/admin/mailing/compose')
-  if (first) Object.assign(form, { subject: comp.value.subject, text: comp.value.text })
+  if (first) Object.assign(form, { subject: comp.value.subject, text: comp.value.text, style: comp.value.style ?? 'personal' })
 }
 async function loadHistory() { history.value = (await adminApi<{ items: MailingRow[] }>('/admin/mailing/history')).items }
 onMounted(async () => {
@@ -122,7 +122,7 @@ watch(comp, (c) => { if (c && !testTo.value) testTo.value = c.test_to })
 async function sendTest() {
   busy.value = true; error.value = ''; flash.value = ''
   try {
-    await adminApi('/admin/mailing/send', { method: 'POST', body: { subject: form.subject, text: form.text, test_to: testTo.value } })
+    await adminApi('/admin/mailing/send', { method: 'POST', body: { subject: form.subject, text: form.text, style: form.style, test_to: testTo.value } })
     flash.value = `Тестовое письмо отправлено на ${testTo.value}. Проверьте, не попало ли оно в спам.`
     testOpen.value = false
   } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
@@ -132,7 +132,7 @@ async function sendAll() {
   if (!confirm(`Отправить прайс ${n} ${plural(n, 'клиенту', 'клиентам', 'клиентам')}?`)) return
   busy.value = true; error.value = ''; flash.value = ''
   try {
-    await adminApi('/admin/mailing/send', { method: 'POST', body: { subject: form.subject, text: form.text } })
+    await adminApi('/admin/mailing/send', { method: 'POST', body: { subject: form.subject, text: form.text, style: form.style } })
     await loadHistory()
   } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
 }
@@ -154,7 +154,7 @@ async function clearHistory() {
 const previewHtml = ref('')
 const previewOpen = ref(false)
 async function preview() {
-  previewHtml.value = (await adminApi<{ html: string }>('/admin/mailing/preview', { method: 'POST', body: { text: form.text } })).html
+  previewHtml.value = (await adminApi<{ html: string }>('/admin/mailing/preview', { method: 'POST', body: { text: form.text, style: form.style } })).html
   previewOpen.value = true
 }
 
@@ -284,6 +284,15 @@ const editMail = ref(false)
           <label class="mt-3 block text-xs font-medium muted">Ваш текст</label>
           <textarea v-model="form.text" rows="4" maxlength="5000" class="input mt-1 h-auto resize-y py-2.5 text-sm" />
           </div>
+          <!-- Вид письма: личное (от имени менеджера, обычным текстом) Gmail чаще кладёт во «Входящие», оформленное — в «Промоакции» -->
+          <div class="mt-3 grid grid-cols-2 gap-1 rounded-2xl bg-wine-50/70 p-1 text-sm dark:bg-night-line/60">
+            <button v-for="o in [{ k: 'personal', l: 'Личное письмо' }, { k: 'designed', l: 'С оформлением' }] as const" :key="o.k" type="button"
+              class="h-9 rounded-xl font-medium transition" :class="form.style === o.k ? 'bg-white shadow-card dark:bg-night-card' : 'muted'"
+              @click="form.style = o.k">{{ o.l }}</button>
+          </div>
+          <p class="mt-1.5 text-xs leading-snug muted">{{ form.style === 'personal'
+            ? 'От вашего имени, обычным текстом и одной ссылкой — так Gmail чаще кладёт письмо во «Входящие».'
+            : 'С баннером и фото новинок — красиво, но Gmail обычно кладёт такие письма в «Промоакции».' }}</p>
           <div class="mt-3 grid grid-cols-2 gap-2">
             <button class="btn-ghost h-10 text-sm" @click="preview"><Icon name="mail" :size="16" />Просмотр</button>
             <button class="btn-ghost h-10 text-sm" :disabled="!comp?.price || !comp?.mail_ready" @click="testOpen = true"><Icon name="send" :size="16" />Тест себе</button>

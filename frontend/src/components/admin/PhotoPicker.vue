@@ -3,6 +3,7 @@
 // Одно фото — показываем кадр; несколько — загружаются по центру. Результат — событие pick(files, fx, fy).
 import { computed, reactive, ref } from 'vue'
 import BottomSheet from '@/components/BottomSheet.vue'
+import { shrinkImage } from '@/composables/image'
 
 const props = defineProps<{ title?: string; busy?: boolean; multiple?: boolean }>()
 const emit = defineEmits<{ pick: [files: File[], fx: number, fy: number] }>()
@@ -12,21 +13,8 @@ const cameraInput = ref<HTMLInputElement | null>(null)
 const error = ref('')
 defineExpose({ gallery: () => fileInput.value?.click(), camera: () => cameraInput.value?.click() })
 
-// Фото с камеры телефона (5–10 МБ) уменьшаем до 2400 px прямо на устройстве: быстрее по мобильному интернету
-async function shrink(file: File): Promise<File> {
-  const MAX = 2400
-  try {
-    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' } as ImageBitmapOptions)
-    const k = Math.min(1, MAX / Math.max(bmp.width, bmp.height))
-    if (k === 1 && file.size < 2_000_000 && /jpe?g|png|webp/.test(file.type)) { bmp.close(); return file }
-    const c = document.createElement('canvas')
-    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k)
-    c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height)
-    bmp.close()
-    const blob = await new Promise<Blob | null>((res) => c.toBlob(res, 'image/jpeg', 0.88))
-    return blob ? new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : file
-  } catch { return file }
-}
+// Фото с камеры (5–10 МБ) уменьшаем на устройстве — composables/image (до 1800 px, сервер хранит до 1280×1600)
+const shrink = (f: File) => shrinkImage(f)
 
 const pending = ref<{ file: File; url: string; w: number; h: number } | null>(null)
 const focus = reactive({ x: 0.5, y: 0.5 })

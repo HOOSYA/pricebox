@@ -14,6 +14,7 @@ export const router = createRouter({
     { path: '/orders/:id', component: () => import('@/pages/OrderPage.vue'), props: true },
     { path: '/chat', component: () => import('@/pages/ChatPage.vue') },
     { path: '/call', component: () => import('@/pages/CallPage.vue') },
+    { path: '/net', component: () => import('@/pages/NetCheckPage.vue') },
     { path: '/credits', component: () => import('@/pages/CreditsPage.vue') },
     { path: '/profile', component: () => import('@/pages/ProfilePage.vue') },
     { path: '/invite/:token', component: () => import('@/pages/InvitePage.vue') },

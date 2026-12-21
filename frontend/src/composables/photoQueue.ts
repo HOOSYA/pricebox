@@ -120,7 +120,7 @@ async function send(job: PhotoJob) {
     listeners.forEach((fn) => { try { fn(job, res) } catch { /* ignore */ } })
   } catch (e) {
     const err = e as ApiError
-    if (err?.status === 0 || err?.status === 502 || err?.status === 503 || err?.status === 504) {
+    if ([0, 408, 429, 502, 503, 504].includes(err?.status)) {
       // Нет связи — фото лежит в памяти телефона; повторим сами, когда связь появится (или через паузу)
       job.state = 'retry'; job.error = ''
       clearTimeout(timer)

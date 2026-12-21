@@ -1,3 +1,4 @@
+import os
 import asyncio
 import logging
 from contextlib import asynccontextmanager
@@ -94,6 +95,54 @@ async def diag_kb(request: Request):
     await r.lpush("diag:kb", _json.dumps(clean, ensure_ascii=False))
     await r.ltrim("diag:kb", 0, 199)
     await r.expire("diag:kb", 7 * 86400)
+    return {"ok": True}
+
+
+# ---------- Проверка связи (страница /net): скачать и отправить данные разного размера, замерить, где обрывается.
+# Нужна, чтобы отличить «слабый сигнал» от обрыва соединения по пути (оператор режет крупные ответы).
+_NET_BLOB: bytes | None = None
+
+
+@app.get("/api/diag/blob", dependencies=[rate_limit("diag-net", 120, 600)])
+async def diag_blob(kb: int = 16):
+    """Случайные байты заданного размера (без сжатия и кэша)."""
+    from fastapi.responses import Response
+    global _NET_BLOB
+    if _NET_BLOB is None:
+        _NET_BLOB = os.urandom(2048 * 1024)
+    n = max(1, min(kb, 2048)) * 1024
+    return Response(_NET_BLOB[:n], media_type="application/octet-stream",
+                    headers={"Cache-Control": "no-store", "Content-Encoding": "identity"})
+
+
+@app.post("/api/diag/sink", dependencies=[rate_limit("diag-net", 120, 600)])
+async def diag_sink(request: Request):
+    """Принять тело (до 4 МБ) и выбросить — проверка отправки фото."""
+    got = 0
+    async for chunk in request.stream():
+        got += len(chunk)
+        if got > 4 * 1024 * 1024:
+            break
+    return {"got": got}
+
+
+@app.post("/api/diag/net", dependencies=[rate_limit("diag", 40, 600)])
+async def diag_net(request: Request):
+    """Итог проверки связи с телефона: размеры, время, где оборвалось. Последние 200 записей на 2 недели."""
+    import json as _json
+    try:
+        raw = await request.json()
+    except Exception:
+        return {"ok": False}
+    if not isinstance(raw, dict):
+        return {"ok": False}
+    raw["ip_hint"] = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip().rsplit(".", 1)[0] + ".x"
+    raw["ua"] = (request.headers.get("user-agent") or "")[:200]
+    txt = _json.dumps(raw, ensure_ascii=False)[:8000]
+    r = get_redis()
+    await r.lpush("diag:net", txt)
+    await r.ltrim("diag:net", 0, 199)
+    await r.expire("diag:net", 14 * 86400)
     return {"ok": True}
 
 

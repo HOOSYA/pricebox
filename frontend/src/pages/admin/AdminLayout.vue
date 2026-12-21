@@ -162,6 +162,7 @@ function logout() { api('/auth/logout', { method: 'POST', staff: true }).finally
           <button class="btn-primary h-12 text-sm" @click="more = false; toShop()"><Icon name="store" :size="18" />В магазин</button>
           <button class="btn-ghost h-12 text-sm" @click="logout"><Icon name="logout" :size="18" />Выйти</button>
         </div>
+        <RouterLink to="/net" class="mt-3 flex items-center justify-center gap-1.5 text-xs font-medium text-wine-700 dark:text-wine-200" @click="more = false"><Icon name="wifi-off" :size="14" />Плохо грузится? Проверить связь</RouterLink>
       </div>
     </BottomSheet>
   </div>

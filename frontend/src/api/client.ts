@@ -104,7 +104,14 @@ export function upload<T>(path: string, form: FormData, opts: { staff?: boolean;
     if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
     xhr.setRequestHeader('Accept', 'application/json')
     xhr.timeout = 300_000
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable) opts.onProgress?.(Math.min(100, Math.round((e.loaded / e.total) * 100))) }
+    // Зависание: на слабом сигнале отправка может встать и молча ждать 5 минут. Нет движения 40 с — обрываем,
+    // это «нет связи», и очередь фото повторит сама.
+    let stalled = false
+    let watchdog = window.setTimeout(() => { stalled = true; xhr.abort() }, 40_000)
+    const alive = () => { clearTimeout(watchdog); watchdog = window.setTimeout(() => { stalled = true; xhr.abort() }, 40_000) }
+    xhr.upload.onprogress = (e) => { alive(); if (e.lengthComputable) opts.onProgress?.(Math.min(100, Math.round((e.loaded / e.total) * 100))) }
+    xhr.upload.onload = () => { clearTimeout(watchdog); watchdog = window.setTimeout(() => { stalled = true; xhr.abort() }, 90_000) }  // сервер обрабатывает фото
+    xhr.onloadend = () => clearTimeout(watchdog)
     xhr.onload = () => {
       noteNet(true)
       let j: any = null
@@ -114,7 +121,7 @@ export function upload<T>(path: string, form: FormData, opts: { staff?: boolean;
       reject(new ApiError(xhr.status, msg, typeof j?.detail === 'object' ? j.detail : null))
     }
     xhr.onerror = xhr.ontimeout = () => { noteNet(false); reject(new ApiError(0, OFFLINE)) }
-    xhr.onabort = () => reject(new DOMException('Отменено', 'AbortError'))
+    xhr.onabort = () => { if (stalled) { noteNet(false); reject(new ApiError(0, OFFLINE)) } else reject(new DOMException('Отменено', 'AbortError')) }
     opts.signal?.addEventListener('abort', () => xhr.abort())
     xhr.send(form)
   })

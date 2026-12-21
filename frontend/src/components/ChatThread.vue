@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shrinkImage, uploadWithRetry } from '@/composables/image'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '@/api/client'
 import { ORDER_STATUS, type ChatMessage, type ChatOrder, type Photo } from '@/api/types'
@@ -139,11 +140,11 @@ async function retag(m: ChatMessage, orderId: number | null) {
 async function pick(all: File[]) {
   const files = all.slice(0, MAX_PHOTOS - pending.value.length)
   for (const f of files) {
-    if (f.size > 15 * 1024 * 1024) { error.value = 'Фото больше 15 МБ'; continue }
+    if (f.size > 40 * 1024 * 1024) { error.value = 'Фото больше 40 МБ'; continue }
     uploading.value++
     try {
-      const fd = new FormData(); fd.append('file', f)
-      pending.value.push(await api<Photo>(`${base()}/photos`, { method: 'POST', body: fd, staff: props.staff }))
+      const small = await shrinkImage(f)
+      pending.value.push(await uploadWithRetry<Photo>(`${base()}/photos`, () => { const fd = new FormData(); fd.append('file', small); return fd }, props.staff))
     } catch (err) { error.value = (err as Error).message } finally { uploading.value-- }
   }
 }
