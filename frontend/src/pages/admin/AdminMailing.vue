@@ -286,12 +286,12 @@ const editMail = ref(false)
           </div>
           <!-- Вид письма: личное (от имени менеджера, обычным текстом) Gmail чаще кладёт во «Входящие», оформленное — в «Промоакции» -->
           <div class="mt-3 grid grid-cols-2 gap-1 rounded-2xl bg-wine-50/70 p-1 text-sm dark:bg-night-line/60">
-            <button v-for="o in [{ k: 'personal', l: 'Личное письмо' }, { k: 'designed', l: 'С оформлением' }] as const" :key="o.k" type="button"
+            <button v-for="o in [{ k: 'personal', l: 'От менеджера' }, { k: 'designed', l: 'Рассылка с фото' }] as const" :key="o.k" type="button"
               class="h-9 rounded-xl font-medium transition" :class="form.style === o.k ? 'bg-white shadow-card dark:bg-night-card' : 'muted'"
               @click="form.style = o.k">{{ o.l }}</button>
           </div>
           <p class="mt-1.5 text-xs leading-snug muted">{{ form.style === 'personal'
-            ? 'От вашего имени, обычным текстом и одной ссылкой — так Gmail чаще кладёт письмо во «Входящие».'
+            ? 'От вашего имени, в оформлении компании, с вашей подписью — так Gmail чаще кладёт письмо во «Входящие».'
             : 'С баннером и фото новинок — красиво, но Gmail обычно кладёт такие письма в «Промоакции».' }}</p>
           <div class="mt-3 grid grid-cols-2 gap-2">
             <button class="btn-ghost h-10 text-sm" @click="preview"><Icon name="mail" :size="16" />Просмотр</button>

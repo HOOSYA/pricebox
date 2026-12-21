@@ -108,36 +108,49 @@ def style_of(tenant: Tenant) -> str:
 
 def render_personal(tenant: Tenant, summary: dict | None, text: str, name: str, manager: str | None,
                     link: str, unsub: str) -> tuple[str, str]:
-    """Личное письмо: обычный текст и одна ссылка, подпись менеджера. Без баннера, кнопок-плашек и картинок —
-    по ним Gmail и узнаёт рекламную рассылку."""
+    """Письмо от менеджера в оформлении компании: шапка с логотипом, текст от первого лица, одна кнопка,
+    подпись менеджера. Без баннера «Рассылка» и плитки фото — по ним Gmail относит письмо к рекламе."""
     from app.core.brand import brand_of
+    from app.notify import email_tpl as et
 
     e = html.escape
     brand = tenant.name or tenant.title or ""
     phone = (brand_of(tenant).get("phone") or "").strip()
+    accent = et._brand(tenant)["accent"]
     hello = f"Здравствуйте, {name}!" if name else "Здравствуйте!"
     paras = [x.strip() for x in (text or "").strip().split("\n") if x.strip()]
     stat = ""
     if summary:
         stat = (f"Прайс на {summary['date_text']}: " if summary["date_text"] else "В прайсе ") + f"{summary['items']} позиций" \
             + (f", новых — {summary['new_count']}" if summary["new_count"] else "") + "."
-    sign = [x for x in (manager, brand, phone) if x]
+    sign = [x for x in (manager, f"менеджер, {brand}" if manager and brand else brand, phone) if x]
     plain = "\n\n".join([hello, *paras, *([stat] if stat else []),
                           f"Прайс и заказ: {link}\n(ссылка личная — откроется сразу ваш аккаунт)",
                           "\n".join(sign)]) + f"\n\n—\nНе присылать прайс: {unsub}"
-    P = 'style="margin:0 0 14px"'
-    body = f"<p {P}>{e(hello)}</p>" + "".join(f"<p {P}>{e(x)}</p>" for x in paras)
+
+    body = et.p(hello) + "".join(et.p(x) for x in paras)
     if stat:
-        body += f"<p {P}>{e(stat)}</p>"
-    body += (f'<p {P}><a href="{e(link)}" style="color:#1a56c4">Открыть прайс и оформить заказ</a><br>'
-             f'<span style="color:#777;font-size:13px">Ссылка личная — по ней сразу откроется ваш аккаунт.</span></p>')
-    if sign:
-        body += f'<p style="margin:22px 0 0">{"<br>".join(e(x) for x in sign)}</p>'
-    body += (f'<p style="margin:28px 0 0;color:#999;font-size:12px">Не хотите получать прайс — '
-             f'<a href="{e(unsub)}" style="color:#999">отписаться</a>.</p>')
-    page = ('<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-            f'<title>{e(brand)}</title></head><body style="margin:0;padding:16px;background:#ffffff">'
-            f'<div style="max-width:560px;font:15px/1.55 Arial,Helvetica,sans-serif;color:#222">{body}</div></body></html>')
+        body += et.p(stat)
+    body += et.button(tenant, "Открыть прайс", link)
+    body += et.p("Ссылка личная — по ней сразу откроется ваш аккаунт, можно оформить заказ.", muted=True, size=13)
+    if summary and summary["new"]:
+        names = ", ".join(it["title"] for it in summary["new"][:4])
+        more = summary["new_count"] - min(4, len(summary["new"]))
+        body += et.p(f"Из новинок: {names}" + (f" и ещё {more}." if more > 0 else "."), size=14)
+    if manager:
+        initial = e(manager.strip()[:1].upper())
+        tel = re.sub(r"[^0-9+]", "", phone)
+        body += (f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin:26px 0 0;border-top:1px solid {et.LINE};'
+                 f'padding-top:18px;width:100%"><tr><td style="padding:18px 14px 0 0;width:44px;vertical-align:top">'
+                 f'<div style="width:44px;height:44px;border-radius:22px;background:{et.tint(accent, .88)};color:{accent};'
+                 f'font:700 18px/44px {et.FONT};text-align:center">{initial}</div></td>'
+                 f'<td style="padding-top:18px;font:400 14px/1.45 {et.FONT};color:{et.TEXT}">'
+                 f'<b style="color:{et.INK}">{e(manager)}</b><br><span style="color:{et.MUTED}">Ваш менеджер · {e(brand)}</span>'
+                 + (f'<br><a href="tel:{e(tel)}" style="color:{accent};text-decoration:none">{e(phone)}</a>' if phone else "")
+                 + f'<br><span style="color:{et.MUTED};font-size:13px">На это письмо можно просто ответить.</span></td></tr></table>')
+    page = et.layout(tenant, preheader=stat or "Актуальный прайс", body=body,
+                     note=f'Вы получили письмо, потому что работаете с «{e(brand)}». '
+                          f'<a href="{e(unsub)}" style="color:{et.MUTED}">Не присылать прайс</a>')
     return plain, page
 
 
@@ -228,12 +241,11 @@ async def send_one(db, tenant: Tenant, contact: MailContact, mailing: Mailing, s
     await db.commit()  # токен ссылки сохранён до отправки
     one_click = f"{settings.public_url.rstrip('/')}/api/mail/unsubscribe?t={unsub_token(contact.id)}"
     personal = style_of(tenant) == "personal"
-    # Личное письмо — от имени менеджера; заголовок отписки (List-Unsubscribe) — признак массовой рассылки,
-    # в личном письме отписка остаётся ссылкой в тексте
+    # Письмо от менеджера — его именем («Татьяна · Цветомания»), адрес тот же. Заголовок отписки оставляем:
+    # без него почтовые фильтры (reg.ru, Gmail) охотнее считают рассылку спамом
     await send_mail(contact.email, mailing.subject, plain, html=page, reply_to=reply_to_of(staff),
                     from_name=sender_name(tenant, staff) if personal else None,
-                    headers=None if personal else {"List-Unsubscribe": f"<{one_click}>",
-                                                   "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"})
+                    headers={"List-Unsubscribe": f"<{one_click}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"})
 
 
 def sender_name(tenant: Tenant, staff: StaffUser | None) -> str:
