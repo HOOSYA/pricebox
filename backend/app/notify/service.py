@@ -4,9 +4,9 @@
 повтор задачи (сбой воркера, ретрай) не отправит одно и то же уведомление дважды.
 """
 import logging
-from datetime import date
+from datetime import date, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -155,8 +155,11 @@ async def _claim(db: AsyncSession, tenant_id: int, key: str, recipient: str, kin
     await db.execute(insert(NotificationLog).values(
         tenant_id=tenant_id, dedup_key=key, channel=channel, recipient=recipient, kind=kind, ref_id=ref_id,
         status="pending", payload={}).on_conflict_do_nothing(index_elements=["dedup_key"]))
+    # «sending» дольше 10 минут — отправку оборвали (воркер убит посреди отправки): пробуем снова,
+    # иначе уведомление потерялось бы навсегда
+    stuck = (NotificationLog.status == "sending") & (NotificationLog.created_at < utcnow() - timedelta(minutes=10))
     row = (await db.execute(update(NotificationLog).where(
-        NotificationLog.dedup_key == key, NotificationLog.status.in_(["pending", "failed"]))
+        NotificationLog.dedup_key == key, or_(NotificationLog.status.in_(["pending", "failed"]), stuck))
         .values(status="sending").returning(NotificationLog.id))).scalar_one_or_none()
     await db.commit()
     return await db.get(NotificationLog, row) if row else None
@@ -177,19 +180,29 @@ async def _send(db: AsyncSession, entry: NotificationLog, text: str, markup: dic
         bot = "staff" if await tg.staff_enabled() else "client"
     elif bot != "max":
         bot = "client"
-    try:
-        res = await tg.call("sendMessage", bot=bot, chat_id=entry.recipient, text=text, parse_mode="HTML",
-                            reply_markup=markup, disable_web_page_preview=True)
-        entry.status, entry.sent_at, entry.error = "sent", utcnow(), None
-        # каким ботом отправлено — редактировать сообщение потом можно только им же
-        entry.payload = {"message_id": res.get("message_id"), "chat_id": entry.recipient, "bot": bot}
-        retry = False
-    except tg.TelegramError as e:
-        entry.status, entry.error = "failed", str(e)[:500]
-        retry = e.retry
-        log.warning("уведомление %s → %s не отправлено: %s", entry.dedup_key, entry.recipient, e)
-    await db.commit()
-    return retry
+    from app.core.queue import uninterrupted
+
+    async def run() -> bool:
+        try:
+            res = await tg.call("sendMessage", bot=bot, chat_id=entry.recipient, text=text, parse_mode="HTML",
+                                reply_markup=markup, disable_web_page_preview=True)
+            entry.status, entry.sent_at, entry.error = "sent", utcnow(), None
+            # каким ботом отправлено — редактировать сообщение потом можно только им же
+            entry.payload = {"message_id": res.get("message_id"), "chat_id": entry.recipient, "bot": bot}
+            retry = False
+        except tg.TelegramError as e:
+            entry.status, entry.error = "failed", str(e)[:500]
+            retry = e.retry
+            log.warning("уведомление %s → %s не отправлено: %s", entry.dedup_key, entry.recipient, e)
+        except Exception as e:  # noqa: BLE001 — непредвиденная ошибка: не оставлять запись «sending», повторить
+            entry.status, entry.error = "failed", f"{type(e).__name__}: {e}"[:500]
+            retry = True
+            log.exception("уведомление %s → %s: ошибка отправки", entry.dedup_key, entry.recipient)
+        await db.commit()
+        return retry
+
+    # остановка воркера (деплой) не обрывает отправку посередине: сообщение и отметка «sent» — вместе
+    return await uninterrupted(run())
 
 
 # ---------------- Уведомления клиенту: все его мессенджеры с учётом настроек ----------------

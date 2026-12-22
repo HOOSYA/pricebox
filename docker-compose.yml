@@ -40,6 +40,15 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_started }
+    # Готов, когда отвечает API (миграции при старте — до 2 минут); видно в docker ps
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    # uvicorn дорабатывает запросы (до 10 с), воркер — текущее письмо/уведомление
+    stop_grace_period: 30s
 
   # Резервные копии: база каждый день в 03:30 МСК (14 шт.), фото и прайсы по воскресеньям (4 шт.); восстановление из админки
   backup:
@@ -60,11 +69,13 @@ services:
   worker:
     <<: *api
     command: ["arq", "app.worker.WorkerSettings"]
+    healthcheck: { disable: true }   # HTTP нет — проверка API к воркеру не относится
 
   # Telegram-бот: забирает сообщения у Telegram (long polling) — входящий доступ к серверу не нужен
   bot:
     <<: *api
     command: ["python", "-m", "app.notify.poller"]
+    healthcheck: { disable: true }
 
   web:
     build: ./frontend
@@ -75,6 +86,8 @@ services:
     volumes:
       - ./assets/flowers/photos:/srv/media/library/photos:ro
       - media:/srv/media/uploads:ro
+    # Не service_healthy: compose остановил бы web на всё время запуска api, а так сайт открывается сразу,
+    # а запросы к /api/ в это окно получают короткий 503 с Retry-After (см. frontend/app.conf)
     depends_on: [api]
 
   # Почтовый сервер для разработки: письма не уходят наружу, смотреть в http://localhost:8025

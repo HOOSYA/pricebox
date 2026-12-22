@@ -18,6 +18,7 @@ from app.notify import telegram as tg
 
 log = logging.getLogger("poller")
 MAX_PARALLEL = 8
+_tasks: set[asyncio.Task] = set()  # ссылки на задачи: иначе сборщик мусора может прервать обработку посередине
 
 
 async def _process(which: str, upd: dict, sem: asyncio.Semaphore):
@@ -59,7 +60,9 @@ async def run(which: str, sem: asyncio.Semaphore):
         for upd in updates or []:
             offset = upd["update_id"] + 1
             if await r.set(bot.update_key(which, upd["update_id"]), 1, nx=True, ex=3600):
-                asyncio.create_task(_process(which, upd, sem))
+                t = asyncio.create_task(_process(which, upd, sem))
+                _tasks.add(t)
+                t.add_done_callback(_tasks.discard)
 
 
 async def main():

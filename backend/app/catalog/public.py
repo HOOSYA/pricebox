@@ -4,6 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
 from sqlalchemy import and_, case, func, select
 
 from app.catalog import images, showcase, tree
@@ -72,11 +73,17 @@ def product_out(p: Product, pi: PriceItem | None, preorder: bool = False) -> dic
 
 async def _cached(key: str, ttl: int, fn):
     r = get_redis()
-    hit = await r.get(key)
+    try:
+        hit = await r.get(key)
+    except (RedisError, OSError):
+        return await fn()  # кэш недоступен — считаем без него
     if hit:
         return json.loads(hit)
     val = await fn()
-    await r.set(key, json.dumps(val, ensure_ascii=False, default=str), ex=ttl)
+    try:
+        await r.set(key, json.dumps(val, ensure_ascii=False, default=str), ex=ttl)
+    except (RedisError, OSError):
+        pass
     return val
 
 

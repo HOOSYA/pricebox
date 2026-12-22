@@ -68,13 +68,20 @@ export async function api<T>(
   const method = opts.method ?? 'GET'
   const url = `/api${path}${qs(opts.query)}`
   const init: RequestInit = { method, headers, body }
-  let res: Response
+  let res!: Response
   if (method === 'GET') {
-    // Чтение безопасно повторить: первая попытка 12 с, при обрыве — ещё одна, подольше
-    try { res = await fetchT(url, init, opts.timeout ?? 12_000, opts.signal) } catch (e) {
-      if (!(e instanceof ApiError) || opts.signal?.aborted) throw e
-      await new Promise((r) => setTimeout(r, 600))
-      res = await fetchT(url, init, (opts.timeout ?? 12_000) * 2, opts.signal)
+    // Чтение безопасно повторить: связь моргнула или сервер обновляется (502, 503 с Retry-After от nginx) —
+    // до 3 повторов; каждая попытка ограничена по времени. Свои 503 API (без Retry-After) — сразу ошибка
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await fetchT(url, init, (opts.timeout ?? 12_000) * (attempt ? 2 : 1), opts.signal)
+        const restarting = res.status === 502 || (res.status === 503 && res.headers.has('Retry-After'))
+        if (attempt >= 3 || !restarting) break
+      } catch (e) {
+        if (!(e instanceof ApiError) || attempt >= 3 || opts.signal?.aborted) throw e
+      }
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)))
+      if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     }
   } else {
     // Изменения не повторяем сами (заказ мог уже уйти) — только ограничиваем ожидание

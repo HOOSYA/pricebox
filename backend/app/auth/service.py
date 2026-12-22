@@ -95,12 +95,10 @@ async def new_customer(db: AsyncSession, tenant: Tenant, name: str = "") -> Cust
     db.add(customer)
     await db.flush()
     if customer.access == "pending":  # сотрудникам с правом «Одобрение» — карточка с кнопками
-        from app.core.queue import enqueue
+        from app.core.queue import try_enqueue
 
-        try:  # с задержкой: к моменту запуска регистрация уже сохранена (иначе задача её просто не найдёт)
-            await enqueue("notify_access", customer.id, "new", _defer_by=5)
-        except Exception:  # noqa: BLE001
-            pass
+        # с задержкой: к моменту запуска регистрация уже сохранена (иначе задача её просто не найдёт)
+        await try_enqueue("notify_access", customer.id, "new", _defer_by=5)
     return customer
 
 

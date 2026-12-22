@@ -2,11 +2,15 @@
 
 Запуск: arq app.worker.WorkerSettings
 """
+import functools
 import logging
 
 from arq import Retry, cron, func
 from arq.connections import RedisSettings
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import select
+from sqlalchemy.exc import InterfaceError, OperationalError
 
 from app.core.config import settings
 from app.core.db import SessionLocal
@@ -15,6 +19,27 @@ from app.pricing import parser, service
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("worker")
+
+# Временные сбои (база/Redis перезапускаются, сеть) — задачу стоит повторить, а не терять
+TRANSIENT = (OSError, InterfaceError, OperationalError, RedisConnectionError, RedisTimeoutError)
+
+
+def retry_transient(fn):
+    """Уведомления и рассылка: при временном сбое — повтор с нарастающей паузой
+    (повторы безопасны: журнал NotificationLog, рассылка продолжает с места остановки)."""
+
+    @functools.wraps(fn)
+    async def wrapper(ctx, *args, **kw):
+        try:
+            return await fn(ctx, *args, **kw)
+        except TRANSIENT as e:
+            n = ctx.get("job_try", 1)
+            log.warning("%s%s: временный сбой %s (попытка %s)", fn.__name__, args, type(e).__name__, n)
+            if n < 5:
+                raise Retry(defer=30 * n) from e
+            raise
+
+    return wrapper
 
 
 async def process_price(ctx, version_id: int, column_map: dict | None):
@@ -46,6 +71,7 @@ async def save_profile(ctx, version_id: int, column_map: dict, name: str):
         await db.commit()
 
 
+@retry_transient
 async def notify_order(ctx, order_id: int, kind: str):
     """Уведомления о заказе в Telegram; временные сбои (сеть, 429, 5xx) — повтор с нарастающей паузой."""
     from app.notify.service import notify_order as run
@@ -64,6 +90,7 @@ async def notify_order(ctx, order_id: int, kind: str):
         raise Retry(defer=30 * ctx.get("job_try", 1))
 
 
+@retry_transient
 async def notify_access(ctx, customer_id: int, event: str):
     """Регистрация ждёт одобрения (new) / клиенту: одобрен или отклонён."""
     from app.notify.service import notify_access as run
@@ -74,6 +101,7 @@ async def notify_access(ctx, customer_id: int, event: str):
         raise Retry(defer=30 * ctx.get("job_try", 1))
 
 
+@retry_transient
 async def notify_chat(ctx, message_id: int):
     """Сообщение общего чата без заказа — в Telegram менеджеру или клиенту."""
     from app.notify.service import notify_chat as run
@@ -95,6 +123,7 @@ async def send_email(ctx, to: str, subject: str, text: str, html: str | None = N
             raise Retry(defer=60 * ctx.get("job_try", 1))
 
 
+@retry_transient
 async def broadcast_price(ctx, version_id: int):
     """Подписчикам бота — сообщение о новом поступлении после публикации прайса."""
     from app.notify.bot import broadcast_price as run
@@ -103,6 +132,7 @@ async def broadcast_price(ctx, version_id: int):
         return await run(db, version_id)
 
 
+@retry_transient
 async def send_mailing(ctx, mailing_id: int):
     """Рассылка прайса: письма по одному с паузой; при перезапуске продолжает с места остановки."""
     from app.mailing.service import run_mailing

@@ -18,6 +18,7 @@ from app.catalog import showcase
 from app.catalog.public import media_url
 from app.core.config import settings
 from app.core.db import SessionLocal
+from app.core.queue import uninterrupted
 from app.core.security import expires_in, new_token, token_hash, utcnow
 from app.models import EmailToken, MailContact, Mailing, MailingRecipient, PriceItem, PriceVersion, Product, StaffUser, Tenant
 
@@ -305,32 +306,37 @@ async def run_mailing(mailing_id: int) -> None:
                 await db.commit()
                 continue
             owner = await db.get(StaffUser, c.staff_id) if c.staff_id else staff
-            try:
-                await send_one(db, tenant, c, m, summary, owner or staff)
-                r.status, r.sent_at = "sent", utcnow()
-                c.sent_count, c.last_sent_at, c.error = c.sent_count + 1, utcnow(), None
-                m.sent += 1
-            except Exception as e:  # noqa: BLE001
-                err, gone = _short_error(e)
-                log.warning("рассылка %s: %s не отправлено: %s | %r", m.id, c.email, err, e)
-                r.status, r.error = "failed", err
-                c.error = err
-                if gone:
-                    c.status = "bounced"
-                m.failed += 1
-            await db.commit()
+
+            async def one(m=m, r=r, c=c, owner=owner) -> None:
+                try:
+                    await send_one(db, tenant, c, m, summary, owner or staff)
+                    r.status, r.sent_at = "sent", utcnow()
+                    c.sent_count, c.last_sent_at, c.error = c.sent_count + 1, utcnow(), None
+                    m.sent += 1
+                except Exception as e:  # noqa: BLE001
+                    err, gone = _short_error(e)
+                    log.warning("рассылка %s: %s не отправлено: %s | %r", m.id, c.email, err, e)
+                    r.status, r.error = "failed", err
+                    c.error = err
+                    if gone:
+                        c.status = "bounced"
+                    m.failed += 1
+                await db.commit()
+
+            # перезапуск воркера посреди письма: письмо дойдёт и будет отмечено — после перезапуска второй раз не уйдёт
+            await uninterrupted(one())
             await asyncio.sleep(PAUSE_S)
 
 
 async def stale_sending(db, tenant_id: int) -> None:
     """Рассылка «зависла» (воркер перезапускали) — дошлём остаток."""
-    from app.core.queue import enqueue
+    from app.core.queue import try_enqueue
 
     rows = (await db.execute(select(Mailing.id).where(
         Mailing.tenant_id == tenant_id, Mailing.status == "sending",
         Mailing.created_at < utcnow() - timedelta(minutes=5)))).scalars().all()
     for mid in rows:
-        await enqueue("send_mailing", mid, _job_id=f"mailing:{mid}")
+        await try_enqueue("send_mailing", mid, _job_id=f"mailing:{mid}")
 
 
 async def mark_visit(db, tenant_id: int, email: str) -> None:

@@ -27,7 +27,13 @@ class Timestamped:
     )
 
 
-engine = create_async_engine(settings.database_url, pool_size=10, max_overflow=10, pool_pre_ping=True)
+# 3 процесса (api, worker, bot) × до 20 соединений = 60 < max_connections Postgres (100).
+# pool_recycle — не держать соединения вечно; timeout — база недоступна: быстрый отказ, а не 60 с ожидания;
+# statement_timeout — зависший запрос не занимает соединение бесконечно (миграции — свой движок в alembic/env.py)
+engine = create_async_engine(
+    settings.database_url, pool_size=10, max_overflow=10, pool_pre_ping=True, pool_recycle=1800, pool_timeout=30,
+    connect_args={"timeout": 10, "server_settings": {"statement_timeout": "300000"}},
+)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
 

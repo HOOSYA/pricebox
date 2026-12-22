@@ -1,7 +1,9 @@
+import logging
 from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, Request
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +20,8 @@ _redis: Redis | None = None
 def get_redis() -> Redis:
     global _redis
     if _redis is None:
-        _redis = Redis.from_url(settings.redis_url, decode_responses=True)
+        # Redis лёг — быстрый отказ, а не зависший запрос
+        _redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=3)
     return _redis
 
 
@@ -134,9 +137,14 @@ def rate_limit(key: str, limit: int, window_s: int):
         ip = request.headers.get("x-real-ip") or (request.client.host if request.client else "?")
         r = get_redis()
         k = f"rl:{key}:{ip}"
-        n = await r.incr(k)
-        if n == 1:
-            await r.expire(k, window_s)
+        try:
+            n = await r.incr(k)
+            if n == 1:
+                await r.expire(k, window_s)
+        except (RedisError, OSError) as e:
+            # без Redis лимит не считаем — лучше пропустить запрос, чем отказать клиенту (заказ, вход)
+            logging.getLogger("app").warning("rate limit %s: Redis недоступен (%s)", key, type(e).__name__)
+            return
         if n > limit:
             raise HTTPException(429, "Слишком много запросов, попробуйте позже")
 

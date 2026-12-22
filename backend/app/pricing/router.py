@@ -9,7 +9,7 @@ from app.catalog.public import media_url
 from app.catalog.text import norm
 from app.core.audit import audit
 from app.core.config import settings
-from app.core.queue import enqueue
+from app.core.queue import enqueue, try_enqueue
 from app.core.deps import DB, CatalogAdmin, CurrentStaff, CurrentTenant
 from app.models import PriceItem, PriceRow, PriceVersion, Product, StaffUser
 from app.pricing import parser, service
@@ -242,10 +242,7 @@ async def publish(vid: int, request: Request, db: DB, tenant: CurrentTenant, use
         raise HTTPException(409, str(e))
     await audit(db, tenant.id, user.id, "price.publish", "price_version", v.id, v.stats, request)
     await db.commit()
-    try:
-        await enqueue("broadcast_price", v.id)
-    except Exception:  # noqa: BLE001 — рассылка не должна мешать публикации
-        pass
+    await try_enqueue("broadcast_price", v.id)  # рассылка не должна мешать публикации
     return version_out(v, v.id)
 
 

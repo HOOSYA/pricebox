@@ -6,7 +6,7 @@ from sqlalchemy import func, or_, select
 from app.chats import avatars
 from app.chats import service as chat
 from app.core.deps import DB, CurrentCustomer, CurrentTenant, SalesStaff, rate_limit
-from app.core.queue import enqueue
+from app.core.queue import try_enqueue
 from app.models import AuthIdentity, Customer, Order, OrderItem, OrderMessage, StaffUser
 from app.models.orders import ORDER_STATUSES
 from app.orders import events, team
@@ -32,10 +32,7 @@ async def _notify(m_id: int, order_id: int | None) -> None:
     if order_id:
         await notify(order_id, f"chat:{m_id}")
     else:
-        try:
-            await enqueue("notify_chat", m_id)
-        except Exception:  # noqa: BLE001 — уведомление не критично, сообщение уже сохранено
-            pass
+        await try_enqueue("notify_chat", m_id)  # сбой очереди — в лог, сообщение уже сохранено
 
 
 def _order_brief(o: Order) -> dict:

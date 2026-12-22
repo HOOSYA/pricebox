@@ -6,7 +6,7 @@ from sqlalchemy import delete, func, or_, select
 from app.auth.service import attach, claim_email, find_identity
 from app.core.audit import audit
 from app.core.deps import DB, CurrentStaff, CurrentTenant, OptCustomer, rate_limit
-from app.core.queue import enqueue
+from app.core.queue import try_enqueue
 from app.core.security import token_hash, utcnow
 from app.mailing import service as ms
 from app.models import Customer, EmailToken, MailContact, Mailing, MailingRecipient, Order, StaffUser
@@ -235,7 +235,8 @@ async def send(body: SendIn, request: Request, db: DB, tenant: CurrentTenant, st
     db.add_all([MailingRecipient(mailing_id=m.id, contact_id=i) for i in ids])
     await audit(db, tenant.id, staff.id, "mailing.send", "mailing", m.id, {"total": len(ids)}, request)
     await db.commit()
-    await enqueue("send_mailing", m.id, _job_id=f"mailing:{m.id}")
+    # очередь недоступна — рассылка уже сохранена, stale_sending дошлёт её позже
+    await try_enqueue("send_mailing", m.id, _job_id=f"mailing:{m.id}")
     return await _mailing_out(db, m, await _names(db, tenant.id))
 
 

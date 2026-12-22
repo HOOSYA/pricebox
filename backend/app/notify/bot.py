@@ -31,7 +31,7 @@ from app.core.config import settings
 from app.core.db import SessionLocal
 from app.core.deps import get_redis
 from app.customers.phone import normalize_phone
-from app.core.queue import enqueue
+from app.core.queue import try_enqueue
 from app.core.security import utcnow
 from app.models import (
     AuthIdentity, Customer, Order, PriceItem, PriceVersion, Product, StaffUser, Tenant,
@@ -315,7 +315,7 @@ async def client_order(chat_id: int, user: dict, oid: int, msg: dict | None = No
                 return "Заказ уже у менеджера — напишите ему, чтобы отменить"
             await orders.set_status(db, o, "cancelled", staff=None, source="customer", comment="Отменён клиентом в Telegram")
             await db.commit()
-            await enqueue("notify_order", oid, "status")
+            await try_enqueue("notify_order", oid, "status")
         else:
             await db.commit()
         o, t, _, _ = await ns._context(db, oid)
@@ -712,7 +712,7 @@ async def _access_action(cq: dict, answer):
             from app.orders.events import publish
 
             await publish(tenant.id, c.id, 0, "access", access=status)
-            await enqueue("notify_access", c.id, status)
+            await try_enqueue("notify_access", c.id, status)
             await answer("Одобрено" if status == "approved" else "Отклонено")
     try:
         await tg.call("editMessageReplyMarkup", chat_id=msg["chat"]["id"], message_id=msg["message_id"],
@@ -765,7 +765,7 @@ async def _order_action(cq: dict, answer):
         await db.commit()
         number = o.number
     await answer(f"Заказ №{number}: {ORDER_STATUSES[action]}")
-    await enqueue("notify_order", oid, "status")
+    await try_enqueue("notify_order", oid, "status")
 
 
 # ---------------- Инлайн-поиск ----------------

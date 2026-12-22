@@ -5,12 +5,14 @@
 """
 import hashlib
 import io
+import logging
 import os
 from datetime import datetime
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 from sqlalchemy import func, or_, select
 
 from app.catalog import catmemory, images, photos, tree
@@ -36,8 +38,12 @@ EDITABLE = ("title", "kind", "variety", "country", "color", "stem_length_cm", "p
 async def invalidate_catalog(tenant_id: int) -> None:
     """Сбросить кэш каталога (категории/фасеты) после правки карточек."""
     r = get_redis()
-    async for k in r.scan_iter(f"cat:{tenant_id}:*"):
-        await r.delete(k)
+    try:
+        async for k in r.scan_iter(f"cat:{tenant_id}:*"):
+            await r.delete(k)
+    except (RedisError, OSError) as e:
+        # правка уже сохранена; кэш сам истечёт через 5 минут
+        logging.getLogger("catalog").warning("кэш каталога не сброшен: Redis недоступен (%s)", type(e).__name__)
 
 
 def _img_out(i: ProductImage) -> dict:
