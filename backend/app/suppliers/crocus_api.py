@@ -16,6 +16,7 @@ from redis.exceptions import RedisError
 from app.core.config import settings
 from app.core.deps import DevStaff, get_redis
 from app.core.security import utcnow
+from app.suppliers import photos
 from app.suppliers.crocus import CrocusClient, CrocusError
 
 log = logging.getLogger("supplier.crocus")
@@ -25,6 +26,8 @@ K_ITEMS = "supplier:crocus:items"
 K_META = "supplier:crocus:meta"
 K_LOCK = "supplier:crocus:lock"
 K_STATUS = "supplier:crocus:status"
+K_COOLDOWN = "supplier:crocus:cooldown"  # после сбоя сами не перезапускаем выгрузку 10 минут
+COOLDOWN_TTL = 10 * 60
 CACHE_TTL = 60 * 60
 LOCK_TTL = 15 * 60
 PAGE_MAX = 200
@@ -52,6 +55,10 @@ async def _set_status(r, **kw) -> None:
         pass
 
 
+_EXTEND = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end return 0"
+_RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0"
+
+
 async def _run_refresh(token: str) -> None:
     """Полная выгрузка; держит замок ``token``."""
     r = get_redis()
@@ -59,10 +66,15 @@ async def _run_refresh(token: str) -> None:
 
     async def progress(p: dict) -> None:
         await _set_status(r, state="running", **p)
+        try:  # продлеваем свой замок, пока выгрузка жива
+            await r.eval(_EXTEND, 1, K_LOCK, token, LOCK_TTL)
+        except RedisError:
+            pass
 
     try:
-        async with CrocusClient(cookie=settings.crocus_cookie, proxy=settings.crocus_proxy, progress=progress) as c:
-            res = await c.fetch_cut_flowers()
+        async with asyncio.timeout(LOCK_TTL - 60):
+            async with CrocusClient(cookie=settings.crocus_cookie, proxy=settings.crocus_proxy, progress=progress) as c:
+                res = await c.fetch_cut_flowers()
         items = res["items"]
         meta = {
             "fetched_at": utcnow().isoformat(), "duration_s": round(time.monotonic() - t0, 1),
@@ -81,11 +93,15 @@ async def _run_refresh(token: str) -> None:
         log.info("crocus: %s товаров за %s с, %s запросов", len(items), meta["duration_s"], meta["requests"])
     except Exception as e:  # noqa: BLE001 — показываем любую ошибку на странице
         log.warning("crocus: выгрузка не удалась: %s", e)
-        await _set_status(r, state="error", error=str(e)[:500])
+        msg = "выгрузка не уложилась по времени" if isinstance(e, TimeoutError) else str(e)
+        await _set_status(r, state="error", error=msg[:500])
+        try:
+            await r.set(K_COOLDOWN, "1", ex=COOLDOWN_TTL)
+        except RedisError:
+            pass
     finally:
-        try:  # снимаем только свой замок
-            if await r.get(K_LOCK) == token:
-                await r.delete(K_LOCK)
+        try:  # снимаем только свой замок, атомарно
+            await r.eval(_RELEASE, 1, K_LOCK, token)
         except RedisError:
             pass
 
@@ -105,6 +121,7 @@ async def start_refresh() -> bool:
 
 async def _load_items(meta: dict | None) -> list[dict]:
     if not meta:
+        _memo.update(fetched_at=None, items=[])  # кэш истёк — не держим каталог в памяти API
         return []
     if _memo["fetched_at"] == meta.get("fetched_at"):
         return _memo["items"]
@@ -133,18 +150,22 @@ async def catalog(staff: DevStaff, refresh: int = Query(0, ge=0, le=1), q: str =
     meta_raw = await r.get(K_META)
     meta = json.loads(meta_raw) if meta_raw else None
     started = False
-    if refresh or not meta:
+    if refresh or (not meta and not await r.exists(K_COOLDOWN)):
+        if refresh:
+            await r.delete(K_COOLDOWN)
         started = await start_refresh()
     status_raw = await r.get(K_STATUS)
     status = json.loads(status_raw) if status_raw else None
     running = bool(await r.exists(K_LOCK))
     items = await _load_items(meta)
     found = [i for i in items if _match(i, q.strip(), group, section)]
+    page = found[offset:offset + limit]
+    await photos.register(page)
     return {
         "fetched_at": meta and meta["fetched_at"],
         "meta": meta and {k: v for k, v in meta.items() if k != "stats"},
         "stats": meta and meta["stats"],
         "refreshing": running, "started": started, "status": status,
         "total": len(found), "offset": offset,
-        "items": found[offset:offset + limit],
+        "items": page,
     }

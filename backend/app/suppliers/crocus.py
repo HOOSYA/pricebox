@@ -198,7 +198,8 @@ def parse_module_items(fragment_html: str) -> list[dict]:
         m = re.search(r'<a class="title[^"]*"[^>]*>\s*<span>(.*?)</span>', card, re.S)
         it["name"] = text(m.group(1)) if m else ""
         m = _PHOTO.search(card)
-        it["photo"] = (m.group(1).strip() or None) if m else None
+        photo = m.group(1).strip() if m else ""
+        it["photo"] = photo if re.match(r"https?://", photo, re.I) else None
         attrs: dict[str, str] = {}
         for lm in _LABEL_VALUE.finditer(card):
             label, cls, val = text(lm.group(1)), lm.group(2), text(lm.group(3))

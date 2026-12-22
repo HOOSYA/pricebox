@@ -8,7 +8,7 @@ import Icon from '@/components/Icon.vue'
 
 interface Tier { min_qty: number | null; unit: string; price: number | null; text: string }
 interface Item {
-  id: string; name: string; name_en: string; photo: string | null; group: string | null; section: string; section_name: string
+  id: string; name: string; name_en: string; photo: string | null; thumb?: string; group: string | null; section: string; section_name: string
   length_cm: number | null; weight_g: number | null; color?: string; grower?: string; country?: string; quality?: string
   packs: number | null; per_pack: number | null; stems: number | null; price: number | null; currency: string | null
   price_tiers: Tier[]; presale: boolean; url: string; attrs: Record<string, string>
@@ -31,24 +31,30 @@ const group = ref('')
 const open = ref<string | null>(null)
 const PAGE = 60
 
+let reqId = 0
 async function load(more = false, refresh = false) {
+  const seq = ++reqId
+  const before = data.value?.fetched_at
   loading.value = true
   try {
     const p = new URLSearchParams({ q: q.value.trim(), group: group.value, offset: String(more ? items.value.length : 0), limit: String(PAGE) })
     if (refresh) p.set('refresh', '1')
     const d = await adminApi<Resp>(`/admin/dev/crocus?${p}`)
+    if (seq !== reqId) return // пришёл поздний ответ — свежий уже запрошен
+    if (more && d.fetched_at !== before) { data.value = d; items.value = []; return load() } // каталог обновился между страницами
     data.value = d
     items.value = more ? [...items.value, ...d.items] : d.items
     error.value = ''
-  } catch (e) { error.value = (e as Error).message } finally { loading.value = false }
-  poll()
+  } catch (e) { if (seq === reqId) error.value = (e as Error).message } finally { if (seq === reqId) loading.value = false }
+  if (seq === reqId) poll()
 }
 
 // пока идёт выгрузка — раз в 4 с спрашиваем ход
 let timer = 0
 function poll() {
   clearTimeout(timer)
-  if (data.value?.refreshing) timer = window.setTimeout(() => load(false), 4000)
+  // опрос только пока идёт выгрузка и пользователь не листал «Ещё» (иначе сбросим подгруженное)
+  if (data.value?.refreshing) timer = window.setTimeout(() => (loading.value || items.value.length > PAGE ? poll() : load(false)), 4000)
 }
 onBeforeUnmount(() => clearTimeout(timer))
 
@@ -73,6 +79,9 @@ const progress = computed(() => {
   return s.n ? `Загружаю ${s.n} из ${s.of}: ${s.name || s.section}` : 'Загружаю…'
 })
 const extra = (it: Item) => Object.entries(it.attrs || {})
+// Floriday (CloudFront) отдаёт уменьшенную копию по ?width=: ~10 КБ вместо ~700 КБ.
+// Большие файлы с зарубежных CDN у российских операторов часто «замерзают» после ~16 КБ, мелкие проходят.
+const thumb = (u: string) => (/^https:\/\/image\.floriday\.io\//.test(u) && !u.includes('?') ? `${u}?width=200` : u)
 </script>
 
 <template>
@@ -95,7 +104,7 @@ const extra = (it: Item) => Object.entries(it.attrs || {})
     <p v-if="error" class="card mt-3 px-4 py-3 text-sm text-red-700 dark:text-red-300">{{ error }}</p>
     <details v-if="data?.meta?.errors?.length" class="mt-2 text-xs muted">
       <summary>Замечания при выгрузке: {{ data.meta.errors.length }}</summary>
-      <p v-for="(e, i) in data.meta.errors" :key="i" class="mt-1">{{ e }}</p>
+      <p v-for="(e, i) in data.meta.errors" :key="i" class="mt-1 break-all">{{ e }}</p>
     </details>
 
     <div class="relative mt-4">
@@ -121,11 +130,11 @@ const extra = (it: Item) => Object.entries(it.attrs || {})
     <div class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
       <article v-for="it in items" :key="it.section + it.id" class="card flex min-w-0 gap-3 p-3" @click="open = open === it.section + it.id ? null : it.section + it.id">
         <div class="h-24 w-24 shrink-0 overflow-hidden rounded-xl bg-wine-50 dark:bg-night-line">
-          <img v-if="it.photo" :src="it.photo" alt="" loading="lazy" referrerpolicy="no-referrer" class="h-full w-full object-cover" />
+          <img v-if="it.photo" :src="it.thumb || thumb(it.photo)" alt="" loading="lazy" referrerpolicy="no-referrer" class="h-full w-full object-cover" />
           <div v-else class="grid h-full w-full place-items-center"><Icon name="image" :size="22" class="text-wine-300" /></div>
         </div>
         <div class="min-w-0 flex-1">
-          <p class="font-semibold leading-tight">{{ it.name }}</p>
+          <p class="font-semibold leading-tight [overflow-wrap:anywhere]">{{ it.name }}</p>
           <p v-if="it.name_en && it.name_en !== it.name" class="truncate text-xs muted">{{ it.name_en }}</p>
           <p class="mt-1 text-xs muted">
             <template v-if="it.length_cm">{{ it.length_cm }} см</template>
@@ -143,7 +152,7 @@ const extra = (it: Item) => Object.entries(it.attrs || {})
           <p class="mt-1 truncate text-[11px] muted">{{ it.group || '—' }} · {{ it.section_name }}<template v-if="it.presale"> · предпродажа</template></p>
           <div v-if="open === it.section + it.id" class="mt-2 space-y-0.5 border-t border-wine-50 pt-2 text-xs dark:border-night-line" @click.stop>
             <p v-for="t in it.price_tiers" :key="t.text">{{ t.text }}</p>
-            <p v-for="[k, v] in extra(it)" :key="k"><span class="muted">{{ k }}:</span> {{ v }}</p>
+            <p v-for="[k, v] in extra(it)" :key="k" class="[overflow-wrap:anywhere]"><span class="muted">{{ k }}:</span> {{ v }}</p>
             <p class="muted">Код партии: {{ it.id }}</p>
             <a :href="it.url" target="_blank" rel="noopener" class="font-medium text-wine-700 dark:text-wine-200">Открыть у Crocus</a>
           </div>
