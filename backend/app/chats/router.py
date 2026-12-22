@@ -5,6 +5,7 @@ from sqlalchemy import func, or_, select
 
 from app.chats import avatars
 from app.chats import service as chat
+from app.core import idem
 from app.core.deps import DB, CurrentCustomer, CurrentTenant, SalesStaff, rate_limit
 from app.core.queue import try_enqueue
 from app.models import AuthIdentity, Customer, Order, OrderItem, OrderMessage, StaffUser
@@ -146,16 +147,25 @@ async def messages(cid: int, db: DB, tenant: CurrentTenant, staff: SalesStaff,
 
 
 @router.post("/{cid}/messages", status_code=201)
-async def send(cid: int, body: SendIn, db: DB, tenant: CurrentTenant, staff: SalesStaff):
+async def send(cid: int, body: SendIn, db: DB, tenant: CurrentTenant, staff: SalesStaff, idem_key: idem.IdemKey = None):
     c = await _customer(db, tenant, staff, cid)
-    o = await chat.check_order(db, c.id, body.order_id)
-    oid = o.id if o else (await chat.default_order(db, c.id) if body.auto else None)
-    m = chat.add(db, tenant.id, c.id, "staff", body.text, staff=staff, order_id=oid,
-                 attachments=clean_attachments(body.attachments, tenant_id=tenant.id, folder=f"c{c.id}"))
-    await chat.mark_read(db, c.id, "staff")
-    await db.flush()
-    res = (await chat.render(db, tenant.id, [m]))[0]
-    await db.commit()
+    scope = f"msg:s{staff.id}"
+    # повтор после обрыва — отдаём уже сохранённое сообщение
+    if (prev := await idem.begin(scope, idem_key)) and (old := await db.get(OrderMessage, prev)) and old.customer_id == c.id:
+        return (await chat.render(db, tenant.id, [old]))[0]
+    try:
+        o = await chat.check_order(db, c.id, body.order_id)
+        oid = o.id if o else (await chat.default_order(db, c.id) if body.auto else None)
+        m = chat.add(db, tenant.id, c.id, "staff", body.text, staff=staff, order_id=oid,
+                     attachments=clean_attachments(body.attachments, tenant_id=tenant.id, folder=f"c{c.id}"))
+        await chat.mark_read(db, c.id, "staff")
+        await db.flush()
+        res = (await chat.render(db, tenant.id, [m]))[0]
+        await db.commit()
+    except BaseException:
+        await idem.fail(scope, idem_key)
+        raise
+    await idem.done(scope, idem_key, m.id)
     await events.publish(tenant.id, c.id, oid or 0, "message", cid=c.id)
     await _notify(m.id, oid)
     return res
@@ -204,15 +214,24 @@ async def my_unread(db: DB, customer: CurrentCustomer):
 
 
 @me.post("", status_code=201, dependencies=[rate_limit("chat", 30, 60)])
-async def my_send(body: SendIn, db: DB, customer: CurrentCustomer):
-    o = await chat.check_order(db, customer.id, body.order_id)
-    oid = o.id if o else (await chat.default_order(db, customer.id) if body.auto else None)
-    m = chat.add(db, customer.tenant_id, customer.id, "customer", body.text, order_id=oid,
-                 attachments=clean_attachments(body.attachments, tenant_id=customer.tenant_id, folder=f"c{customer.id}"))
-    await chat.mark_read(db, customer.id, "customer")
-    await db.flush()
-    res = (await chat.render(db, customer.tenant_id, [m]))[0]
-    await db.commit()
+async def my_send(body: SendIn, db: DB, customer: CurrentCustomer, idem_key: idem.IdemKey = None):
+    scope = f"msg:c{customer.id}"
+    # повтор после обрыва — отдаём уже сохранённое сообщение
+    if (prev := await idem.begin(scope, idem_key)) and (old := await db.get(OrderMessage, prev)) and old.customer_id == customer.id:
+        return (await chat.render(db, customer.tenant_id, [old]))[0]
+    try:
+        o = await chat.check_order(db, customer.id, body.order_id)
+        oid = o.id if o else (await chat.default_order(db, customer.id) if body.auto else None)
+        m = chat.add(db, customer.tenant_id, customer.id, "customer", body.text, order_id=oid,
+                     attachments=clean_attachments(body.attachments, tenant_id=customer.tenant_id, folder=f"c{customer.id}"))
+        await chat.mark_read(db, customer.id, "customer")
+        await db.flush()
+        res = (await chat.render(db, customer.tenant_id, [m]))[0]
+        await db.commit()
+    except BaseException:
+        await idem.fail(scope, idem_key)
+        raise
+    await idem.done(scope, idem_key, m.id)
     await events.publish(customer.tenant_id, customer.id, oid or 0, "message", cid=customer.id)
     await _notify(m.id, oid)
     return res

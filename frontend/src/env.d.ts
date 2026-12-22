@@ -5,3 +5,9 @@ declare module '*.vue' {
   const c: DefineComponent<object, object, unknown>
   export default c
 }
+
+// Заставка и запасной экран из public/boot.js
+interface Window {
+  __bootReady?: () => void
+  __bootFail?: (text?: string) => void
+}

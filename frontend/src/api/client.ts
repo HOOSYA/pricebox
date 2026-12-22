@@ -30,6 +30,17 @@ import { noteNet } from '@/composables/network'
 
 export const OFFLINE = 'Нет связи с сервером — проверьте интернет и попробуйте ещё раз'
 
+/** Сбой связи (запрос не дошёл или ответ потерян), а не отказ сервера */
+export const isOffline = (e: unknown) => e instanceof ApiError && e.status === 0
+
+export { timeoutSignal } from './compat'
+
+/** Ключ повтора: один и тот же у повторных попыток одного действия — сервер не создаст дубль */
+export function newKey(): string {
+  const r = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : ''
+  return (r || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, '')
+}
+
 /** fetch с ограничением по времени: на плохой связи запрос иначе «висит» бесконечно, и спасал только перезапуск.
  *  Отмена снаружи (signal) пробрасывается как есть, истёкшее время — как ошибка сети. */
 async function fetchT(url: string, init: RequestInit, ms: number, outer?: AbortSignal): Promise<Response> {
@@ -54,9 +65,16 @@ async function fetchT(url: string, init: RequestInit, ms: number, outer?: AbortS
 
 export async function api<T>(
   path: string,
-  opts: { method?: string; body?: unknown; query?: Query; staff?: boolean; signal?: AbortSignal; timeout?: number } = {},
+  opts: {
+    method?: string; body?: unknown; query?: Query; staff?: boolean; signal?: AbortSignal; timeout?: number
+    /** Ключ повтора (заголовок Idempotency-Key): с ним изменение можно безопасно повторить при обрыве */
+    idem?: string
+    /** Повторить изменение один раз при обрыве — только если повтор не создаст дубль (статус, ключ в теле) */
+    retry?: boolean
+  } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
+  if (opts.idem) headers['Idempotency-Key'] = opts.idem
   const token = opts.staff ? tokens.staff : tokens.customer
   if (token) headers.Authorization = `Bearer ${token}`
   let body: BodyInit | undefined
@@ -84,8 +102,13 @@ export async function api<T>(
       if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     }
   } else {
-    // Изменения не повторяем сами (заказ мог уже уйти) — только ограничиваем ожидание
-    res = await fetchT(url, init, opts.timeout ?? (body instanceof FormData ? 180_000 : 30_000), opts.signal)
+    // Изменения сами повторяем только с ключом повтора (иначе заказ или сообщение могли уже уйти — будет дубль)
+    const ms = opts.timeout ?? (body instanceof FormData ? 180_000 : 30_000)
+    try { res = await fetchT(url, init, ms, opts.signal) } catch (e) {
+      if (!(opts.idem || opts.retry) || !(e instanceof ApiError) || opts.signal?.aborted) throw e
+      await new Promise((r) => setTimeout(r, 1500))
+      res = await fetchT(url, init, ms, opts.signal)
+    }
   }
   if (!res.ok) {
     let msg = `Ошибка ${res.status}`

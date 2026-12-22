@@ -29,5 +29,9 @@ export default defineConfig({
       },
     }),
   ],
+  // Старые Android System WebView и браузеры: без понижения синтаксиса (?. ?? и т. п.) бандл падает
+  // с SyntaxError — белый экран. Chrome 64 — самый старый с модулями и import.meta, ниже не запустится вовсе
+  // (boot.js покажет «обновите браузер»). Недостающие функции (Object.fromEntries и др.) — в boot.js.
+  build: { target: ['chrome64', 'safari13', 'firefox78', 'edge79'] },
   server: { proxy: { '/api': 'http://localhost:8000', '/media': 'http://localhost:8000' } },
 })

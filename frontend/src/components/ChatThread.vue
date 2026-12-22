@@ -2,6 +2,7 @@
 import { shrinkImage, uploadWithRetry } from '@/composables/image'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '@/api/client'
+import { sendError, useDraft, useSendKey } from '@/composables/draft'
 import { ORDER_STATUS, type ChatMessage, type ChatOrder, type Photo } from '@/api/types'
 import { useLive } from '@/composables/live'
 import Icon from '@/components/Icon.vue'
@@ -43,6 +44,8 @@ const msgPath = () => (props.staff ? `${base()}/messages` : base())
 const mine = (m: ChatMessage) => (props.staff ? m.author === 'staff' : m.author === 'customer')
 const orderList = computed(() => props.orders ?? [])
 const canSend = computed(() => !busy.value && !uploading.value && (!!text.value.trim() || pending.value.length > 0))
+useDraft(() => msgPath(), text)
+const sendKey = useSendKey(() => [text.value.trim(), pending.value.map((p) => p.url)])
 const numberOf = (id: number | null | undefined) => orderList.value.find((o) => o.id === id)?.number
 
 watch(() => [props.defaultOrder, props.focusOrder, props.customerId], () => {
@@ -122,13 +125,14 @@ async function send() {
   busy.value = true; error.value = ''
   try {
     const attachments = pending.value.map(({ url, thumb, w, h }) => ({ url, thumb, w, h }))
-    const m = await api<ChatMessage>(msgPath(), { method: 'POST', staff: props.staff,
+    const m = await api<ChatMessage>(msgPath(), { method: 'POST', staff: props.staff, idem: sendKey.get(),
       body: { text: text.value.trim(), attachments, order_id: ctx.value, auto: false } })
+    sendKey.done()
     items.value = [...items.value.filter((x) => x.id !== m.id), m]
     text.value = ''; pending.value = []
     grow(); await toBottom(true)
     emit('sent')
-  } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
+  } catch (e) { error.value = sendError(e) } finally { busy.value = false }
 }
 async function retag(m: ChatMessage, orderId: number | null) {
   menuFor.value = null

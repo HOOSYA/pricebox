@@ -112,7 +112,7 @@ const MAIN_FLOW: OrderStatus[] = ['accepted', 'processing', 'awaiting', 'assembl
 const nextActions = computed(() => (o.value?.allowed ?? []).filter((s) => s !== 'cancelled').sort((a, b) => MAIN_FLOW.indexOf(a) - MAIN_FLOW.indexOf(b)))
 async function setStatus(s: OrderStatus) {
   if (s === 'cancelled' && !confirm('Отменить заказ?')) return
-  const ok = await run(() => adminApi(`/admin/orders/${props.id}/status`, { method: 'POST', body: { status: s, comment: statusComment.value.trim() || null } }), `Статус: ${ORDER_STATUS[s].label}`)
+  const ok = await run(() => adminApi(`/admin/orders/${props.id}/status`, { method: 'POST', retry: true, body: { status: s, comment: statusComment.value.trim() || null } }), `Статус: ${ORDER_STATUS[s].label}`)
   if (ok) statusComment.value = ''
 }
 

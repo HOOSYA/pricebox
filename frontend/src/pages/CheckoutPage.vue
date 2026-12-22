@@ -6,7 +6,7 @@ import { useCart, usePreCart } from '@/stores/cart'
 import { closesText, usePreorder } from '@/composables/preorder'
 import { discountOf } from '@/composables/discount'
 import { useInfo } from '@/stores/info'
-import { api, ApiError } from '@/api/client'
+import { api, ApiError, isOffline, newKey } from '@/api/client'
 import type { CustomerPoint, DeliveryInput, Order, Quote } from '@/api/types'
 import DeliveryPicker from '@/components/DeliveryPicker.vue'
 import { deliveryBody, deliveryValid } from '@/composables/delivery'
@@ -53,15 +53,28 @@ async function loadPoints() {
 }
 watch(() => auth.isAuthed, (v) => { if (v) loadPoints() })
 
+// Ключ повтора заказа: при обрыве связи заказ мог уже сохраниться — повторная отправка с тем же ключом
+// вернёт тот же заказ, а не создаст второй. Хранится на устройстве (мини-приложение могут закрыть и открыть),
+// но только для той же корзины и не дольше часа — новая корзина получает новый ключ.
 const KEY = pre ? 'checkout_key_pre' : 'checkout_key'
+const cartSig = () => JSON.stringify([auth.customer?.id, cart.catalogLines.map((l) => [l.id, l.qty]), cart.customLines.map((l) => [l.title, l.qty])])
 function idemKey() {
-  let k = sessionStorage.getItem(KEY)
-  if (!k) {
-    k = (crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`).replace(/[^A-Za-z0-9_-]/g, '')
-    sessionStorage.setItem(KEY, k)
-  }
+  const sig = cartSig()
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY) || 'null')
+    if (s && s.sig === sig && Date.now() - s.t < 3600_000) return s.k as string
+  } catch { /* испорчен — новый */ }
+  const k = newKey()
+  try { localStorage.setItem(KEY, JSON.stringify({ k, sig, t: Date.now() })) } catch { /* без хранилища — ключ на эту попытку */ }
   return k
 }
+
+// Комментарий и дата переживают перезагрузку (обновление приложения, обрыв)
+const DRAFT = pre ? 'checkout_draft_pre' : 'checkout_draft'
+try { Object.assign(form, JSON.parse(sessionStorage.getItem(DRAFT) || '{}')) } catch { /* нет черновика */ }
+watch(() => [form.comment, form.desired_date], ([comment, desired_date]) => {
+  try { sessionStorage.setItem(DRAFT, JSON.stringify({ comment, desired_date })) } catch { /* не страшно */ }
+})
 
 const today = new Date()
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -111,10 +124,12 @@ async function submit() {
         expected_total: cart.total, idempotency_key: idemKey(), kind: pre ? 'preorder' : 'order',
         delivery: deliveryBody(delivery.value),
       },
+      retry: true,  // повтор безопасен: ключ повтора в теле, сервер вернёт уже созданный заказ
     })
     localStorage.setItem(LAST, JSON.stringify({ type: order.delivery?.type ?? delivery.value.type, point_id: order.delivery?.point_id ?? null }))
     // Корзина очищается только после того, как сервер сохранил заказ
-    sessionStorage.removeItem(KEY)
+    localStorage.removeItem(KEY)
+    sessionStorage.removeItem(DRAFT)
     cart.clear()
     haptic('success')
     auth.init().catch(() => {})
@@ -132,6 +147,8 @@ async function submit() {
       error.value = ''
     } else if (e instanceof ApiError && e.status === 401) {
       router.push({ path: '/login', query: { next: route.fullPath } })
+    } else if (isOffline(e)) {
+      error.value = `Нет связи — ${pre ? 'предзаказ' : 'заказ'} мог не дойти. Нажмите «Отправить» ещё раз: дубля не будет, корзина сохранена.`
     } else {
       error.value = (e as Error).message || 'Не удалось отправить заказ. Проверьте соединение и попробуйте ещё раз.'
     }

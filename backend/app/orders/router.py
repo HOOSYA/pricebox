@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 
+from app.core import idem
 from app.core.deps import DB, CurrentCustomer, CurrentTenant, OptCustomer, rate_limit
 from app.core.queue import enqueue
 from app.customers import access
@@ -212,17 +213,27 @@ class MessageIn(BaseModel):
 
 
 @router.post("/orders/{oid}/messages", status_code=201, dependencies=[rate_limit("chat", 30, 60)])
-async def send_my_message(oid: int, body: MessageIn, db: DB, customer: CurrentCustomer):
+async def send_my_message(oid: int, body: MessageIn, db: DB, customer: CurrentCustomer, idem_key: idem.IdemKey = None):
+    from app.models import OrderMessage
     from app.orders import events, items
 
     from app.orders.feedback import clean_attachments
 
     o = await _mine(db, customer, oid)
-    m = items.add_message(db, o, "customer", body.text, attachments=clean_attachments(body.attachments, o))
-    await items.mark_read(db, o.id, "customer")
-    await db.flush()
-    out = items.message_out(m)
-    await db.commit()
+    scope = f"msg:c{customer.id}"
+    # повтор после обрыва — отдаём уже сохранённое сообщение
+    if (mid := await idem.begin(scope, idem_key)) and (old := await db.get(OrderMessage, mid)) and old.order_id == o.id:
+        return items.message_out(old)
+    try:
+        m = items.add_message(db, o, "customer", body.text, attachments=clean_attachments(body.attachments, o))
+        await items.mark_read(db, o.id, "customer")
+        await db.flush()
+        out = items.message_out(m)
+        await db.commit()
+    except BaseException:
+        await idem.fail(scope, idem_key)
+        raise
+    await idem.done(scope, idem_key, out["id"])
     await events.publish(o.tenant_id, o.customer_id, o.id, "message")
     await notify(o.id, f"chat:{out['id']}")
     return out

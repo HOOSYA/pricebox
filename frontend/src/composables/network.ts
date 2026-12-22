@@ -2,6 +2,7 @@
 // с «одной палкой» сеть формально есть, а запросы не проходят — поэтому учитываем и неудачные запросы к серверу:
 // запрос упал по сети → «связь плохая», первый успешный → всё хорошо.
 import { ref, watch } from 'vue'
+import { timeoutSignal } from '@/api/compat'
 
 export const netDown = ref(typeof navigator !== 'undefined' && navigator.onLine === false)
 
@@ -16,7 +17,7 @@ export function noteNet(ok: boolean) {
 let probe: number | undefined
 async function check() {
   try {
-    const r = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout?.(6000) })
+    const r = await fetch('/api/health', { cache: 'no-store', signal: timeoutSignal(6000) })
     if (r.ok) noteNet(true)
   } catch { /* всё ещё нет */ }
 }

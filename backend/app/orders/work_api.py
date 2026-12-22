@@ -3,9 +3,10 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
+from app.core import idem
 from app.core.audit import audit
 from app.core.deps import DB, CurrentStaff, CurrentTenant, SalesStaff
-from app.models import Order, OrderItem, Product, SupplyMark
+from app.models import Order, OrderItem, OrderMessage, Product, SupplyMark
 from app.models.orders import ITEM_PROBLEMS, ITEM_STATUSES
 from app.orders import events, items, service, team
 from app.orders.admin import _order, _order_detail, _staff_names
@@ -135,14 +136,25 @@ class MessageIn(BaseModel):
 
 
 @router.post("/orders/{oid}/messages", status_code=201)
-async def send_message(oid: int, body: MessageIn, db: DB, tenant: CurrentTenant, staff: SalesStaff):
+async def send_message(oid: int, body: MessageIn, db: DB, tenant: CurrentTenant, staff: SalesStaff,
+                       idem_key: idem.IdemKey = None):
     o = await _order(db, tenant, oid, staff=staff)
     from app.orders.feedback import clean_attachments
 
-    m = items.add_message(db, o, "staff", body.text, staff, attachments=clean_attachments(body.attachments, o))
-    await items.mark_read(db, o.id, "staff")
-    await db.flush()
-    mid = m.id
+    scope = f"msg:s{staff.id}"
+    # повтор после обрыва — отдаём уже сохранённое сообщение
+    if (prev := await idem.begin(scope, idem_key)) and (old := await db.get(OrderMessage, prev)) and old.order_id == o.id:
+        return items.message_out(old, await _staff_names(db, tenant))
+    try:
+        m = items.add_message(db, o, "staff", body.text, staff, attachments=clean_attachments(body.attachments, o))
+        await items.mark_read(db, o.id, "staff")
+        await db.flush()
+        mid = m.id
+        await db.commit()
+    except BaseException:
+        await idem.fail(scope, idem_key)
+        raise
+    await idem.done(scope, idem_key, mid)
     await _after(db, o, "message", f"chat:{mid}")
     return items.message_out(m, await _staff_names(db, tenant))
 

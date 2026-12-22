@@ -22,7 +22,7 @@ watch(() => props.orderId, (v) => { o.value = null; if (v) load() }, { immediate
 async function setStatus(s: OrderStatus) {
   if (!o.value) return
   busy.value = true; error.value = ''
-  try { await adminApi(`/admin/orders/${o.value.id}/status`, { method: 'POST', body: { status: s } }); await load(); emit('changed') }
+  try { await adminApi(`/admin/orders/${o.value.id}/status`, { method: 'POST', retry: true, body: { status: s } }); await load(); emit('changed') }
   catch (e) { error.value = (e as Error).message } finally { busy.value = false }
 }
 const items = computed(() => o.value?.items ?? [])

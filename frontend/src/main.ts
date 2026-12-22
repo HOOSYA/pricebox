@@ -8,6 +8,8 @@ import { inMessenger, waitForTelegram } from './composables/telegram'
 import { installPullRefresh } from './composables/pullRefresh'
 import { initNative } from './composables/native'
 import { useAuth } from './stores/auth'
+import { isChunkError, reloadOnce } from './router/lazy'
+import { noteNet } from './composables/network'
 import './styles/main.css'
 import { registerSW } from 'virtual:pwa-register'
 
@@ -25,18 +27,36 @@ const updateSW = registerSW({
 void updateSW
 installKeyboard()
 
-// После обновления старые файлы страниц удаляются — если их не удалось загрузить, перезагружаемся один раз
+// После выкладки старые файлы страниц удаляются: открытая страница (или старый index.html) просит файл,
+// которого уже нет, — перезагружаемся один раз (не чаще раза в 30 с, чтобы не зациклиться)
 router.onError((err) => {
-  if (/dynamically imported module|Importing a module script failed|Failed to fetch/i.test(String(err?.message))
-      && !sessionStorage.getItem('chunk_reload')) {
-    sessionStorage.setItem('chunk_reload', '1')
-    location.reload()
-  }
+  if (!isChunkError(err)) return
+  if (reloadOnce()) return
+  noteNet(false)  // уже открытое приложение остаётся на текущей странице, плашка «Нет связи» подскажет причину
+  window.__bootFail?.('Не удалось загрузить страницу. Проверьте интернет и перезагрузите.')
 })
-router.afterEach(() => sessionStorage.removeItem('chunk_reload'))
+// Vite не смог подгрузить зависимость страницы (js/css) — та же причина
+window.addEventListener('vite:preloadError', () => { reloadOnce() })
 
 const app = createApp(App).use(createPinia()).use(router)
-app.mount('#app')
+let started = false, broken = false
+// Ошибки в компонентах — в консоль; если сломался сам запуск — запасной экран «Перезагрузить» вместо белого
+app.config.errorHandler = (err, _inst, info) => {
+  console.error('[app]', info, err)
+  if (!started) { broken = true; window.__bootFail?.() }
+}
+try {
+  app.mount('#app')
+  started = true
+} catch (e) {
+  broken = true
+  console.error('[app] mount', e)
+  window.__bootFail?.()
+}
+// Первая страница загрузилась и что-то нарисовано — убираем заставку, если она успела появиться поверх
+router.isReady().then(() => {
+  if (!broken && document.getElementById('app')?.childElementCount) window.__bootReady?.()
+}, () => {})
 initNative(router)
 
 waitForTelegram().then(() => {

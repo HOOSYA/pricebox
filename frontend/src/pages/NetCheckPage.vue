@@ -4,6 +4,7 @@
 // на первых килобайтах — так операторы режут соединения с некоторыми хостингами). Итог уходит разработчику.
 import { computed, onMounted, reactive, ref } from 'vue'
 import Icon from '@/components/Icon.vue'
+import { timeoutSignal } from '@/api/client'
 
 type Row = { label: string; kind: 'ping' | 'down' | 'up' | 'ctrl'; kb: number; state: 'wait' | 'run' | 'ok' | 'fail'; ms: number; bytes: number }
 const rows = reactive<Row[]>([
@@ -20,7 +21,7 @@ async function ping(r: Row) {
   const times: number[] = []
   for (let i = 0; i < 3; i++) {
     const t = performance.now()
-    const res = await fetch(`/api/health?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+    const res = await fetch(`/api/health?t=${Date.now()}`, { cache: 'no-store', signal: timeoutSignal(10_000) })
     if (!res.ok) throw new Error(String(res.status))
     times.push(performance.now() - t)
   }
@@ -28,7 +29,7 @@ async function ping(r: Row) {
 }
 async function ctrl(r: Row) {
   const t = performance.now()
-  await fetch(`https://yandex.ru/favicon.ico?t=${Date.now()}`, { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+  await fetch(`https://yandex.ru/favicon.ico?t=${Date.now()}`, { mode: 'no-cors', cache: 'no-store', signal: timeoutSignal(10_000) })
   r.ms = Math.round(performance.now() - t)
 }
 async function down(r: Row) {
@@ -102,7 +103,7 @@ function payload() {
 async function report() {
   const body = JSON.stringify(payload())
   try {
-    const r = await fetch('/api/diag/net', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(15_000) })
+    const r = await fetch('/api/diag/net', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body, signal: timeoutSignal(15_000) })
     if (!r.ok) throw new Error()
     sent.value = 'ok'
     localStorage.removeItem('net-report')

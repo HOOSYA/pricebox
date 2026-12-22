@@ -3,6 +3,7 @@ import { shrinkImage, uploadWithRetry } from '@/composables/image'
 import { lockScroll } from '@/composables/keyboard'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '@/api/client'
+import { sendError, useDraft, useSendKey } from '@/composables/draft'
 import type { ChatMessage, Photo } from '@/api/types'
 import { dateTime } from '@/api/format'
 import Icon from '@/components/Icon.vue'
@@ -32,6 +33,8 @@ const seen = ref(false)
 const last = computed(() => [...items.value].reverse().find((m) => m.author !== 'system') ?? items.value[items.value.length - 1])
 const lastWho = (m: ChatMessage) => m.author === 'system' ? '' : mine(m) ? 'Вы: ' : m.author === 'staff' ? `${m.by || 'Менеджер'}: ` : 'Клиент: '
 const canSend = computed(() => !busy.value && !uploading.value && (!!text.value.trim() || pending.value.length > 0))
+useDraft(() => base(), text)
+const sendKey = useSendKey(() => [text.value.trim(), pending.value.map((p) => p.url)])
 
 const toBottom = async () => { await nextTick(); box.value?.scrollTo({ top: box.value.scrollHeight }) }
 async function load() {
@@ -48,11 +51,12 @@ async function send() {
   busy.value = true; error.value = ''
   try {
     const attachments = pending.value.map(({ url, thumb, w, h }) => ({ url, thumb, w, h }))
-    await api(base() + '/messages', { method: 'POST', body: { text: text.value.trim(), attachments }, staff: props.staff })
+    await api(base() + '/messages', { method: 'POST', body: { text: text.value.trim(), attachments }, staff: props.staff, idem: sendKey.get() })
+    sendKey.done()
     text.value = ''; pending.value = []
     grow()
     await load()
-  } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
+  } catch (e) { error.value = sendError(e) } finally { busy.value = false }
 }
 
 async function pick(all: File[]) {

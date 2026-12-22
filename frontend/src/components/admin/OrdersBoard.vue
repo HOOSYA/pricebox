@@ -48,7 +48,7 @@ async function move(o: Item, s: OrderStatus) {
   if (!can(o, s)) return
   const prev = o.status
   o.status = s; moving.value = o.id
-  try { await adminApi(`/admin/orders/${o.id}/status`, { method: 'POST', body: { status: s } }) }
+  try { await adminApi(`/admin/orders/${o.id}/status`, { method: 'POST', retry: true, body: { status: s } }) }
   catch (e) { o.status = prev; error.value = (e as Error).message } finally { moving.value = null }
 }
 function onDrop(s: OrderStatus) { if (drag.value) move(drag.value, s); drag.value = null; over.value = null }

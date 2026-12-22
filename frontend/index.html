@@ -18,17 +18,20 @@
     <script src="https://telegram.org/js/telegram-web-app.js" async></script>
   </head>
   <body>
-    <!-- Заставка до запуска приложения: на слабой связи вместо белого экрана. Vue заменяет содержимое #app. -->
+    <!-- Заставка до запуска приложения: на слабой связи вместо белого экрана. Vue заменяет содержимое #app.
+         Свойства — без inset/gap: старые WebView их не знают. Запасной экран при ошибке запуска — в boot.js. -->
     <style>
-      #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+      #boot { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 9999; display: flex; flex-direction: column; align-items: center; justify-content: center;
         background: #FBF7F5; font: 500 14px/1.4 system-ui, -apple-system, sans-serif; color: #7A5A62; }
       html.dark #boot { background: #140B0E; color: rgba(235, 195, 205, .6); }
+      #boot > * { margin: 11px 0; }
       #boot img { width: 84px; height: 84px; border-radius: 22px; box-shadow: 0 10px 30px rgba(110, 18, 48, .18); }
       #boot i { width: 26px; height: 26px; border-radius: 50%; border: 3px solid rgba(110, 18, 48, .15); border-top-color: #6E1230; animation: bootspin .8s linear infinite; }
       html.dark #boot i { border-color: rgba(235, 195, 205, .15); border-top-color: #EBC3CD; }
       #boot p { display: none; margin: 0; padding: 0 32px; text-align: center; }
       #boot button { display: none; border: 0; border-radius: 16px; padding: 12px 22px; background: #6E1230; color: #fff; font: inherit; font-weight: 600; }
       #boot.slow p, #boot.slow button { display: block; }
+      #boot.fail i { display: none; }
       @keyframes bootspin { to { transform: rotate(360deg); } }
     </style>
     <div id="app"><div id="boot"><img src="/api/public/icon/192.png" alt="" /><i></i><p>Связь медленная — загружаем…</p><button type="button">Обновить</button></div></div>
