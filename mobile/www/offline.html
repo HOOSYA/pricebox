@@ -30,8 +30,11 @@
 // Сбой бывает коротким (переключение Wi-Fi/мобильной сети, обновление сайта), поэтому сначала тихо пробуем
 // снова и показываем ошибку, только если связи правда нет. Пробуем и дальше — само откроется, когда появится связь.
 var HOME = 'https://tsvetomania-opt.ru/?source=android'
+// Причину ошибки сборки 1.0.6+ отдают через FlowerdashNative (адрес страницы обязан быть без параметров)
+var info = {}
+try { info = window.FlowerdashNative ? JSON.parse(window.FlowerdashNative.lastError()) : {} } catch (e) { info = {} }
 var q = new URLSearchParams(location.search)
-var kind = q.get('kind') || 'net', code = +(q.get('code') || 0), url = q.get('url') || ''
+var kind = info.kind || q.get('kind') || 'net', code = +(info.code || q.get('code') || 0), url = info.url || q.get('url') || ''
 if (/iPhone|iPad|iOS/.test(navigator.userAgent)) HOME = HOME.replace('android', 'ios')
 if (!/^https:\/\/([a-z0-9-]+\.)?tsvetomania-opt\.ru\//.test(url)) url = HOME
 var $ = function (id) { return document.getElementById(id) }

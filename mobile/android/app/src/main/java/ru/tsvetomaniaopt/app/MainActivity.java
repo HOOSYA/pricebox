@@ -8,7 +8,9 @@ import android.content.IntentFilter;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -25,12 +27,16 @@ public class MainActivity extends BridgeActivity {
 
     private static final String APK_MIME = "application/vnd.android.package-archive";
     private long apkDownload = -1;
+    /** Последняя ошибка загрузки — её читает страница «нет связи» (FlowerdashNative.lastError()) */
+    private volatile String lastError = "{}";
+    private long lastErrorAt = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         bridge.setWebViewClient(new Client());
+        bridge.getWebView().addJavascriptInterface(new NativeInfo(), "FlowerdashNative");
         bridge.getWebView().setDownloadListener(this::download);
         ContextCompat.registerReceiver(this, downloaded, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
             ContextCompat.RECEIVER_EXPORTED);
@@ -65,11 +71,42 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    /** Страницу ошибки открываем строго по её адресу: Capacitor отдаёт её из приложения, только если адрес совпадает
+     *  буква в букву. В 1.0.5 к адресу дописывались параметры — Capacitor не узнавал страницу, шёл за ней в сеть
+     *  на localhost, снова ошибка — и так по кругу (белый экран с адресом localhost). Причину отдаём через FlowerdashNative. */
     private void showError(WebView view, String kind, int code, Uri url) {
         String base = bridge.getErrorUrl();
         if (base == null) return;
-        view.loadUrl(base + "?kind=" + kind + "&code=" + code + "&url=" + Uri.encode(url.toString()));
+        String failed = url == null ? "" : url.toString();
+        long now = SystemClock.elapsedRealtime();
+        // не открылась сама страница ошибки (или ошибки сыплются подряд) — запасная страница прямо из памяти
+        if (failed.startsWith(base) || "localhost".equals(url == null ? null : url.getHost()) || now - lastErrorAt < 700) {
+            lastErrorAt = now;
+            view.loadDataWithBaseURL(null, FALLBACK, "text/html", "utf-8", null);
+            return;
+        }
+        lastErrorAt = now;
+        lastError = "{\"kind\":\"" + kind + "\",\"code\":" + code + ",\"url\":\"" + failed.replace("\\", "").replace("\"", "") + "\"}";
+        view.loadUrl(base);
     }
+
+    private class NativeInfo {
+        @JavascriptInterface
+        public String lastError() {  // читается один раз: в адресе может быть личная ссылка входа
+            String v = lastError;
+            lastError = "{}";
+            return v;
+        }
+    }
+
+    private static final String FALLBACK = "<!DOCTYPE html><html lang=ru><head><meta charset=utf-8>"
+        + "<meta name=viewport content='width=device-width,initial-scale=1'><style>body{margin:0;height:100vh;display:flex;"
+        + "flex-direction:column;align-items:center;justify-content:center;font-family:sans-serif;background:#FBF7F5;color:#2a1a1f;"
+        + "text-align:center;padding:24px;box-sizing:border-box}a{margin-top:20px;padding:14px 28px;border-radius:14px;"
+        + "background:#7A1230;color:#fff;text-decoration:none;font-weight:600}</style></head><body>"
+        + "<h2>Нет связи с сервером</h2><p>Проверьте интернет и нажмите «Повторить».</p>"
+        + "<a href='https://tsvetomania-opt.ru/?source=android'>Повторить</a>"
+        + "<script>setTimeout(function(){location.href='https://tsvetomania-opt.ru/?source=android'},15000)</script></body></html>";
 
     /** Скачивание из приложения: файл через системные загрузки, APK (обновление приложения) — сразу в установщик. */
     private void download(String url, String userAgent, String disposition, String mime, long length) {
