@@ -149,7 +149,7 @@ async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_htm
     title, body = compose(text_html, push, tenant.title)
     data = {"title": title, "body": body, "url": url or "/", "tag": key.split(":")[0] + ":" + str(customer_id)}
     sent = 0
-    web = [s for s in subs if not s.endpoint.startswith((fcm.PREFIX, apns.PREFIX))]
+    web = [s for s in subs if not s.endpoint.startswith((fcm.PREFIX, apns.PREFIX)) and push_host_ok(s.endpoint)]
     for mod in (fcm, apns):  # приложения Android (Firebase) и iPhone (Apple)
         native = [s for s in subs if s.endpoint.startswith(mod.PREFIX)]
         if not native:
@@ -220,6 +220,23 @@ class SubIn(BaseModel):
     user_agent: str | None = Field(default=None, max_length=300)
 
 
+# Серверы push браузеров (Chrome/Яндекс/Opera/Samsung — FCM, Firefox, Edge, Safari). На другие адреса сервер
+# не ходит: иначе подписка с адресом внутренней сети заставила бы сервер слать туда запросы (SSRF).
+PUSH_HOSTS = ("fcm.googleapis.com", "android.googleapis.com", ".push.services.mozilla.com", ".notify.windows.com",
+              ".push.apple.com", ".yandex.ru", ".yandex.net")  # Яндекс Браузер — на случай своего push-сервера
+
+
+def push_host_ok(endpoint: str) -> bool:
+    try:
+        u = urlsplit(endpoint)
+        port = u.port
+    except ValueError:
+        return False
+    host = (u.hostname or "").lower()
+    return u.scheme == "https" and port in (None, 443) and any(
+        host == h or (h.startswith(".") and host.endswith(h)) for h in PUSH_HOSTS)
+
+
 @router.get("/key")
 async def public_key(db: DB, tenant: CurrentTenant):
     _, pub = vapid(tenant)
@@ -231,7 +248,7 @@ async def public_key(db: DB, tenant: CurrentTenant):
 async def subscribe(body: SubIn, db: DB, tenant: CurrentTenant, customer: OptCustomer):
     if not customer:
         raise HTTPException(401, "Войдите, чтобы получать уведомления")
-    if not body.endpoint.startswith("https://"):
+    if not push_host_ok(body.endpoint):
         raise HTTPException(422, "Неверная подписка")
     try:
         if len(unb64u(body.p256dh)) != 65 or len(unb64u(body.auth)) != 16:

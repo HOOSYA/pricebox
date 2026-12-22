@@ -103,25 +103,25 @@ async def diag_kb(request: Request):
 _NET_BLOB: bytes | None = None
 
 
-@app.get("/api/diag/blob", dependencies=[rate_limit("diag-net", 120, 600)])
+@app.get("/api/diag/blob", dependencies=[rate_limit("diag-net", 40, 600)])  # проверка — 9 запросов
 async def diag_blob(kb: int = 16):
     """Случайные байты заданного размера (без сжатия и кэша)."""
     from fastapi.responses import Response
     global _NET_BLOB
     if _NET_BLOB is None:
-        _NET_BLOB = os.urandom(2048 * 1024)
-    n = max(1, min(kb, 2048)) * 1024
+        _NET_BLOB = os.urandom(1024 * 1024)
+    n = max(1, min(kb, 1024)) * 1024  # страница проверки берёт до 1 МБ; больше — лишь трафик для злоупотреблений
     return Response(_NET_BLOB[:n], media_type="application/octet-stream",
                     headers={"Cache-Control": "no-store", "Content-Encoding": "identity"})
 
 
-@app.post("/api/diag/sink", dependencies=[rate_limit("diag-net", 120, 600)])
+@app.post("/api/diag/sink", dependencies=[rate_limit("diag-net", 40, 600)])
 async def diag_sink(request: Request):
-    """Принять тело (до 4 МБ) и выбросить — проверка отправки фото."""
+    """Принять тело (до 2 МБ) и выбросить — проверка отправки фото."""
     got = 0
     async for chunk in request.stream():
         got += len(chunk)
-        if got > 4 * 1024 * 1024:
+        if got > 2 * 1024 * 1024:
             break
     return {"got": got}
 
@@ -136,7 +136,7 @@ async def diag_net(request: Request):
         return {"ok": False}
     if not isinstance(raw, dict):
         return {"ok": False}
-    raw["ip_hint"] = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip().rsplit(".", 1)[0] + ".x"
+    raw["ip_hint"] = (request.headers.get("x-real-ip") or "").rsplit(".", 1)[0] + ".x"  # X-Real-IP ставит nginx, X-Forwarded-For подделывается
     raw["ua"] = (request.headers.get("user-agent") or "")[:200]
     txt = _json.dumps(raw, ensure_ascii=False)[:8000]
     r = get_redis()
