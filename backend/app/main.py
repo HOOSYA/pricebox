@@ -38,7 +38,7 @@ from app.orders import delivery as delivery_api
 from app.chats import replies as chat_replies
 from app.notify import push as push_api
 from app.pricing import router as pricing_router
-from app.suppliers import crocus_api
+from app.suppliers import crocus_api, photos as supplier_photos
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
@@ -182,6 +182,7 @@ app.include_router(staff_router.invite_router)
 app.include_router(dev_users.router)
 app.include_router(dev_settings.router)
 app.include_router(crocus_api.router)
+app.include_router(supplier_photos.router)
 app.include_router(catalog_admin.router)
 app.include_router(setup_router.router)
 app.include_router(site_router.router)
