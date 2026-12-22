@@ -79,6 +79,9 @@ const progress = computed(() => {
   return s.n ? `Загружаю ${s.n} из ${s.of}: ${s.name || s.section}` : 'Загружаю…'
 })
 const extra = (it: Item) => Object.entries(it.attrs || {})
+const RUB_PER_EUR = 200 // примерный курс закупки
+const rub = (it: Item) => it.price != null && it.currency === 'EUR'
+  ? `${Math.round(it.price * RUB_PER_EUR).toLocaleString('ru-RU')} ₽` : ''
 // Floriday (CloudFront) отдаёт уменьшенную копию по ?width=: ~10 КБ вместо ~700 КБ.
 // Большие файлы с зарубежных CDN у российских операторов часто «замерзают» после ~16 КБ, мелкие проходят.
 const thumb = (u: string) => (/^https:\/\/image\.floriday\.io\//.test(u) && !u.includes('?') ? `${u}?width=200` : u)
@@ -147,10 +150,11 @@ const thumb = (u: string) => (/^https:\/\/image\.floriday\.io\//.test(u) && !u.i
               <template v-if="it.packs != null">{{ it.packs }} × {{ it.per_pack }}</template>
               <span v-if="it.stems != null" class="muted"> = {{ it.stems }} шт</span>
             </p>
-            <p class="shrink-0 font-bold tabular-nums">{{ it.price != null ? money(it.price, it.currency) : 'цена скрыта' }}</p>
+            <p class="shrink-0 font-bold tabular-nums">{{ it.price == null ? 'цена скрыта' : rub(it) ? `≈ ${rub(it)}` : money(it.price, it.currency) }}</p>
           </div>
           <p class="mt-1 truncate text-[11px] muted">{{ it.group || '—' }} · {{ it.section_name }}<template v-if="it.presale"> · предпродажа</template></p>
           <div v-if="open === it.section + it.id" class="mt-2 space-y-0.5 border-t border-wine-50 pt-2 text-xs dark:border-night-line" @click.stop>
+            <p v-if="it.price != null"><span class="muted">Цена у поставщика:</span> {{ money(it.price, it.currency) }}</p>
             <p v-for="t in it.price_tiers" :key="t.text">{{ t.text }}</p>
             <p v-for="[k, v] in extra(it)" :key="k" class="[overflow-wrap:anywhere]"><span class="muted">{{ k }}:</span> {{ v }}</p>
             <p class="muted">Код партии: {{ it.id }}</p>
