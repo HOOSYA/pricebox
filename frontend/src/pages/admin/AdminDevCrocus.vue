@@ -11,7 +11,7 @@ interface Item {
   id: string; name: string; name_en: string; photo: string | null; thumb?: string; group: string | null; section: string; section_name: string
   length_cm: number | null; weight_g: number | null; color?: string; grower?: string; country?: string; quality?: string
   packs: number | null; per_pack: number | null; stems: number | null; price: number | null; currency: string | null
-  price_tiers: Tier[]; presale: boolean; url: string; attrs: Record<string, string>
+  price_tiers: Tier[]; presale: boolean; lots?: string[]; url: string; attrs: Record<string, string>
 }
 interface Status { state: 'running' | 'done' | 'error'; section?: string | null; name?: string; n?: number; of?: number; error?: string; at: string }
 interface Resp {
@@ -157,7 +157,7 @@ const thumb = (u: string) => (/^https:\/\/image\.floriday\.io\//.test(u) && !u.i
             <p v-if="it.price != null"><span class="muted">Цена у поставщика:</span> {{ money(it.price, it.currency) }}</p>
             <p v-for="t in it.price_tiers" :key="t.text">{{ t.text }}</p>
             <p v-for="[k, v] in extra(it)" :key="k" class="[overflow-wrap:anywhere]"><span class="muted">{{ k }}:</span> {{ v }}</p>
-            <p class="muted">Код партии: {{ it.id }}</p>
+            <p class="muted">{{ it.lots && it.lots.length > 1 ? `Партий: ${it.lots.length} (${it.lots.join(', ')})` : `Код партии: ${it.id}` }}</p>
             <a :href="it.url" target="_blank" rel="noopener" class="font-medium text-wine-700 dark:text-wine-200">Открыть у Crocus</a>
           </div>
         </div>

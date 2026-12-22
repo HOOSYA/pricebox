@@ -67,3 +67,22 @@ def test_numbers():
     assert c.parse_number("€ 1.234,50") == 1234.5
     assert c.parse_number("-,--") is None
     assert c.parse_int("60 cm") == 60
+
+
+def test_categorize_and_merge():
+    from app.suppliers.catalog import categorize, normalize
+    base = {"id": "1", "name": "Ge Gb Cannonball", "name_en": "Gerbera Large Flowered", "group": "Эустома",
+            "packs": 2, "stems": 100, "price": 0.3, "section": "BLDOZ_/BLDOZ", "url": "u1"}
+    assert categorize(base) == "Гербера"  # группа сайта съехала — категория по роду
+    assert categorize({"name": "R Tr Baby", "name_en": "Rosa Spray Other"}) == "Роза кустовая"
+    assert categorize({"name": "R Gr Thriller", "name_en": "Rosa Large Flowered"}) == "Роза"
+    assert categorize({"name": "Chr S Bowie", "name_en": "Chrysanthemum Indicum Grp"}) == "Хризантема сантини"
+    assert categorize({"name": "Hoya Callistophylla Kal16", "name_en": "Hoya Callistophylla Kal16"}) is None
+    assert categorize({"name": "Anth. Famous Red P24.", "name_en": "Anth. Famous Red P24."}) is None
+    assert categorize({"name": "Kerstbal Op Stok", "name_en": "Christmas Ball Stick H%"}) is None
+    lot2 = {**base, "id": "2", "url": "u2", "packs": 3, "stems": 150, "group": "Гербера"}
+    other = {**base, "id": "3", "url": "u3", "price": 0.31}  # другая цена — не склеиваем
+    out = normalize([base, lot2, other, dict(base)])
+    assert len(out) == 2
+    assert out[0]["lots"] == ["1", "2"] and out[0]["packs"] == 5 and out[0]["stems"] == 250
+    assert out[0]["group"] == "Гербера" and out[0]["group_site"] == "Эустома"

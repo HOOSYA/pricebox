@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.core.deps import DevStaff, get_redis
 from app.core.security import utcnow
 from app.suppliers import photos
+from app.suppliers.catalog import normalize
 from app.suppliers.crocus import CrocusClient, CrocusError
 
 log = logging.getLogger("supplier.crocus")
@@ -33,7 +34,7 @@ LOCK_TTL = 15 * 60
 PAGE_MAX = 200
 
 _tasks: set[asyncio.Task] = set()
-_memo: dict = {"fetched_at": None, "items": []}
+_memo: dict = {"fetched_at": None, "items": [], "stats": None}
 
 
 def stats_of(items: list[dict]) -> dict:
@@ -121,13 +122,16 @@ async def start_refresh() -> bool:
 
 async def _load_items(meta: dict | None) -> list[dict]:
     if not meta:
-        _memo.update(fetched_at=None, items=[])  # кэш истёк — не держим каталог в памяти API
+        _memo.update(fetched_at=None, items=[], stats=None)  # кэш истёк — не держим каталог в памяти API
         return []
     if _memo["fetched_at"] == meta.get("fetched_at"):
         return _memo["items"]
     raw = await get_redis().get(K_ITEMS)
-    items = json.loads(raw) if raw else []
-    _memo.update(fetched_at=meta.get("fetched_at"), items=items)
+    raw_items = json.loads(raw) if raw else []
+    items = await asyncio.to_thread(normalize, raw_items)  # своя категория, без горшечных и декора, партии склеены
+    st = stats_of(items)
+    st["raw_count"] = len(raw_items)
+    _memo.update(fetched_at=meta.get("fetched_at"), items=items, stats=st)
     return items
 
 
@@ -164,7 +168,7 @@ async def catalog(staff: DevStaff, refresh: int = Query(0, ge=0, le=1), q: str =
     return {
         "fetched_at": meta and meta["fetched_at"],
         "meta": meta and {k: v for k, v in meta.items() if k != "stats"},
-        "stats": meta and meta["stats"],
+        "stats": meta and (_memo["stats"] or meta["stats"]),
         "refreshing": running, "started": started, "status": status,
         "total": len(found), "offset": offset,
         "items": page,
