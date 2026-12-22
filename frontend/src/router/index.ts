@@ -55,6 +55,8 @@ export const router = createRouter({
         { path: 'users', component: lazy(() => import('@/pages/admin/AdminUsers.vue')), meta: { admin: true } },
         { path: 'mailing', component: lazy(() => import('@/pages/admin/AdminMailing.vue')), meta: { admin: true } },
         { path: 'settings', component: lazy(() => import('@/pages/admin/AdminSettings.vue')), meta: { admin: true } },
+        // только роль «Разработчик» (проверка — на странице и на сервере)
+        { path: 'dev/crocus', component: lazy(() => import('@/pages/admin/AdminDevCrocus.vue')), meta: { admin: true, dev: true } },
       ],
     },
     { path: '/:pathMatch(.*)*', component: lazy(() => import('@/pages/NotFound.vue')) },

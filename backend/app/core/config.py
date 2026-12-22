@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     # webhook — Telegram присылает сообщения на https://<домен>/api/telegram/webhook
     telegram_mode: str = "polling"
 
+    # Каталог поставщика Crocus (страница разработчика /admin/dev/crocus). Без входа видно почти всё; если нужен
+    # аккаунт владельца — сюда заголовок Cookie его вошедшей сессии crocusshop (вход клиент сам не делает).
+    crocus_cookie: str = ""
+    crocus_proxy: str = ""  # HTTP(S)/SOCKS-прокси, если сайт поставщика недоступен с сервера
+
     # VK ID (OAuth 2.1 + PKCE): ID приложения и сервисный ключ из кабинета id.vk.ru.
     # Значения по умолчанию — их можно переопределить в админке (Настройки → Вход), там они хранятся зашифрованными.
     vk_client_id: str = ""

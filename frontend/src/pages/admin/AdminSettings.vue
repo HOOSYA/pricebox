@@ -27,7 +27,7 @@ interface Integr {
 }
 interface Recip { chat_id: string; name: string }
 
-type Sec = 'account' | 'company' | 'site' | 'modules' | 'bot_texts' | 'ordering' | 'telegram' | 'staff' | 'dev' | 'login' | 'access' | 'perms' | 'backups'
+type Sec = 'account' | 'company' | 'site' | 'modules' | 'bot_texts' | 'ordering' | 'telegram' | 'staff' | 'dev' | 'login' | 'access' | 'perms' | 'backups' | 'crocus'
 const route = useRoute()
 const router = useRouter()
 const me = ref<Staff | null>(null)
@@ -180,7 +180,7 @@ onMounted(async () => {
   await Promise.all([isDev.value ? loadInteg().catch(() => {}) : null, isDev.value ? loadAccess().catch(() => {}) : null, loadRecips().catch(() => {}), loadStaff().catch(() => {}),
     loadNotify().catch(() => {}), loadOrdering().catch(() => {})])
 })
-interface Item { k: Sec; l: string; d: string; icon: string; dot?: string }
+interface Item { k: Sec; l: string; d: string; icon: string; dot?: string; to?: string }
 /** точка у «Подключений»: красная — не работает, жёлтая — работает не идеально */
 const dotIntegr = computed(() => {
   const i = integ.value
@@ -210,6 +210,7 @@ const GROUPS = computed(() => [
     { k: 'login', l: 'Вход и регистрация', d: 'Способы входа', icon: 'logout' },
     { k: 'access', l: 'Доступ клиентов', d: 'Подтверждение и одобрение', icon: 'check' },
     { k: 'perms', l: 'Права ролей', d: 'Что доступно каждой роли', icon: 'settings' },
+    { k: 'crocus', l: 'Каталог Crocus', d: 'Срезка поставщика — тест', icon: 'flower', to: '/admin/dev/crocus' },
   ] }] : []),
 ].filter((g) => g.items.length) as { title: string; items: Item[] }[])
 const ALL = computed(() => GROUPS.value.flatMap((g) => g.items))
@@ -218,6 +219,8 @@ const picked = computed(() => ALL.value.some((x) => x.k === route.query.s))
 const tab = computed<Sec>(() => (picked.value ? route.query.s : 'account') as Sec)
 const cur = computed(() => ALL.value.find((x) => x.k === tab.value) ?? ALL.value[0])
 function open(k: Sec) {
+  const link = ALL.value.find((x) => x.k === k)?.to
+  if (link) { router.push(link); return }
   const to = { query: { ...route.query, s: k } }
   if (picked.value) router.replace(to); else router.push(to)
   window.scrollTo({ top: 0 })
