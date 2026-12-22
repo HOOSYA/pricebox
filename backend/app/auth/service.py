@@ -14,7 +14,7 @@ import json
 import secrets
 
 from fastapi import HTTPException, Request
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -177,7 +177,12 @@ async def attach(db: AsyncSession, tenant: Tenant, customer: Customer, provider:
                  verified: bool = True) -> Customer:
     """Привязать способ входа к аккаунту. Если он был у другого аккаунта — объединить. Возвращает итоговый аккаунт."""
     ident = await find_identity(db, tenant, provider, uid)
-    if ident and ident.customer_id != customer.id:
+    if ident and ident.customer_id != customer.id and verified and not ident.verified_at:
+        # Чужая неподтверждённая почта (регистрация без подтверждения): владение ею ничем не доказано —
+        # не объединяем, а забираем вход себе без пароля. Иначе зарегистрировавший чужую почту получил бы аккаунт владельца.
+        ident.customer_id, ident.secret_hash = customer.id, None
+        await db.flush()
+    elif ident and ident.customer_id != customer.id:
         other = await db.get(Customer, ident.customer_id)
         keep, drop = await pick_keep(db, customer, other)
         customer = await merge_customers(db, keep, drop)
@@ -193,6 +198,21 @@ async def attach(db: AsyncSession, tenant: Tenant, customer: Customer, provider:
     customer.last_seen_at = utcnow()
     await db.flush()
     return customer
+
+
+async def claim_email(db: AsyncSession, ident: AuthIdentity) -> None:
+    """Владение почтой доказано ссылкой из письма. Если вход был не подтверждён, пароль к нему мог задать кто угодно
+    (регистрация чужой почты заранее) — пароль и сессии аккаунта сбрасываются, пароль задаётся заново в профиле."""
+    if ident.verified_at:
+        return
+    if ident.secret_hash:
+        ident.secret_hash = None
+        await revoke_sessions(db, ident.customer_id)
+    ident.verified_at = utcnow()
+
+
+async def revoke_sessions(db: AsyncSession, customer_id: int) -> None:
+    await db.execute(delete(Session).where(Session.subject_type == "customer", Session.subject_id == customer_id))
 
 
 def _clean(profile: dict) -> dict:

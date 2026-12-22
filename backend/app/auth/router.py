@@ -20,8 +20,8 @@ from sqlalchemy import func, or_, select
 
 from app.notify import email_tpl
 from app.auth.service import (
-    PROVIDER_FIELD, attach, complete, find_identity, identities_of, issue_session, new_customer, require_configured,
-    take_ticket,
+    PROVIDER_FIELD, attach, claim_email, complete, find_identity, identities_of, issue_session, new_customer,
+    require_configured, revoke_sessions, take_ticket,
 )
 from app.core import integrations
 from app.core.config import settings
@@ -523,6 +523,7 @@ async def email_reset(body: ResetIn, request: Request, db: DB, tenant: CurrentTe
     ident.secret_hash = hash_password(body.password)
     ident.verified_at = ident.verified_at or utcnow()
     customer = await db.get(Customer, ident.customer_id)
+    await revoke_sessions(db, customer.id)  # новый пароль — выходим на всех устройствах (кроме этого входа)
     return await _finish(db, request, tenant, customer)
 
 
@@ -559,7 +560,7 @@ async def email_magic_consume(body: TokenIn, request: Request, db: DB, tenant: C
     email = t.email
     ident = await _email_ident(db, tenant, email)
     if ident:
-        ident.verified_at = ident.verified_at or utcnow()
+        await claim_email(db, ident)
         return await _finish(db, request, tenant, await db.get(Customer, ident.customer_id))
     c = await customer_by_email(db, tenant, email)  # владение почтой доказано — привязываем к её аккаунту
     if c:

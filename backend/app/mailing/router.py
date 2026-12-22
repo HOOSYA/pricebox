@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
 
-from app.auth.service import attach, find_identity
+from app.auth.service import attach, claim_email, find_identity
 from app.core.audit import audit
 from app.core.deps import DB, CurrentStaff, CurrentTenant, OptCustomer, rate_limit
 from app.core.queue import enqueue
@@ -326,7 +326,7 @@ async def enter(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant, 
     ident = await find_identity(db, tenant, "email", email)
     if ident:
         c = await db.get(Customer, ident.customer_id)
-        ident.verified_at = ident.verified_at or utcnow()
+        await claim_email(db, ident)
     else:
         c = await customer_by_email(db, tenant, email)
         if not c:

@@ -506,6 +506,16 @@ async def _customer(db, tenant, cid: int, staff: StaffUser | None = None) -> Cus
     return c
 
 
+async def _guard_staff_account(db, staff: StaffUser, c: Customer) -> None:
+    """Аккаунт сайта сотрудника: менять вход (почту, пароль), объединять и удалять — только старшему по роли.
+    Иначе через вход этим аккаунтом и кнопку «Управление» можно получить чужую, более высокую роль."""
+    from app.auth.staff_link import staff_for_customer
+
+    u = await staff_for_customer(db, c, link=False)
+    if u and u.id != staff.id and staff.role != "developer" and team.RANK.get(staff.role, 9) >= team.RANK.get(u.role, 9):
+        raise HTTPException(403, "Это аккаунт сотрудника — менять его может только старший по роли")
+
+
 async def _customer_detail(db, tenant, c: Customer) -> dict:
     await db.refresh(c)
     ids = (await db.execute(select(AuthIdentity).where(AuthIdentity.customer_id == c.id))).scalars().all()
@@ -599,6 +609,8 @@ class CustomerPatch(BaseModel):
 @router.patch("/customers/{cid}")
 async def patch_customer(cid: int, body: CustomerPatch, request: Request, db: DB, tenant: CurrentTenant, staff: SalesStaff):
     c = await _customer(db, tenant, cid, staff)
+    if body.email is not None and body.email.strip().lower() != (c.email or ""):
+        await _guard_staff_account(db, staff, c)  # по почте аккаунта входят ссылкой из письма
     if body.name is not None:
         c.name = body.name.strip()
     if body.phone is not None:
@@ -802,6 +814,7 @@ async def reset_customer_password(cid: int, request: Request, db: DB, tenant: Cu
     from app.core.security import hash_password
 
     c = await _customer(db, tenant, cid, staff)
+    await _guard_staff_account(db, staff, c)
     ident = (await db.execute(select(AuthIdentity).where(
         AuthIdentity.customer_id == c.id, AuthIdentity.provider == "email"))).scalars().first()
     if not ident:
@@ -855,6 +868,7 @@ async def delete_customer(cid: int, request: Request, db: DB, tenant: CurrentTen
                           with_orders: bool = False):
     """Удаляет клиента со способами входа, сессиями и заметками. Если есть заказы — только с with_orders=true."""
     c = await _customer(db, tenant, cid, staff)
+    await _guard_staff_account(db, staff, c)
     ids = list((await db.execute(select(Order.id).where(Order.tenant_id == tenant.id, Order.customer_id == c.id))).scalars())
     if ids and not with_orders:
         raise HTTPException(409, {"code": "has_orders", "orders": len(ids),
@@ -929,6 +943,8 @@ async def merge_customer(cid: int, body: MergeIn, request: Request, db: DB, tena
         raise HTTPException(422, "Это тот же клиент")
     keep = await _customer(db, tenant, cid, staff)
     drop = await _customer(db, tenant, body.other_id, staff)
+    await _guard_staff_account(db, staff, keep)  # способы входа другого аккаунта открыли бы этот
+    await _guard_staff_account(db, staff, drop)
     info = {"merged_id": drop.id, "name": drop.name, "email": drop.email, "phone": drop.phone}
     await merge_customers(db, keep, drop)
     await audit(db, tenant.id, staff.id, "customer.merge", "customer", keep.id, info, request)
