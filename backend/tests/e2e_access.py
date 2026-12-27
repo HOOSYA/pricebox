@@ -77,6 +77,13 @@ async def setup():
 
 async def main():
     queue.enqueue = fake_enqueue
+    # Письма в тесте только ставятся в подменённую очередь, но код отправляет их, лишь если почта настроена.
+    # На стенде SMTP пустой — подставляем адрес-заглушку (только в этом процессе, соединений нет).
+    from app.core import integrations
+    from app.core.config import settings
+    if not settings.smtp_host:
+        settings.smtp_host = "smtp.e2e.invalid"
+    integrations.invalidate()
     for k in await get_redis().keys("rl:*"):
         await get_redis().delete(k)
     tid, ids, pid = await setup()

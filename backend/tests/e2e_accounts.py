@@ -149,6 +149,9 @@ async def main():
     settings.default_tenant = SLUG  # только в этом процессе
     queue.enqueue = fake_enqueue
     httpx.AsyncClient = fake_client
+    # Письма только ставятся в подменённую очередь; без SMTP (стенд) код их не шлёт — заглушка адреса сервера.
+    real_smtp = settings.smtp_host
+    settings.smtp_host = settings.smtp_host or "smtp.e2e.invalid"
     integrations.invalidate()
     r = get_redis()
     for k in await r.keys("rl:*"):
@@ -349,6 +352,7 @@ async def main():
     finally:
         await teardown()
         settings.default_tenant = real_default
+        settings.smtp_host = real_smtp
         integrations.invalidate()
     print("\nИТОГ:", "OK" if ok else "ЕСТЬ ОШИБКИ")
     sys.exit(0 if ok else 1)
