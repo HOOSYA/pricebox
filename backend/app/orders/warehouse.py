@@ -39,10 +39,28 @@ def _need(it) -> tuple[int, int | None, str, str | None]:
     return it.qty, it.pack_qty, it.title, it.image_key
 
 
+_HANDLED = ("missing", "quality", "missort")
+
+
 def _progress(o: Order) -> dict:
     live = [it for it in o.items if _live(it)]
-    done = sum(1 for it in live if (it.picked or 0) >= _need(it)[0] or it.wh_mark)
+    # отмечено: взято полностью, есть отметка склада или менеджер уже сообщил клиенту о проблеме с позицией
+    done = sum(1 for it in live if (it.picked or 0) >= _need(it)[0] or it.wh_mark or it.status in _HANDLED)
     return {"total": len(live), "done": done, "marks": sum(1 for it in live if it.wh_mark)}
+
+
+def resync(o: Order) -> None:
+    """Состав заказа изменился после сборки (добавили позицию, увеличили количество, клиент принял замену):
+    «Собран» кладовщика уже неправда — заказ возвращается в сборку, на стене видно, что добрать."""
+    if o.wh_state == "picked":
+        pr = _progress(o)
+        if pr["done"] < pr["total"]:
+            o.wh_state, o.wh_done_at = "picking", None
+
+
+def reset_item(it) -> None:
+    """Товар позиции сменился (замена принята или откачена): прежние «взял» и отметка склада к нему не относятся."""
+    it.picked, it.wh_mark, it.wh_note, it.wh_qty = None, None, None, None
 
 
 async def _names(db, tenant_id: int) -> dict[int, str]:

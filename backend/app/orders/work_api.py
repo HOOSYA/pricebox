@@ -41,6 +41,8 @@ async def mark_item(oid: int, iid: int, body: MarkIn, request: Request, db: DB, 
         raise HTTPException(403, "Недостаточно прав")
     o = await _order(db, tenant, oid, lock=True, staff=staff)
     it = items.find_item(o, iid)
+    if (it.status, it.status_note) == (body.status, (body.note or "").strip() or None):
+        return await _detail(db, tenant, o, staff)  # повторное нажатие: без второго уведомления клиенту и в чат
     items.mark(db, o, it, body.status, body.note, staff, tenant)
     await audit(db, tenant.id, staff.id, "order.item_status", "order", o.id, {"item": iid, "status": body.status}, request)
     await _after(db, o, "items", f"item:{iid}:{body.status}:{int(service.utcnow().timestamp())}")

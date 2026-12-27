@@ -186,7 +186,13 @@ def _hm(s: str) -> time:
 def _open_by_schedule(w: dict, now: datetime) -> bool:
     if not w["schedule"]:
         return True
-    return now.weekday() in w["days"] and _hm(w["from"]) <= now.time() <= _hm(w["until"])
+    f, u = _hm(w["from"]), _hm(w["until"])
+    t = now.time().replace(second=0, microsecond=0)  # «до 23:59» — включая всю 23:59-ю минуту
+    wd = now.weekday()
+    if f <= u:
+        return wd in w["days"] and f <= t <= u
+    # Ночное окно «с 20:00 до 06:00»: начинается в отмеченный день и заканчивается утром следующего
+    return (wd in w["days"] and t >= f) or ((wd - 1) % 7 in w["days"] and t <= u)
 
 
 def _next_open(w: dict, now: datetime) -> datetime | None:

@@ -4,7 +4,7 @@
 что клиент видел актуальные цены. Сумма заказа считается по текущей опубликованной версии прайса.
 """
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import HTTPException
@@ -190,7 +190,7 @@ async def next_number(db: AsyncSession, tenant: Tenant) -> int:
 def validate_desired_date(d: date | None) -> None:
     if d is None:
         return
-    today = utcnow().date()
+    today = datetime.now(team.TZ).date()  # «сегодня» магазина (Москва), а не UTC: с 00:00 до 03:00 они расходятся
     if d < today:
         raise HTTPException(422, "Желаемая дата не может быть в прошлом")
     if d > today + timedelta(days=90):
@@ -410,11 +410,14 @@ def order_out(o: Order, *, telegram: dict | None = None, full: bool = True) -> d
 
 
 async def history_out(db: AsyncSession, order_id: int) -> tuple[list[dict], list[dict]]:
-    staff = {s.id: s.name or s.email for s in (await db.execute(select(StaffUser))).scalars()}
     hist = (await db.execute(select(OrderStatusHistory).where(OrderStatusHistory.order_id == order_id)
                              .order_by(OrderStatusHistory.id))).scalars().all()
     notes = (await db.execute(select(OrderNote).where(OrderNote.order_id == order_id)
                               .order_by(OrderNote.id))).scalars().all()
+    # только авторы этих записей — а не все сотрудники всех магазинов
+    ids = {x.staff_user_id for x in (*hist, *notes) if x.staff_user_id}
+    staff = {s.id: s.name or s.email for s in (await db.execute(
+        select(StaffUser).where(StaffUser.id.in_(ids)))).scalars()} if ids else {}
     return (
         [{"from": h.from_status, "to": h.to_status, "at": h.created_at, "source": h.source, "comment": h.comment,
           "by": staff.get(h.staff_user_id)} for h in hist],

@@ -146,7 +146,12 @@ async def my_order(oid: int, db: DB, tenant: CurrentTenant, customer: CurrentCus
 
 @router.post("/orders/{oid}/cancel")
 async def cancel_my_order(oid: int, db: DB, tenant: CurrentTenant, customer: CurrentCustomer):
-    o = await _mine(db, customer, oid)
+    # Блокируем строку: менеджер может принять заказ в ту же секунду — иначе отмена «перезапишет» принятый заказ
+    o = (await db.execute(select(Order).where(Order.id == oid).with_for_update())).scalar_one_or_none()
+    if not o or o.customer_id != customer.id:
+        raise HTTPException(404, "Заказ не найден")
+    if o.status == "cancelled":  # повторное нажатие — заказ уже отменён
+        return service.client_view(service.order_out(o), tenant)
     if o.status != "new":
         raise HTTPException(409, "Заказ уже в работе у менеджера — для отмены свяжитесь с ним")
     await service.set_status(db, o, "cancelled", staff=None, source="customer", comment="Отменён клиентом")
