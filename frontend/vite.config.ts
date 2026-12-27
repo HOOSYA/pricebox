@@ -8,8 +8,9 @@ export default defineConfig({
   plugins: [
     vue(),
     VitePWA({
-      registerType: 'autoUpdate',
-      injectRegister: false, // регистрация в main.ts — с проверкой обновлений
+      // Регистрация своя (composables/appUpdate.ts): воркер обновляется сразу, а страница перезагружается,
+      // только когда не потеряет ввод. Клиент плагина (virtual:pwa-register) не используем — он перезагружал всегда.
+      injectRegister: false,
       includeAssets: ['icon.svg'],
       manifest: false, // название и цвет компании — /api/public/manifest
       workbox: {

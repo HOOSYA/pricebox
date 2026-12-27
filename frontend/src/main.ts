@@ -11,20 +11,14 @@ import { useAuth } from './stores/auth'
 import { isChunkError, reloadOnce } from './router/lazy'
 import { noteNet } from './composables/network'
 import './styles/main.css'
-import { registerSW } from 'virtual:pwa-register'
+import { installAppUpdate } from './composables/appUpdate'
+import { hasUnsavedInput, installUnsavedTracker } from './composables/unsaved'
+import { tokens } from './api/client'
 
-// Обновление приложения: новый service worker активируется сразу и страница перезагружается.
-// Проверяем раз в минуту и при возврате в приложение (Telegram держит Mini App открытым часами).
-const updateSW = registerSW({
-  immediate: true,
-  onRegisteredSW(_url, reg) {
-    if (!reg) return
-    const check = () => { if (navigator.onLine) reg.update().catch(() => {}) }
-    setInterval(check, 60_000)
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check() })
-  },
-})
-void updateSW
+// Обновление приложения: новый service worker включается сразу, а страница перезагружается,
+// только когда это не потеряет ввод (см. composables/appUpdate)
+installUnsavedTracker(router)
+installAppUpdate(router)
 installKeyboard()
 
 // После выкладки старые файлы страниц удаляются: открытая страница (или старый index.html) просит файл,
@@ -58,6 +52,14 @@ router.isReady().then(() => {
   if (!broken && document.getElementById('app')?.childElementCount) window.__bootReady?.()
 }, () => {})
 initNative(router)
+
+// Сессия управления истекла, и войти заново через аккаунт сайта не вышло — на страницу входа (с возвратом сюда).
+// Если на странице несохранённый ввод — не уводим: следующий переход по разделам управления сам попросит войти.
+window.addEventListener('staff-expired', () => {
+  const r = router.currentRoute.value
+  if (r.path.startsWith('/admin') && r.path !== '/admin/login' && !hasUnsavedInput() && !tokens.staff)
+    router.replace({ path: '/admin/login', query: { next: r.fullPath } })
+})
 
 waitForTelegram().then(() => {
   initTheme()

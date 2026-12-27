@@ -32,11 +32,6 @@ export const router = createRouter({
     { path: '/admin/login', component: lazy(() => import('@/pages/admin/AdminLogin.vue')), meta: { admin: true } },
     {
       path: '/admin', component: lazy(() => import('@/pages/admin/AdminLayout.vue')), meta: { admin: true },
-      beforeEnter: async (to) => {
-        if (tokens.staff) return true
-        const { switchToAdmin } = await import('@/api/admin')
-        return (await switchToAdmin()) ? true : { path: '/admin/login', query: { next: to.fullPath } }
-      },
       children: [
         { path: '', component: lazy(() => import('@/pages/admin/AdminHome.vue')), meta: { admin: true } },
         { path: 'prices', component: lazy(() => import('@/pages/admin/AdminPrices.vue')), meta: { admin: true } },
@@ -57,8 +52,18 @@ export const router = createRouter({
         { path: 'settings', component: lazy(() => import('@/pages/admin/AdminSettings.vue')), meta: { admin: true } },
         // только роль «Разработчик» (проверка — на странице и на сервере)
         { path: 'dev/crocus', component: lazy(() => import('@/pages/admin/AdminDevCrocus.vue')), meta: { admin: true, dev: true } },
+        // неизвестный адрес внутри управления — «нет страницы» в оформлении управления, а не магазина
+        { path: ':pathMatch(.*)*', component: lazy(() => import('@/pages/NotFound.vue')), meta: { admin: true } },
       ],
     },
     { path: '/:pathMatch(.*)*', component: lazy(() => import('@/pages/NotFound.vue')) },
   ],
+})
+
+// Разделы управления без сессии сотрудника: входим по аккаунту сайта, иначе — страница входа с возвратом.
+// Проверка на каждом переходе (а не только при входе в /admin): сессия могла истечь, пока работали в управлении.
+router.beforeEach(async (to) => {
+  if (!/^\/admin(\/|$)/.test(to.path) || to.path === '/admin/login' || tokens.staff) return true
+  const { switchToAdmin } = await import('@/api/admin')
+  return (await switchToAdmin()) ? true : { path: '/admin/login', query: { next: to.fullPath } }
 })

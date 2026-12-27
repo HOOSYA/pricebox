@@ -24,8 +24,13 @@ document.addEventListener('contextmenu', (e) => {
   if (!isAdmin.value && t && (t.tagName === 'IMG' || t.closest('.no-save'))) e.preventDefault()
 })
 
-// Кнопка «Назад» Telegram на внутренних страницах Mini App
-const back = () => router.back()
+// Кнопка «Назад» Telegram на внутренних страницах Mini App. Открыли сразу внутреннюю страницу (кнопка бота
+// «Мой заказ», ссылка из уведомления) — истории нет, router.back() ничего не делал, кнопка «не работала»: идём на главную.
+const back = () => {
+  const st = window.history.state as { back?: string | null } | null
+  if (st?.back) router.back()
+  else router.replace(route.path.startsWith('/admin') ? '/admin' : '/')
+}
 watch(() => route.path, (p) => {
   const b = tg()?.BackButton
   if (!b) return
