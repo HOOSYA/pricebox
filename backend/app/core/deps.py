@@ -130,6 +130,32 @@ OwnerStaff = Annotated[StaffUser, Depends(require_role("owner"))]
 DevStaff = Annotated[StaffUser, Depends(require_role("developer"))]
 
 
+async def hit(key: str, limit: int, window_s: int, message: str = "Слишком много попыток, попробуйте позже") -> None:
+    """Счётчик по произвольному ключу (например, по email): защищает от перебора с многих IP и от
+    засыпания одного адреса письмами. В ключе не должно быть секретов — он виден в Redis."""
+    import hashlib
+
+    r = get_redis()
+    k = "rl:k:" + hashlib.sha256(key.encode()).hexdigest()[:32]
+    n = await r.incr(k)
+    if n == 1:
+        await r.expire(k, window_s)
+    if n > limit:
+        raise HTTPException(429, message)
+
+
+async def hits(key: str) -> int:
+    import hashlib
+
+    return int(await get_redis().get("rl:k:" + hashlib.sha256(key.encode()).hexdigest()[:32]) or 0)
+
+
+async def clear_hits(key: str) -> None:
+    import hashlib
+
+    await get_redis().delete("rl:k:" + hashlib.sha256(key.encode()).hexdigest()[:32])
+
+
 def rate_limit(key: str, limit: int, window_s: int):
     """Ограничение частоты запросов по IP (фиксированное окно в Redis)."""
 

@@ -2,9 +2,9 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 
-from app.auth.service import issue_session
+from app.auth.service import bearer, issue_session, revoke_all
 from app.core.audit import audit
-from app.core.deps import DB, CurrentStaff, CurrentTenant, rate_limit
+from app.core.deps import DB, CurrentStaff, CurrentTenant, clear_hits, hit, hits, rate_limit
 from app.core.security import utcnow, verify_password
 from app.models import StaffUser
 
@@ -26,13 +26,18 @@ async def staff_login(body: StaffLoginIn, request: Request, db: DB, tenant: Curr
 
     if not settings.staff_password_login:
         raise HTTPException(403, "Вход по паролю отключён — войдите на сайте своим аккаунтом (Telegram, VK, email)")
+    fails = f"staff-login-fail:{tenant.id}:{body.email.lower()}"
+    if await hits(fails) >= 10:  # перебор пароля сотрудника с многих IP
+        raise HTTPException(429, "Слишком много неверных паролей — подождите 15 минут")
     u = (await db.execute(select(StaffUser).where(
         StaffUser.tenant_id == tenant.id, StaffUser.email == body.email.lower(),
     ))).scalar_one_or_none()
     if not u or not u.is_active or not verify_password(u.password_hash, body.password):
+        await hit(fails, 11, 900)
         await audit(db, tenant.id, None, "staff.login_failed", data={"email": body.email.lower()}, request=request)
         await db.commit()
         raise HTTPException(401, "Неверный email или пароль")
+    await clear_hits(fails)
     u.last_login_at = utcnow()
     token = await issue_session(db, request, tenant, "staff", u.id)
     await audit(db, tenant.id, u.id, "staff.login", request=request)
@@ -124,6 +129,8 @@ async def update_account(body: MeIn, request: Request, db: DB, tenant: CurrentTe
             user.telegram_id = None
     if body.new_password:
         user.password_hash = hash_password(body.new_password)
+        # сменили пароль — остальные сессии админки закрываются (текущая остаётся)
+        await revoke_all(db, tenant.id, "staff", user.id, keep_token=bearer(request))
     await audit(db, tenant.id, user.id, "staff.account", "staff", user.id,
                 {"email": body.email is not None, "password": bool(body.new_password)}, request)
     await db.commit()
@@ -196,6 +203,9 @@ async def patch_staff(sid: int, body: StaffPatch, request: Request, db: DB, tena
         u.telegram_id = _tg_id(body.telegram_id)
     if body.password:
         u.password_hash = hash_password(body.password)
+    if body.password or body.is_active is False:
+        # новый пароль или отключение — старые сессии не действуют (свою текущую не закрываем)
+        await revoke_all(db, tenant.id, "staff", u.id, keep_token=bearer(request) if u.id == user.id else None)
     await audit(db, tenant.id, user.id, "staff.edit", "staff", u.id,
                 body.model_dump(exclude_none=True, exclude={"password"}) | {"password": bool(body.password)}, request)
     await db.commit()
