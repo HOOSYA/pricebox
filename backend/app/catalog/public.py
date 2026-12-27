@@ -272,10 +272,13 @@ async def list_products(db, tenant, customer, pool: Pool, *, q=None, category=No
     if category:
         sub = tree.subtree(category)
         conds.append(Product.id.in_(select(ProductCategory.product_id).where(ProductCategory.category_id.in_(sub))))
+    # Цена за единицу; у позиции только с ценой упаковки (без разбанчовки) — цена упаковки.
+    # Раньше такие позиции выпадали из фильтра по цене и всегда оказывались в конце сортировки.
+    unit_price = func.coalesce(PI.price_per_stem, PI.price_per_pack)
     if price_min is not None:
-        conds.append(PI.price_per_stem >= Decimal(str(price_min)))
+        conds.append(unit_price >= Decimal(str(price_min)))
     if price_max is not None:
-        conds.append(PI.price_per_stem <= Decimal(str(price_max)))
+        conds.append(unit_price <= Decimal(str(price_max)))
     if length:
         conds.append(Product.stem_length_cm.in_(length))
     if color:
@@ -293,8 +296,8 @@ async def list_products(db, tenant, customer, pool: Pool, *, q=None, category=No
         conds.append(and_(PI.prev_price.is_not(None), PI.prev_price > cur))
 
     order = {
-        "price_asc": [PI.price_per_stem.asc().nulls_last(), Product.title],
-        "price_desc": [PI.price_per_stem.desc().nulls_last(), Product.title],
+        "price_asc": [unit_price.asc().nulls_last(), Product.title],
+        "price_desc": [unit_price.desc().nulls_last(), Product.title],
         "name": [Product.title],
         "new": [],
     }[sort]
@@ -345,12 +348,12 @@ async def products(
     tenant: CurrentTenant,
     q: str | None = Query(None, max_length=100),
     category: int | None = None,
-    price_min: float | None = None,
-    price_max: float | None = None,
-    length: list[int] = Query(default=[]),
-    color: list[str] = Query(default=[]),
-    country: list[str] = Query(default=[]),
-    unit: list[str] = Query(default=[]),
+    price_min: float | None = Query(None, ge=0, le=100_000_000),
+    price_max: float | None = Query(None, ge=0, le=100_000_000),
+    length: list[int] = Query(default=[], max_length=50),
+    color: list[str] = Query(default=[], max_length=50),
+    country: list[str] = Query(default=[], max_length=50),
+    unit: list[str] = Query(default=[], max_length=10),
     sort: SortT = "name",
     flag: FlagT | None = None,
     limit: int = Query(40, ge=1, le=100),
@@ -377,7 +380,8 @@ async def facets(db: DB, tenant: CurrentTenant, customer: OptCustomer = None):
         async def distinct(col):
             return [x for (x,) in (await db.execute(select(col).distinct().where(col.is_not(None)).order_by(col))).all()]
 
-        pr = (await db.execute(select(func.min(j.c.price_per_stem), func.max(j.c.price_per_stem)))).one()
+        up = func.coalesce(j.c.price_per_stem, j.c.price_per_pack)  # как в фильтре по цене
+        pr = (await db.execute(select(func.min(up), func.max(up)))).one()
         return {
             "lengths": await distinct(j.c.stem_length_cm),
             "colors": await distinct(j.c.color),

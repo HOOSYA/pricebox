@@ -34,21 +34,30 @@ async def _version(db, tenant, vid: int) -> PriceVersion:
     return v
 
 
+async def _locked(db, tenant, vid: int) -> PriceVersion:
+    """Версия под блокировкой: решение по строке, переразметка и отмена ждут идущую публикацию,
+    а потом видят её итог (раньше отмена могла перезаписать статус только что опубликованного прайса)."""
+    v = await service.lock_version(db, tenant.id, vid)
+    if not v:
+        raise HTTPException(404, "Версия прайса не найдена")
+    return v
+
+
 @router.post("/upload")
 async def upload(request: Request, db: DB, tenant: CurrentTenant, user: CatalogAdmin, file: UploadFile = File(...)):
     data = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
     if len(data) > settings.max_upload_mb * 1024 * 1024:
         raise HTTPException(413, f"Файл больше {settings.max_upload_mb} МБ")
-    if not (file.filename or "").lower().endswith((".xls", ".xlsx")):
-        raise HTTPException(415, "Загрузите файл .xls или .xlsx")
+    if not (file.filename or "").lower().endswith((".xls", ".xlsx", ".csv")):
+        raise HTTPException(415, "Загрузите файл .xls, .xlsx или .csv")
+    if not data:
+        raise HTTPException(422, "Файл пустой")
     try:
         sha, key = service.store_upload(data, file.filename or "price")
     except parser.PriceFileError as e:
         raise HTTPException(415, str(e))
     # Незавершённые черновики заменяются новой загрузкой
-    for old in (await db.execute(select(PriceVersion).where(
-            PriceVersion.tenant_id == tenant.id, PriceVersion.status.in_(("parsing", "review", "mapping"))))).scalars():
-        old.status = "discarded"
+    await service.discard_drafts(db, tenant.id)
     v = PriceVersion(tenant_id=tenant.id, status="parsing", file_name=(file.filename or "price")[:300],
                      file_sha256=sha, storage_key=key, uploaded_by=user.id)
     db.add(v)
@@ -98,7 +107,8 @@ async def rows(vid: int, db: DB, tenant: CurrentTenant, _: CurrentStaff, filter:
     elif filter == "errors":
         base = base.where(func.cardinality(PriceRow.errors) > 0)
     if q:
-        base = base.where(PriceRow.raw_name.ilike(f"%{q.strip()}%"))
+        esc = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        base = base.where(PriceRow.raw_name.ilike(f"%{esc}%", escape="\\"))
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar()
     res = (await db.execute(base.order_by(PriceRow.confidence.asc() if filter == "pending" else PriceRow.row_index)
                             .limit(limit).offset(offset))).all()
@@ -142,7 +152,7 @@ class DecisionIn(BaseModel):
 @router.patch("/{vid}/rows/{rid}")
 async def decide_row(vid: int, rid: int, body: DecisionIn, request: Request, db: DB, tenant: CurrentTenant,
                      user: CatalogAdmin):
-    v = await _version(db, tenant, vid)
+    v = await _locked(db, tenant, vid)
     if v.status != "review":
         raise HTTPException(409, "Версия уже не редактируется")
     r = await db.get(PriceRow, rid)
@@ -159,6 +169,9 @@ async def decide_row(vid: int, rid: int, body: DecisionIn, request: Request, db:
         if clash is not None:
             raise HTTPException(409, f"Эта карточка уже сопоставлена со строкой {clash + 1}")
         r.match_product_id = pid
+    if body.decision in ("confirmed", "new") and not parser.price_ok(
+            (r.parsed or {}).get("price_per_stem"), (r.parsed or {}).get("price_per_pack")):
+        raise HTTPException(422, "В строке нет нормальной цены — её можно только пропустить")
     r.decision = body.decision
     r.remember = body.remember
     r.decided_by = user.id
@@ -179,7 +192,7 @@ class BulkIn(BaseModel):
 @router.post("/{vid}/rows/bulk")
 async def bulk(vid: int, body: BulkIn, request: Request, db: DB, tenant: CurrentTenant, user: CatalogAdmin):
     """Массовое решение: «подтвердить предложенные», «все — новые карточки», «пропустить»."""
-    v = await _version(db, tenant, vid)
+    v = await _locked(db, tenant, vid)
     if v.status != "review":
         raise HTTPException(409, "Версия уже не редактируется")
     rs = (await db.execute(select(PriceRow).where(PriceRow.version_id == v.id, PriceRow.id.in_(body.ids)))).scalars().all()
@@ -188,6 +201,9 @@ async def bulk(vid: int, body: BulkIn, request: Request, db: DB, tenant: Current
         PriceRow.id.not_in(body.ids)))).scalars())
     n = 0
     for r in rs:
+        if body.decision != "skip" and not parser.price_ok((r.parsed or {}).get("price_per_stem"),
+                                                          (r.parsed or {}).get("price_per_pack")):
+            continue  # строку без цены можно только пропустить
         if body.decision == "confirmed":
             if not r.match_product_id or r.match_product_id in taken:
                 continue
@@ -216,12 +232,30 @@ class MappingIn(BaseModel):
 @router.post("/{vid}/mapping")
 async def mapping(vid: int, body: MappingIn, request: Request, db: DB, tenant: CurrentTenant, user: CatalogAdmin):
 
-    v = await _version(db, tenant, vid)
+    v = await _locked(db, tenant, vid)
+    # Переразметка — только черновика: опубликованная версия, ставшая «parsing», выпадала из истории,
+    # а её строки перезаписывались новым разбором
+    if v.status not in ("mapping", "review", "failed"):
+        raise HTTPException(409, "Колонки можно указать только у черновика")
+    if not body.column_map or len(body.column_map) > 50:
+        raise HTTPException(422, "Пустая карта колонок")
+    clean = {}
     for sheet, m in body.column_map.items():
-        if not set((m.get("map") or {})) <= set(parser.FIELDS):
+        if not isinstance(m, dict) or not isinstance(m.get("map"), dict):
+            raise HTTPException(422, "Неверная карта колонок")
+        if not set(m["map"]) <= set(parser.FIELDS):
             raise HTTPException(422, "Неизвестное поле в карте колонок")
-        if "name" not in m.get("map", {}) or not ({"price_stem", "price_pack"} & set(m["map"])):
+        if "name" not in m["map"] or not ({"price_stem", "price_pack"} & set(m["map"])):
             raise HTTPException(422, "Нужны колонки «Название» и хотя бы одна цена")
+        try:
+            cols = {k: int(i) for k, i in m["map"].items()}
+            hr = int(m.get("header_row") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(422, "Номер колонки должен быть числом") from None
+        if not all(0 <= i < 1000 for i in cols.values()) or not 0 <= hr < 100_000:
+            raise HTTPException(422, "Номер колонки или строки шапки вне листа")
+        clean[str(sheet)[:120]] = {"header_row": hr, "map": cols}
+    body.column_map = clean
     v.status = "parsing"
     await db.commit()
     await enqueue("process_price", v.id, body.column_map)
@@ -248,7 +282,7 @@ async def publish(vid: int, request: Request, db: DB, tenant: CurrentTenant, use
 
 @router.post("/{vid}/discard")
 async def discard(vid: int, request: Request, db: DB, tenant: CurrentTenant, user: CatalogAdmin):
-    v = await _version(db, tenant, vid)
+    v = await _locked(db, tenant, vid)
     if v.status in ("published", "archived"):
         raise HTTPException(409, "Опубликованную версию нельзя отменить")
     v.status = "discarded"

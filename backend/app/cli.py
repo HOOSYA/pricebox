@@ -131,6 +131,7 @@ async def import_price(path: str):
     async with SessionLocal() as db:
         t = (await db.execute(select(Tenant).where(Tenant.slug == settings.default_tenant))).scalar_one()
         sha, key = service.store_upload(data, os.path.basename(path))
+        await service.discard_drafts(db, t.id)  # как при загрузке в админке: черновик — один
         v = PriceVersion(tenant_id=t.id, status="parsing", file_name=os.path.basename(path)[:300], file_sha256=sha, storage_key=key)
         db.add(v)
         await db.commit()
