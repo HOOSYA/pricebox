@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import sys
+import types
 import uuid
 
 import httpx
@@ -19,7 +20,8 @@ from app.core.config import settings
 from app.core.db import SessionLocal
 from app.core.deps import get_redis
 from app.core.security import hash_password
-from app.models import AuthIdentity, Customer, NotificationLog, StaffUser, Tenant
+from app.models import AuthIdentity, Customer, NotificationLog, Order, PushSubscription, StaffUser, Tenant
+import app.main as app_main
 from app.notify import bot
 from app.notify import service as ns
 from app.notify import telegram as tg
@@ -98,6 +100,7 @@ async def teardown():
         t = (await db.execute(select(Tenant).where(Tenant.slug == SLUG))).scalar_one_or_none()
         if t:
             await db.execute(delete(NotificationLog).where(NotificationLog.tenant_id == t.id))
+            await db.execute(delete(Order).where(Order.tenant_id == t.id))
             await db.execute(delete(Customer).where(Customer.tenant_id == t.id))
             await db.execute(delete(Tenant).where(Tenant.id == t.id))
         await db.commit()
@@ -226,24 +229,98 @@ async def main():
         with httpx.Client(base_url=API, headers={"X-Tenant": SLUG}, timeout=30) as h:
             for k in await r.keys("rl:*"):
                 await r.delete(k)
-            lc = "e2e" + uuid.uuid4().hex
-            await r.set(f"tg:login:{lc}", 0, ex=300)
+            now = __import__("time").time()
+
+            def staff_ticket(pin=47, dev_id=None):
+                c = "e2e" + uuid.uuid4().hex
+                return c, json.dumps({"t": tenant.id, "s": "wait", "pin": pin, "ts": now, "dev": "Chrome, Windows",
+                                      "dev_id": dev_id})
+
+            def press(data, uid=77701):
+                return {"callback_query": {"id": "2", "data": data, "from": {"id": uid},
+                                           "message": {"message_id": 6, "chat": {"id": uid}}}}
+
+            def edits(chat):
+                return [p for w, m, p in calls if m == "editMessageText" and str(p.get("chat_id")) == str(chat)]
+
+            DEV_PC, DEV_PHONE = "pc" + "x" * 20, "phone" + "y" * 20
+            lc, raw = staff_ticket()
+            await r.set(f"tg:login:{lc}", raw, ex=180)
             p = h.post(f"/admin/auth/tg-login/{lc}")
             check(p.status_code == 200 and p.json().get("pending"), "пока не подтверждено — ждём")
             calls.clear()
             await as_bot("staff", msg(77701, f"/start login_{lc}"))
             ask = sent("staff", chat=77701)
-            check(ask and "s:login:" in json.dumps(ask[0].get("reply_markup")), "бот спрашивает «Да, это я»")
+            kb = json.dumps(ask[0].get("reply_markup")) if ask else ""
+            check(ask and f"s:login:{lc}:47" in kb and f"s:notme:{lc}" in kb and kb.count("s:login:") == 3,
+                  "бот присылает три кода и «Это не я»")
+            check(ask and "Chrome, Windows" in ask[0]["text"] and "Это не я" in ask[0]["text"], "в сообщении — устройство и предупреждение")
             await as_bot("staff", msg(55501, f"/start login_{lc}"))
             check(any("не подключён" in p["text"] for p in sent("staff", chat=55501)), "постороннему войти нельзя")
-            await as_bot("staff", {"callback_query": {"id": "2", "data": f"s:login:{lc}", "from": {"id": 77701},
-                                                      "message": {"message_id": 6, "chat": {"id": 77701}}}})
+            wrong = next(n for n in range(10, 100) if n != 47)
+            await as_bot("staff", press(f"s:login:{lc}:{wrong}"))
             p = h.post(f"/admin/auth/tg-login/{lc}")
-            tok = p.json().get("token")
-            check(p.status_code == 200 and tok and p.json()["user"]["email"] == "m1@b", "после подтверждения выдана сессия")
-            me = h.get("/admin/auth/me", headers={"Authorization": f"Bearer {tok}"})
-            check(me.status_code == 200 and me.json()["role"] == "manager", "сессия работает в админке")
-            check(h.post(f"/admin/auth/tg-login/{lc}").status_code == 410, "код входа одноразовый")
+            check(p.status_code == 410 and "не совпал" in p.json().get("detail", ""), "неверный код сжигает вход")
+
+            lc, raw = staff_ticket()
+            await r.set(f"tg:login:{lc}", raw, ex=180)
+            await as_bot("staff", press(f"s:notme:{lc}"))
+            p = h.post(f"/admin/auth/tg-login/{lc}")
+            check(p.status_code == 410 and "отменён" in p.json().get("detail", ""), "«Это не я» — вход отменён")
+            async with SessionLocal() as db:
+                from app.models import AuditLog
+                acts = set((await db.execute(select(AuditLog.action).where(AuditLog.tenant_id == tenant.id))).scalars())
+            check({"staff.login_denied", "staff.login_bad_pin"} <= acts, "отказ и неверный код — в журнале")
+
+            print("8б. Новое устройство: сессия не выдаётся тому, кто начал вход, — вход по кнопке в боте")
+            lc, raw = staff_ticket(dev_id=DEV_PC)
+            await r.set(f"tg:login:{lc}", raw, ex=180)
+            calls.clear()
+            await as_bot("staff", press(f"s:login:{lc}:47"))
+            ed = edits(77701)
+            url = next((b.get("url") for e in ed for row in (e.get("reply_markup") or {}).get("inline_keyboard", [])
+                        for b in row if b.get("url")), "")
+            check("/admin/login?h=" in url, "бот прислал кнопку «Открыть управление»")
+            p = h.post(f"/admin/auth/tg-login/{lc}")
+            check(p.status_code == 200 and p.json().get("elsewhere") and not p.json().get("token"),
+                  "устройство, начавшее вход, сессию не получило")
+            async with _Real(transport=httpx.ASGITransport(app=app_main.app), base_url="http://t/api",
+                             headers={"X-Tenant": SLUG, "X-Device": DEV_PHONE, "User-Agent": "Mozilla/5.0 (Linux; Android 14) Chrome/120"}) as a:
+                calls.clear()
+                ho = await a.post("/admin/auth/tg-handoff", json={"token": url.split("h=")[1]})
+                tok = ho.json().get("token")
+                check(ho.status_code == 200 and tok and ho.json()["user"]["email"] == "m1@b", "вход по кнопке — на устройстве владельца Telegram")
+                again = await a.post("/admin/auth/tg-handoff", json={"token": url.split("h=")[1]})
+                check(again.status_code == 410, "кнопка одноразовая")
+                await asyncio.sleep(0.3)
+                al = sent("staff", chat=77701)
+                check(al and "Выполнен вход" in al[0]["text"] and "Android" in al[0]["text"]
+                      and "s:outall" in json.dumps(al[0].get("reply_markup")), "в бот — «Выполнен вход… Завершить все сеансы»")
+
+                print("8в. Знакомое устройство — обычный вход по коду")
+                lc, raw = staff_ticket(dev_id=DEV_PHONE)
+                await r.set(f"tg:login:{lc}", raw, ex=180)
+                await as_bot("staff", press(f"s:login:{lc}:47"))
+                calls.clear()
+                p = await a.post(f"/admin/auth/tg-login/{lc}")
+                check(p.status_code == 200 and p.json().get("token"), "после подтверждения выдана сессия")
+                await asyncio.sleep(0.3)
+                check(not sent("staff", chat=77701), "о входе со знакомого устройства бот не пишет")
+                tok = p.json().get("token")
+                me = await a.get("/admin/auth/me", headers={"Authorization": f"Bearer {tok}"})
+                check(me.status_code == 200 and me.json()["role"] == "manager", "сессия работает в админке")
+                check((await a.post(f"/admin/auth/tg-login/{lc}")).status_code == 410, "код входа одноразовый")
+
+                print("8г. «Завершить все сеансы» из бота")
+                await as_bot("staff", press("s:outall"))
+                me = await a.get("/admin/auth/me", headers={"Authorization": f"Bearer {tok}"})
+                check(me.status_code == 401, "все сеансы сотрудника закрыты")
+            async with SessionLocal() as db:
+                from app.auth.service import issue_session
+                from types import SimpleNamespace as _NS
+                req = _NS(headers={}, client=None)
+                tok = await issue_session(db, req, tenant, "staff", ids["m1@b"])
+                await db.commit()
             check(h.post("/admin/auth/telegram", json={"init_data": "user=1&hash=bad"}).status_code == 401,
                   "поддельный initData отклонён")
 
@@ -281,6 +358,135 @@ async def main():
             check(st.status_code == 200 and st.json()["role_label"] == "Разработчик", "разработчик приглашает разработчика")
             st = h.patch(f"/admin/staff/{ids['m1@b']}", json={"role": "owner"}, headers=A(dev))
             check(st.status_code == 200 and st.json()["role"] == "owner", "разработчик назначает владельца")
+
+        print("11. Вход на сайт через бота: сверка кода, «Это не я», сотрудник — по кнопке")
+        async with _Real(transport=httpx.ASGITransport(app=app_main.app), base_url="http://t/api",
+                         headers={"X-Tenant": SLUG, "X-Device": "site" + "z" * 20,
+                                  "User-Agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/120"}) as a:
+            def ticket(pin=31, **extra):
+                c = uuid.uuid4().hex[:24]
+                return c, json.dumps({"t": tenant.id, "p": "telegram", "s": "wait", "link": None, "name": "",
+                                      "dev": "Chrome, Windows", "dev_id": "site" + "z" * 20, "pin": pin,
+                                      "ts": __import__("time").time(), "tgu": None, **extra})
+
+            def press(data, uid):
+                return {"callback_query": {"id": "3", "data": data, "from": {"id": uid, "first_name": "Тест"},
+                                           "message": {"message_id": 7, "chat": {"id": uid}}}}
+
+            st = await a.post("/auth/bot/start", json={"provider": "telegram"})
+            check(st.status_code != 200 or (10 <= st.json().get("pin", 0) <= 99 and st.json()["expires_in"] <= 180),
+                  "сайт получает код сверки, вход живёт не больше 3 минут")
+            code, raw = ticket()
+            await r.set(f"auth:bot:{code}", raw, ex=180)
+            calls.clear()
+            await as_bot("client", msg(99001, f"/start in_{code}"))
+            ask = sent("client", chat=99001)
+            kb = json.dumps(ask[0].get("reply_markup")) if ask else ""
+            check(f"c:in:{code}:31" in kb and kb.count("c:in:") == 3 and f"c:inno:{code}" in kb, "три кода и «Это не я»")
+            calls.clear()
+            await as_bot("client", press(f"c:in:{code}:31", 99001))
+            p = (await a.get("/auth/bot/poll", params={"code": code})).json()
+            ctok = p.get("token")
+            check(p.get("status") == "ok" and ctok, "верный код — обычный вход клиента")
+            await asyncio.sleep(0.3)
+            al = sent("client", chat=99001)
+            check(al and "Выполнен вход" in al[-1]["text"] and "c:outall" in json.dumps(al[-1].get("reply_markup")),
+                  "вход с нового устройства — сообщение в бот")
+
+            code, raw = ticket()
+            await r.set(f"auth:bot:{code}", raw, ex=180)
+            await as_bot("client", press(f"c:inno:{code}", 99001))
+            p = (await a.get("/auth/bot/poll", params={"code": code})).json()
+            check(p == {"status": "cancelled", "reason": "notme"}, "«Это не я» — вход отменён")
+            code, raw = ticket()
+            await r.set(f"auth:bot:{code}", raw, ex=180)
+            await as_bot("client", press(f"c:in:{code}:{32}", 99001))
+            p = (await a.get("/auth/bot/poll", params={"code": code})).json()
+            check(p.get("status") == "cancelled" and p.get("reason") == "pin", "неверный код — вход сгорел")
+
+            # Telegram 88801 — старший менеджер: вход начат на чужом (незнакомом) устройстве
+            code, raw = ticket()
+            await r.set(f"auth:bot:{code}", raw, ex=180)
+            calls.clear()
+            await as_bot("client", press(f"c:in:{code}:31", 88801))
+            url = next((b.get("url") for e in [p for w, m, p in calls if m == "editMessageText"]
+                        for row in (e.get("reply_markup") or {}).get("inline_keyboard", []) for b in row if b.get("url")), "")
+            check("/login?bh=" in url, "аккаунт сотрудника — бот прислал кнопку «Войти на этом устройстве»")
+            p = (await a.get("/auth/bot/poll", params={"code": code})).json()
+            check(p == {"status": "elsewhere"}, "начавшее вход устройство сессию не получило")
+            ho = await a.post("/auth/bot/handoff", json={"token": url.split("bh=")[1]}, headers={"X-Device": "own" + "q" * 20})
+            check(ho.status_code == 200 and ho.json().get("status") in ("ok", "new"), "вход по кнопке — у владельца Telegram")
+            check((await a.post("/auth/bot/handoff", json={"token": url.split("bh=")[1]})).status_code == 410, "кнопка одноразовая")
+
+            check((await a.get("/me", headers={"Authorization": f"Bearer {ctok}"})).status_code == 200, "сессия клиента работает")
+            await as_bot("client", press("c:outall", 99001))
+            me = await a.get("/me", headers={"Authorization": f"Bearer {ctok}"})
+            check(me.status_code == 401, "«Завершить все сеансы» закрыл сессию клиента")
+
+        print("12. Сотрудник без Telegram: push на устройство и письмо о новом заказе")
+        from cryptography.hazmat.primitives import serialization as _ser
+        from cryptography.hazmat.primitives.asymmetric import ec as _ec
+
+        from app.core import queue as _queue
+        from app.notify import push as _push
+        from app.notify import staff_notify as _sn
+
+        pub = _ec.generate_private_key(_ec.SECP256R1()).public_key().public_bytes(
+            _ser.Encoding.X962, _ser.PublicFormat.UncompressedPoint)
+        dev_tok = await staff_token(SLUG, "dev@b")
+        async with _Real(transport=httpx.ASGITransport(app=app_main.app), base_url="http://t/api",
+                         headers={"X-Tenant": SLUG, "Authorization": f"Bearer {dev_tok}"}) as a:
+            ep = "https://fcm.googleapis.com/fcm/send/e2e-" + uuid.uuid4().hex
+            sub = await a.post("/admin/me/push/subscribe", json={"endpoint": ep, "p256dh": _push.b64u(pub),
+                                                                  "auth": _push.b64u(os.urandom(16))})
+            check(sub.status_code == 200 and sub.json()["on"] and not sub.json()["telegram"], "сотрудник подписал устройство")
+            bad = await a.post("/admin/me/push/subscribe", json={"endpoint": "https://10.0.0.1/x", "p256dh": _push.b64u(pub),
+                                                                  "auth": _push.b64u(os.urandom(16))})
+            check(bad.status_code == 422, "адрес не push-сервера — отказ (SSRF)")
+            check((await a.post("/admin/me/push/state", json={"endpoint": ep})).json()["on"], "состояние «включено»")
+        mails = []
+
+        async def fake_enqueue(name, *args, **kw):
+            mails.append((name, args[0]))
+
+        async def mail_on():
+            return types.SimpleNamespace(email=True)
+        real_enqueue, real_integr = _queue.enqueue, _sn.integrations
+        _queue.enqueue, _sn.integrations = fake_enqueue, types.SimpleNamespace(get=mail_on)
+        try:
+            async with SessionLocal() as db:
+                c = Customer(tenant_id=tenant.id, name="Покупатель", manager_id=ids["dev@b"])
+                db.add(c)
+                await db.flush()
+                o = Order(tenant_id=tenant.id, number=901, customer_id=c.id, status="new", contact={"name": "Покупатель"},
+                          total=1000, manager_id=ids["dev@b"])
+                db.add(o)
+                await db.commit()
+                oid = o.id
+            calls.clear()
+            async with SessionLocal() as db:
+                await ns.notify_order(db, oid, "new")
+            web = [x for x in calls if x[1].startswith("e2e-")]  # Web Push ушёл на адрес подписки (подменённый httpx)
+            check(web, "push ушёл на устройство сотрудника без Telegram")
+            check(not mails, "push дошёл — письма нет")
+            async with SessionLocal() as db:
+                await db.execute(delete(PushSubscription).where(PushSubscription.staff_user_id == ids["dev@b"]))
+                await db.commit()
+            async with SessionLocal() as db:
+                await ns.notify_order(db, oid, "resend:1")
+            check(not mails, "повторная отправка заказа — без письма")
+            async with SessionLocal() as db:
+                o2 = Order(tenant_id=tenant.id, number=902, customer_id=c.id, status="new", contact={"name": "Покупатель"},
+                           total=500, manager_id=ids["dev@b"])
+                db.add(o2)
+                await db.commit()
+                oid2 = o2.id
+            async with SessionLocal() as db:
+                await ns.notify_order(db, oid2, "new")
+                await ns.notify_order(db, oid2, "new")
+            check(mails == [("send_email", "dev@b")], "нет ни Telegram, ни устройств — одно письмо на новый заказ")
+        finally:
+            _queue.enqueue, _sn.integrations = real_enqueue, real_integr
     finally:
         for pat in ("tg:talk:99001", "tg:talkack:99001", "tg:reply:staff:88801:*", "tg:reply:88801:*"):
             for k in await r.keys(pat):

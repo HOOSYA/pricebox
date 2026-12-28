@@ -37,6 +37,7 @@ from app.orders import warehouse as warehouse_api
 from app.orders import delivery as delivery_api
 from app.chats import replies as chat_replies
 from app.notify import push as push_api
+from app.notify import staff_notify
 from app.pricing import router as pricing_router
 from app.suppliers import crocus_api, photos as supplier_photos
 
@@ -175,6 +176,7 @@ app.include_router(delivery_api.me_router)
 app.include_router(delivery_api.admin_router)
 app.include_router(chat_replies.router)
 app.include_router(push_api.router)
+app.include_router(staff_notify.router)
 app.include_router(chats_router.router)
 app.include_router(chats_router.me)
 app.include_router(notify_router.router)

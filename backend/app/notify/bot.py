@@ -624,6 +624,10 @@ async def on_callback(cq: dict):
 
     if data.startswith(("c:in:", "c:inno:")):
         return await client_login_confirm(cq, data)
+    if data == "c:outall":
+        return await sign_out_all(cq, "client")
+    if data.startswith("s:") and _prov() == "telegram":  # бота сотрудников нет — вход сотрудника через клиентского
+        return await staff_callback(cq, data)
     if data.startswith("c:rate:"):
         return await client_rate(cq, data)
     if data == "c:orders":
@@ -879,7 +883,8 @@ async def handle(update: dict):
     if text.startswith("/"):
         cmd, _, arg = text.partition(" ")
         cmd = cmd.split("@")[0].lower()
-        if cmd == "/start" and arg.strip().startswith(("link_", "login_")):
+        if cmd == "/start" and arg.strip().startswith(("link_", "login_")) and _prov() == "telegram":
+            # только Telegram: сотрудник привязан по Telegram ID, у MAX номера пользователей — другие
             return await staff_deeplink(cid, user, arg.strip())
         if cmd == "/start" and arg.strip().startswith("in_"):
             return await client_login_prompt(cid, arg.strip()[3:])
@@ -974,22 +979,25 @@ async def staff_start(chat_id: int, user: dict):
 
 
 async def client_login_prompt(chat_id: int, code: str):
-    """Вход или привязка Telegram с сайта: показываем, что именно подтверждает человек, и ждём кнопку."""
+    """Вход или привязка с сайта: что именно подтверждает человек, где и когда начат вход, и сверка кода —
+    три кнопки с кодами, верный показан на сайте (защита от подсунутой ссылки, app.auth.bot_guard)."""
+    from app.auth import bot_guard
     from app.auth.router import bot_describe
 
-    d = await bot_describe(code, "telegram")
+    d = await bot_describe(code, _prov())
     if not d:
         return await tg.call("sendMessage", chat_id=chat_id, text="Ссылка устарела — обновите страницу входа на сайте.")
+    where = "MAX" if _prov() == "max" else "Telegram"
     if d["link"]:
-        text = (f"🔗 Привязать этот Telegram к аккаунту <b>{esc(d['name'] or 'на сайте')}</b>?\n\n"
-                "После привязки вход через Telegram откроет этот аккаунт, заказы и корзина будут общими.")
+        text = (f"🔗 Привязать этот {where} к аккаунту <b>{esc(d['name'] or 'на сайте')}</b>?\n\n"
+                f"После привязки вход через {where} откроет этот аккаунт, заказы и корзина будут общими.")
     else:
-        text = "🔐 Войти на сайт через этот Telegram?"
-    if d.get("device"):  # где начат вход: чужое устройство — повод нажать «Нет» (защита от подсунутой ссылки)
-        text += f"\n\nВход начат на устройстве: <b>{esc(d['device'])}</b>"
-    text += "\n\n<i>Подтверждайте, только если это вы сейчас на сайте. Никому не пересылайте эту ссылку.</i>"
-    await tg.call("sendMessage", chat_id=chat_id, parse_mode="HTML", text=text, reply_markup={"inline_keyboard": [[
-        {"text": "✅ Да, это я", "callback_data": f"c:in:{code}"}, {"text": "Нет", "callback_data": f"c:inno:{code}"}]]})
+        text = f"🔐 Вход на сайт через этот {where}"
+    text += "\n\n" + "\n".join(bot_guard.prompt_lines(d.get("device") or "", d.get("ts")))
+    if not d.get("pin"):  # вход начат до обновления — без кода сверки его уже не подтвердить
+        return await tg.call("sendMessage", chat_id=chat_id, text="Ссылка устарела — обновите страницу входа на сайте.")
+    await tg.call("sendMessage", chat_id=chat_id, parse_mode="HTML", text=text,
+                  reply_markup=bot_guard.pin_keyboard("c:in", code, d["pin"], "c:inno"))
 
 
 async def client_rate(cq: dict, data: str):
@@ -1039,22 +1047,73 @@ async def client_rate(cq: dict, data: str):
 
 
 async def client_login_confirm(cq: dict, data: str):
+    """c:in:<код>:<цифры> — нажали код сверки; c:inno:<код> — «Это не я»."""
     from app.auth.router import bot_confirm
 
-    ok = data.startswith("c:in:")
-    code = data.split(":", 2)[2]
+    parts = data.split(":")
+    ok = parts[1] == "in"
+    code = parts[2] if len(parts) > 2 else ""
+    pin = parts[3] if ok and len(parts) > 3 else None
     user = cq.get("from") or {}
     msg = cq.get("message") or {}
-    err = await bot_confirm(code, "telegram", str(user.get("id")), _profile(user), ok)
+    res = await bot_confirm(code, _prov(), str(user.get("id")), _profile(user), ok, pin)
+    err = res.get("error")
+    kb = None
+    if err:
+        text = err
+    elif res.get("denied"):
+        text = ("🚫 Вход отменён. Без вашего подтверждения войти в аккаунт нельзя. "
+                "Если вы не начинали вход — кто-то пытался войти от вашего имени, ничего делать не нужно.")
+    elif res.get("handoff"):
+        text = ("🔐 Код верный. Из соображений безопасности вход в этот аккаунт выполнится на том устройстве, "
+                "где вы нажмёте кнопку ниже (ссылка одноразовая, действует 5 минут).\n\n"
+                "Если вход начинали не вы — просто не нажимайте её.")
+        kb = {"inline_keyboard": [[{"text": "Войти на этом устройстве", "url": res["handoff"]}]]}
+    else:
+        text = "✅ Готово — вернитесь на сайт, вход выполнится сам."
+        kb = {"inline_keyboard": [[{"text": "Вернуться на сайт", "url": base_url() + "/profile"}]]}
     try:
-        await tg.call("answerCallbackQuery", callback_query_id=cq["id"], text=(err or ("Готово" if ok else "Отменено"))[:190])
+        await tg.call("answerCallbackQuery", callback_query_id=cq["id"],
+                      text=(err or ("Отменено" if res.get("denied") else "Готово"))[:190])
     except tg.TelegramError:
         pass
-    text = err or ("✅ Готово — вернитесь на сайт, вход выполнится сам." if ok else "Отменено.")
-    kb = {"inline_keyboard": [[{"text": "Вернуться на сайт", "url": base_url() + "/profile"}]]} if ok and not err else None
     try:
         await tg.call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"], text=text,
                       **({"reply_markup": kb} if kb else {}))
+    except tg.TelegramError:
+        pass
+
+
+async def sign_out_all(cq: dict, who: str):
+    """«Завершить все сеансы» из сообщения о входе: аккаунт сайта и связанный сотрудник — на всех устройствах."""
+    from app.auth import bot_guard
+    from app.auth.staff_link import staff_for_customer
+
+    user = cq.get("from") or {}
+    msg = cq.get("message") or {}
+    uid = str(user.get("id") or "")
+    n = 0
+    async with SessionLocal() as db:
+        tenant = await default_tenant(db)
+        if tenant and uid:
+            customer = await ns.customer_by_tg(db, tenant.id, uid, _prov())
+            staff = await staff_for_customer(db, customer, link=False) if customer else None
+            if not staff and _prov() == "telegram" and uid.isdigit():
+                staff = await staff_by_tg(db, tenant, uid)
+            if who == "staff" and staff and staff.customer_id and not customer:
+                customer = await db.get(Customer, staff.customer_id)
+            n = await bot_guard.revoke_everything(db, customer, staff)
+            await audit(db, tenant.id, staff.id if staff else None, "auth.revoke_all_bot", "customer",
+                        customer.id if customer else None, {"sessions": n, "provider": _prov()})
+            await db.commit()
+    try:
+        await tg.call("answerCallbackQuery", callback_query_id=cq["id"], text=f"Завершено сеансов: {n}")
+    except tg.TelegramError:
+        pass
+    try:
+        await tg.call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"],
+                      text=f"✅ Все сеансы завершены ({n}). Войдите заново на своих устройствах. "
+                           "Если вход выполнили не вы — никому не пересылайте ссылки и коды из бота.")
     except tg.TelegramError:
         pass
 
@@ -1089,7 +1148,11 @@ async def staff_deeplink(chat_id: int, user: dict, payload: str):
                            "Уведомления о заказах будут приходить сюда.")
         return await staff_start(chat_id, user) if tg.current_bot.get() == "staff" else None
     if kind == "login":
-        if not await r.exists(f"tg:login:{code}"):
+        from app.auth import bot_guard
+        from app.auth.staff import tg_login_state
+
+        st = tg_login_state(await r.get(f"tg:login:{code}"))
+        if not st or st.get("s") != "wait":
             return await tg.call("sendMessage", chat_id=chat_id, text="Ссылка для входа устарела — обновите страницу входа.")
         async with SessionLocal() as db:
             tenant = await default_tenant(db)
@@ -1097,30 +1160,96 @@ async def staff_deeplink(chat_id: int, user: dict, payload: str):
         if not me:
             return await tg.call("sendMessage", chat_id=chat_id,
                                  text="Этот Telegram не подключён ни к одному сотруднику — войти нельзя.")
-        return await tg.call("sendMessage", chat_id=chat_id, parse_mode="HTML", text=(
-            f"🔐 Вход в админку как <b>{esc(me.name or me.email)}</b>.\n\n"
-            "Подтвердите, только если это вы сейчас входите на сайте. Никому не пересылайте эту ссылку."),
-            reply_markup={"inline_keyboard": [[{"text": "✅ Да, это я", "callback_data": f"s:login:{code}"},
-                                               {"text": "Нет", "callback_data": "s:no"}]]})
+        text = "\n".join([f"🔐 Вход в управление как <b>{esc(me.name or me.email)}</b>", "",
+                          *bot_guard.prompt_lines(st.get("dev") or "", st.get("ts"))])
+        return await tg.call("sendMessage", chat_id=chat_id, parse_mode="HTML", text=text,
+                             reply_markup=bot_guard.pin_keyboard("s:login", code, st["pin"], "s:notme"))
 
 
-async def staff_confirm_login(cq: dict, code: str, answer):
+async def staff_confirm_login(cq: dict, rest: str, answer, ok: bool = True):
+    """s:login:<код>:<цифры> — код сверки; s:notme:<код> — «Это не я». На знакомое устройство — вход сразу,
+    на новое — кнопка «Открыть управление» с одноразовой ссылкой (вход там, где её нажали)."""
+    import json as _json
+
+    from app.auth import bot_guard
+    from app.auth.staff import tg_login_state
+
     r = get_redis()
     user = cq.get("from") or {}
     msg = cq.get("message") or {}
-    async with SessionLocal() as db:
-        tenant = await default_tenant(db)
-        me = await staff_by_tg(db, tenant, user.get("id") or 0) if tenant else None
-    if not me or not await r.exists(f"tg:login:{code}"):
-        await answer("Ссылка устарела", True)
-    else:
-        await r.set(f"tg:login:{code}", me.id, xx=True, keepttl=True)
-        await answer("Вход подтверждён")
+    code, _, pin = rest.partition(":")
+    key = f"tg:login:{code[:64]}"
+    kb = None
+
+    async def edit(text: str):
+        try:
+            await tg.call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"], text=text,
+                          **({"reply_markup": kb} if kb else {}))
+        except tg.TelegramError:
+            pass
+
+    if not await r.set(f"{key}:lock", 1, nx=True, ex=10):
+        return await answer("Подождите…")
     try:
-        await tg.call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"],
-                      text="✅ Вход подтверждён — вернитесь на сайт." if me else "Ссылка устарела.")
-    except tg.TelegramError:
-        pass
+        st = tg_login_state(await r.get(key))
+        async with SessionLocal() as db:
+            tenant = await default_tenant(db)
+            me = await staff_by_tg(db, tenant, user.get("id") or 0) if tenant else None
+            if not st or st.get("s") != "wait" or not me or st.get("t") != tenant.id:
+                await answer("Ссылка устарела", True)
+                return await edit("Ссылка для входа устарела — обновите страницу входа.")
+            if not ok or not bot_guard.pin_ok(st, pin):
+                st.update({"s": "no", "why": "notme" if not ok else "pin"})
+                await r.set(key, _json.dumps(st), xx=True, keepttl=True)
+                await audit(db, tenant.id, me.id, "staff.login_denied" if not ok else "staff.login_bad_pin", "staff", me.id,
+                            {"device": st.get("dev")})
+                await db.commit()
+                await answer("Вход отменён")
+                return await edit("🚫 Вход отклонён. Если входили не вы — никому не пересылайте ссылки и коды из бота "
+                                  "и сообщите владельцу магазина." if not ok else
+                                  "Код не совпал — вход отменён. Если входили вы, начните вход заново и нажмите код с экрана.")
+            known = await bot_guard.is_known("s", me.id, st.get("dev_id")) or (
+                bool(me.customer_id) and await bot_guard.is_known("c", me.customer_id, st.get("dev_id")))
+        st.update({"uid": str(user.get("id")), "bot": tg.current_bot.get() or "staff"})
+        if known:
+            st.update({"s": "ok", "sid": me.id})
+            await r.set(key, _json.dumps(st), xx=True, keepttl=True)
+            await answer("Вход подтверждён")
+            return await edit("✅ Вход подтверждён — вернитесь на сайт.")
+        tok = await bot_guard.handoff_create({"kind": "staff", "t": st["t"], "sid": me.id, "uid": st["uid"], "bot": st["bot"]})
+        st["s"] = "away"
+        await r.set(key, _json.dumps(st), xx=True, keepttl=True)
+        kb = {"inline_keyboard": [[{"text": "Открыть управление", "url": bot_guard.site(f"/admin/login?h={tok}")}]]}
+        await answer("Код верный")
+        return await edit("🔐 Код верный. На этом устройстве вы ещё не входили в управление, поэтому вход выполнится там, "
+                          "где вы нажмёте кнопку ниже (ссылка одноразовая, 5 минут).\n\n"
+                          "Если вход начинали не вы — не нажимайте её.")
+    finally:
+        await r.delete(f"{key}:lock")
+
+
+async def staff_callback(cq: dict, data: str):
+    """Кнопки входа сотрудника (s:…) — в боте сотрудников, а без него — в клиентском боте Telegram."""
+    async def answer(text: str = "", alert: bool = False):
+        try:
+            await tg.call("answerCallbackQuery", callback_query_id=cq["id"], text=text[:190] or None, show_alert=alert)
+        except tg.TelegramError:
+            pass
+    if data.startswith("s:login:"):
+        return await staff_confirm_login(cq, data[8:], answer)
+    if data.startswith("s:notme:"):
+        return await staff_confirm_login(cq, data[8:], answer, ok=False)
+    if data == "s:outall":
+        return await sign_out_all(cq, "staff")
+    if data == "s:no":
+        await answer("Отменено")
+        msg = cq.get("message") or {}
+        try:
+            return await tg.call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"],
+                                 text="Вход отклонён. Если это были не вы — смените пароль и сообщите владельцу.")
+        except tg.TelegramError:
+            return
+    return await answer("Неизвестное действие")
 
 
 async def handle_staff(update: dict):
@@ -1131,22 +1260,7 @@ async def handle_staff(update: dict):
         if data.startswith(("m:", "o:", "a:")):
             return await on_callback(cq)
 
-        async def answer(text: str = "", alert: bool = False):
-            try:
-                await tg.call("answerCallbackQuery", callback_query_id=cq["id"], text=text[:190] or None, show_alert=alert)
-            except tg.TelegramError:
-                pass
-        if data.startswith("s:login:"):
-            return await staff_confirm_login(cq, data[8:], answer)
-        if data == "s:no":
-            await answer("Отменено")
-            msg = cq.get("message") or {}
-            try:
-                return await tg.call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"],
-                                     text="Вход отклонён. Если это были не вы — смените пароль и сообщите владельцу.")
-            except tg.TelegramError:
-                return
-        return await answer("Неизвестное действие")
+        return await staff_callback(cq, data)
     m = update.get("message") or {}
     chat = m.get("chat") or {}
     user = m.get("from") or {}

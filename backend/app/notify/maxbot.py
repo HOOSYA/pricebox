@@ -1,7 +1,7 @@
 """Бот MAX (платформа для партнёров business.max.ru).
 
-Что умеет: вход и привязка MAX на сайте (ссылка https://max.ru/<бот>?start=in_<код> → кнопка «Да, это я»);
-всё остальное — как клиентский бот Telegram (та же логика через app.notify.maxbridge): меню, поиск по прайсу,
+Что умеет: вход и привязка MAX на сайте (ссылка https://max.ru/<бот>?start=in_<код> → сверка кода кнопкой);
+это и всё остальное — как клиентский бот Telegram (та же логика через app.notify.maxbridge): меню, поиск по прайсу,
 новинки, мои заказы, переписка с менеджером, подписка на поступления, телефон, оценка заказа. События приходят вебхуком POST /api/max/webhook; подлинность — по заголовку
 X-Max-Bot-Api-Secret. Подписка создаётся кнопкой «Подключить» в админке (Настройки → Вход).
 API: settings.max_api_url (platform-api.max.ru), заголовок Authorization: <токен> (dev.max.ru/docs-api).
@@ -134,48 +134,15 @@ def _esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-async def _login_prompt(user_id: int, code: str) -> None:
-    from app.auth.router import bot_describe
-
-    d = await bot_describe(code, "max")
-    if not d:
-        return await send(user_id, "Ссылка устарела — обновите страницу входа на сайте.")
-    if d["link"]:
-        text = (f"🔗 Привязать этот MAX к аккаунту <b>{_esc(d['name'] or 'на сайте')}</b>?\n\n"
-                "После привязки вход через MAX откроет этот аккаунт, заказы и корзина будут общими.")
-    else:
-        text = "🔐 Войти на сайт через этот аккаунт MAX?"
-    if d.get("device"):  # где начат вход: чужое устройство — повод нажать «Нет» (защита от подсунутой ссылки)
-        text += f"\n\nВход начат на устройстве: <b>{_esc(d['device'])}</b>"
-    text += "\n\n<i>Подтверждайте, только если это вы сейчас на сайте. Никому не пересылайте эту ссылку.</i>"
-    await send(user_id, text, [[{"type": "callback", "text": "✅ Да, это я", "payload": f"in:{code}"},
-                                {"type": "callback", "text": "Нет", "payload": f"inno:{code}"}]])
-
-
 async def handle(update: dict, token: str = "") -> None:
-    """Вход на сайт через MAX — здесь; всё остальное (меню, заказы, поиск, новинки, переписка с менеджером,
-    подписка, телефон, оценка заказа) — общей логикой клиентского бота Telegram через app.notify.maxbridge."""
-    from app.auth.router import bot_confirm
+    """Всё (вход на сайт, меню, заказы, поиск, новинки, переписка с менеджером, подписка, телефон, оценка заказа) —
+    общей логикой клиентского бота Telegram через app.notify.maxbridge."""
     from app.core.deps import get_redis
     from app.notify import bot, maxbridge
     from app.notify import telegram as tg
 
-    kind = update.get("update_type")
-    if kind == "bot_started":
-        user = update.get("user") or {}
-        payload = (update.get("payload") or "").strip()
-        if user.get("user_id") and payload.startswith("in_"):
-            return await _login_prompt(user["user_id"], payload[3:])
-    if kind == "message_callback":
-        cb = update.get("callback") or {}
-        user = cb.get("user") or {}
-        payload = cb.get("payload") or ""
-        if payload.startswith(("in:", "inno:")) and user.get("user_id"):
-            ok = payload.startswith("in:")
-            err = await bot_confirm(payload.split(":", 1)[1], "max", str(user["user_id"]), _profile(user), ok)
-            text = err or ("✅ Готово — вернитесь на сайт, вход выполнится сам." if ok else "Отменено.")
-            buttons = [[{"type": "link", "text": "Вернуться на сайт", "url": _site("/profile")}]] if ok and not err else None
-            return await answer(cb.get("callback_id"), text, buttons)
+    # Вход на сайт (in_<код>) — той же логикой, что в Telegram: сверка кода, «Это не я», вход по кнопке
+    # для аккаунтов сотрудников (app.notify.bot.client_login_prompt / client_login_confirm, app.auth.bot_guard)
     upd = maxbridge.to_tg_update(update, token)
     if not upd:
         return

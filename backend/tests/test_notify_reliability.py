@@ -252,7 +252,7 @@ def test_login_prompt_shows_device(monkeypatch):
     sent = []
 
     async def describe(code, provider):
-        return {"link": False, "name": "", "device": "Chrome, <Windows>"}
+        return {"link": False, "name": "", "device": "Chrome, <Windows>", "pin": 47, "ts": 1767000000}
 
     async def call(method, **p):
         sent.append(p["text"])
@@ -260,10 +260,10 @@ def test_login_prompt_shows_device(monkeypatch):
     monkeypatch.setattr(auth_router, "bot_describe", describe)
     monkeypatch.setattr(tg, "call", call)
     asyncio.run(bot.client_login_prompt(1, "abc"))
-    assert "Chrome, &lt;Windows&gt;" in sent[0]
+    assert "Chrome, &lt;Windows&gt;" in sent[0] and "Это не я" in sent[0]
 
-    async def describe_old(code, provider):  # до слияния ветки безопасности поля device нет — не падаем
+    async def describe_old(code, provider):  # вход начат до обновления: без кода сверки подтвердить нельзя
         return {"link": False, "name": ""}
     monkeypatch.setattr(auth_router, "bot_describe", describe_old)
     asyncio.run(bot.client_login_prompt(1, "abc"))
-    assert "устройстве" not in sent[1]
+    assert "устарела" in sent[1]

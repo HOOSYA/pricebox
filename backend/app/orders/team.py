@@ -162,6 +162,22 @@ def order_recipients(tenant: Tenant, staff: list[StaffUser], manager_id: int | N
     return list(dict.fromkeys(out))
 
 
+def order_staff(tenant: Tenant, staff: list[StaffUser], manager_id: int | None, event: str) -> list[StaffUser]:
+    """Кому из сотрудников это событие — по тем же правилам, что order_recipients, но без требования Telegram:
+    push на устройства и резервное письмо доходят и до тех, кто Telegram не подключал.
+    Закреплённый менеджер получает своё всегда (если не выключил событие); старшие — когда менеджера нет."""
+    active = [s for s in staff if s.is_active]
+    if event == "items":
+        out = [s for s in active if s.role == "purchasing" and wants(s, event)]
+        mgr = next((s for s in active if s.id == manager_id), None)
+        out += [mgr] if mgr and wants(mgr, event) else []
+        return list({s.id: s for s in out}.values())
+    mgr = next((s for s in active if s.id == manager_id), None) if manager_id else None
+    if mgr:
+        return [mgr] if wants(mgr, event) else []
+    return [s for s in active if s.role in SENIOR_FOR(tenant) and wants(s, event)]
+
+
 def staff_chats(staff: list[StaffUser], event: str, roles=SALES) -> list[str]:
     return list(dict.fromkeys(str(s.telegram_id) for s in staff
                               if s.is_active and s.telegram_id and s.role in roles and wants(s, event)))
