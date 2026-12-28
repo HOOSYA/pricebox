@@ -438,11 +438,11 @@ async def main(path):
         check(R.get("/me").json()["org"]["role"] == "owner", "Романова снова владелец")
 
         print("13. Роспуск ИП")
-        check(R.delete("/me/org", json={"confirm_name": "Опечатка"}).status_code == 422, "неверное название — 422")
-        check(R.delete("/me/org", json={"confirm_name": "ИП Романова"}).status_code == 409, "есть открытый заказ — 409")
+        check(R.request("DELETE", "/me/org", json={"confirm_name": "Опечатка"}).status_code == 422, "неверное название — 422")
+        check(R.request("DELETE", "/me/org", json={"confirm_name": "ИП Романова"}).status_code == 409, "есть открытый заказ — 409")
         check(R.post(f"/orders/{oR['id']}/cancel").status_code == 200, "открытый заказ закрыт")
         B.post("/me/chat", json={"text": "Борис пишет в общий чат"})
-        check(R.delete("/me/org", json={"confirm_name": "ИП Романова"}).status_code == 200, "ИП распущена")
+        check(R.request("DELETE", "/me/org", json={"confirm_name": "ИП Романова"}).status_code == 200, "ИП распущена")
         check(R.get("/me").json()["org"] is None and A.get("/me").json()["org"] is None and B.get("/me").json()["org"] is None,
               "участники стали обычными клиентами")
         check(oR["id"] in [o["id"] for o in R.get("/orders").json()["items"]], "заказ остался у автора")
