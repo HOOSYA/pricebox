@@ -134,6 +134,16 @@ def tg_start(uid: int, payload: str) -> dict:
                         "from": {"id": uid, "first_name": "Анна", "username": f"u{uid}"}, "text": f"/start {payload}"}}
 
 
+def handoff_token() -> str:
+    """Токен из кнопки «Войти на этом устройстве», которую бот прислал последней."""
+    for m, p in reversed(tg_calls):
+        for row in (p.get("reply_markup") or {}).get("inline_keyboard") or []:
+            for b in row:
+                if "bh=" in (b.get("url") or ""):
+                    return b["url"].split("bh=")[1]
+    return ""
+
+
 def tg_button(uid: int, data: str) -> dict:
     return {"callback_query": {"id": "cb1", "data": data, "from": {"id": uid, "first_name": "Анна", "username": f"u{uid}"},
                                "message": {"message_id": 5, "chat": {"id": uid, "type": "private"}}}}
@@ -208,11 +218,12 @@ async def main():
             tg_calls.clear()
             await tg_update(tg_start(7001, f"in_{code}"))
             prompt = [p for m, p in tg_calls if m == "sendMessage"]
-            check(prompt and "Войти на сайт" in prompt[-1]["text"], "бот спрашивает подтверждение")
+            check(prompt and "Вход на сайт" in prompt[-1]["text"] and f"c:in:{code}:{st['pin']}" in json.dumps(prompt[-1]["reply_markup"]),
+                  "бот спрашивает подтверждение кодом сверки")
             async with SessionLocal() as db:
                 check((await db.execute(select(func.count()).select_from(Customer).where(Customer.tenant_id == tid))).scalar() == 2,
                       "ссылка входа не заводит аккаунт в боте")
-            await tg_update(tg_button(7001, f"c:in:{code}"))
+            await tg_update(tg_button(7001, f"c:in:{code}:{st['pin']}"))
             p = (await h.get("/auth/bot/poll", params={"code": code})).json()
             check(p.get("status") == "ok" and p["customer"]["id"] == cid_a, "сайт вошёл в аккаунт Анны")
             check((await h.get("/auth/bot/poll", params={"code": code})).json()["status"] == "expired", "код одноразовый")
@@ -231,13 +242,19 @@ async def main():
             tg_calls.clear()
             await tg_update(tg_start(7001, f"in_{st['code']}"))
             check("Привязать" in [p for m, p in tg_calls if m == "sendMessage"][-1]["text"], "бот спрашивает про привязку")
-            await tg_update(tg_button(7001, f"c:in:{st['code']}"))
-            check((await h.get("/auth/bot/poll", params={"code": st["code"]}, headers=A(ta))).status_code == 403,
+            tg_calls.clear()
+            await tg_update(tg_button(7001, f"c:in:{st['code']}:{st['pin']}"))
+            # Telegram Анны уже у её аккаунта — привязка объединит аккаунты: только по кнопке в боте (защита от фишинга)
+            check((await h.get("/auth/bot/poll", params={"code": st["code"]}, headers=A(tb))).json()["status"] == "elsewhere",
+                  "объединение не завершается на устройстве, начавшем привязку")
+            ho = handoff_token()
+            check(ho and (await h.post("/auth/bot/handoff", json={"token": ho}, headers=A(ta))).status_code == 403,
                   "чужая сессия не может завершить привязку")
             st = (await h.post("/auth/bot/start", json={"provider": "telegram", "link": True}, headers=A(tb))).json()
             await tg_update(tg_start(7001, f"in_{st['code']}"))
-            await tg_update(tg_button(7001, f"c:in:{st['code']}"))
-            p = (await h.get("/auth/bot/poll", params={"code": st["code"]}, headers=A(tb))).json()
+            tg_calls.clear()
+            await tg_update(tg_button(7001, f"c:in:{st['code']}:{st['pin']}"))
+            p = (await h.post("/auth/bot/handoff", json={"token": handoff_token()}, headers=A(tb))).json()
             check(p.get("status") == "linked" and p["customer"]["id"] == cid_b, "аккаунты объединены, остался аккаунт с заказом")
             me = p["customer"]
             check(me["email"] is None or me["email"] == "anna@ex.ru", "почта перешла в основной аккаунт")
@@ -334,15 +351,18 @@ async def main():
             secret = maxbot.webhook_secret(MAX_TOKEN)
             st = (await h.post("/auth/bot/start", json={"provider": "max"})).json()
             check(st["url"] == f"https://max.ru/flowers_bot?start=in_{st['code']}", "ссылка на бота MAX")
-            upd = {"update_type": "bot_started", "user": {"user_id": 9001, "first_name": "Вера"}, "payload": f"in_{st['code']}"}
+            upd = {"update_type": "bot_started", "user": {"user_id": 9001, "first_name": "Вера"}, "payload": f"in_{st['code']}",
+                   "timestamp": int(time.time() * 1000)}
             check((await h.post("/max/webhook", json=upd)).status_code == 403, "вебхук без секрета отклонён")
             max_calls.clear()
             check((await h.post("/max/webhook", json=upd, headers={"X-Max-Bot-Api-Secret": secret})).status_code == 200,
                   "вебхук с секретом принят")
             sentm = [p for mth, path, p in max_calls if path == "/messages"]
-            check(sentm and sentm[-1]["attachments"][0]["payload"]["buttons"][0][0]["payload"] == f"in:{st['code']}",
-                  "бот MAX прислал кнопку подтверждения")
-            cb = {"update_type": "message_callback", "callback": {"callback_id": "c1", "payload": f"in:{st['code']}",
+            check(sentm and any(b.get("payload") == f"c:in:{st['code']}:{st['pin']}"
+                                for b in sentm[-1]["attachments"][0]["payload"]["buttons"][0]),
+                  "бот MAX прислал коды сверки")
+            cb = {"update_type": "message_callback", "callback": {"callback_id": uuid.uuid4().hex,
+                                                                  "payload": f"c:in:{st['code']}:{st['pin']}",
                                                                   "user": {"user_id": 9001, "first_name": "Вера"}}}
             await h.post("/max/webhook", json=cb, headers={"X-Max-Bot-Api-Secret": secret})
             p = (await h.get("/auth/bot/poll", params={"code": st["code"]})).json()
