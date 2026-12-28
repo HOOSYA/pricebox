@@ -12,13 +12,15 @@
 (уведомления, сообщения клиентов, ответы реплаем, вход в админку) живёт в нём — handle_staff;
 клиентский бот остаётся для клиентов. Без него всё работает через один бот, как раньше.
 """
+import json
 import logging
+import secrets
 from urllib.parse import quote as urlquote
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import modules
@@ -33,8 +35,10 @@ from app.core.deps import get_redis
 from app.customers.phone import normalize_phone
 from app.core.queue import try_enqueue
 from app.core.security import utcnow
+from app.customers import orgs
 from app.models import (
-    AuthIdentity, Customer, Order, PriceItem, PriceVersion, Product, StaffUser, Tenant,
+    AuthIdentity, Customer, CustomerOrg, CustomerPoint, Order, OrderMessage, PriceItem, PriceVersion, Product, StaffUser,
+    Tenant,
 )
 from app.models.orders import ORDER_STATUSES
 from app.notify import service as ns
@@ -106,6 +110,212 @@ def update_key(which: str, update_id: int) -> str:
 def reply_key(which: str, chat, message_id) -> str:
     """Связка «сообщение у менеджера → чат клиента». Номера сообщений у разных ботов пересекаются."""
     return f"tg:reply:{chat}:{message_id}" if which == "client" else f"tg:reply:{which}:{chat}:{message_id}"
+
+
+# ---------------- Ветки чатов ИП в боте ----------------
+# У ИП переписка разложена по веткам: общий чат организации и ветка каждого заказа (app.customers.orgs).
+# Ветка в Redis кодируется строкой: «o<id заказа>» — ветка заказа, «c» — общий чат.
+THREAD_TTL = 1800    # выбранная человеком ИП ветка: следующие сообщения — туда же без вопроса
+PENDING_TTL = 600    # сообщение ждёт ответа на «Куда отправить?»
+PENDING_MAX = 20     # сколько сообщений (альбом фото) ждут одного выбора
+THREAD_ORDERS = 5    # активных заказов в вопросе «Куда отправить?»
+
+
+def _pfx(prov: str | None = None) -> str:
+    return "mx" if (prov or _prov()) == "max" else "tg"
+
+
+def thread_key(chat_id, message_id, prov: str | None = None) -> str:
+    """Уведомление клиенту по заказу (или из общего чата) → ветка: ответ реплаем ложится туда же."""
+    return f"{_pfx(prov)}:thr:{chat_id}:{message_id}"
+
+
+def choice_key(chat_id, prov: str | None = None) -> str:
+    return f"{_pfx(prov)}:thrsel:{chat_id}"
+
+
+def split_ref(ref) -> tuple[str, str | None]:
+    """Значение связки «уведомление менеджеру → клиент»: «<клиент>» или «<клиент>|<ветка>»."""
+    ref, _, thr = str(ref).partition("|")
+    return ref, thr or None
+
+
+def thread_oid(thr) -> int | None:
+    """«o17» → 17, «c» → 0 (общий чат), что-то другое → None."""
+    thr = str(thr or "")
+    if thr == "c":
+        return 0
+    return int(thr[1:]) if thr.startswith("o") and thr[1:].isdigit() else None
+
+
+def thread_enc(o: Order | None) -> str:
+    return f"o{o.id}" if o else "c"
+
+
+def _short(s: str, n: int = 28) -> str:
+    s = (s or "").strip()
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+async def _point_names(db: AsyncSession, ids) -> dict[int, str]:
+    ids = {i for i in ids if i}
+    if not ids:
+        return {}
+    return {p.id: (p.title or p.address or "").strip() for p in
+            (await db.execute(select(CustomerPoint).where(CustomerPoint.id.in_(ids)))).scalars()}
+
+
+def _order_label(o: Order, pts: dict[int, str]) -> str:
+    """«№17 · Мира» — заказ и адрес ИП, для которого он оформлен."""
+    pt = pts.get(o.point_id) if o.point_id else None
+    return f"№{o.number}" + (f" · {_short(pt)}" if pt else "")
+
+
+async def thread_label(db: AsyncSession, org: CustomerOrg, o: Order | None) -> str:
+    """«ИП Петров · №17 · Мира» или «ИП Петров · общий чат»."""
+    if not o:
+        return f"{org.name} · общий чат"
+    return f"{org.name} · {_order_label(o, await _point_names(db, [o.point_id]))}"
+
+
+async def _visible_active(db: AsyncSession, customer: Customer, ctx: orgs.Ctx, limit: int = THREAD_ORDERS) -> list[Order]:
+    return list((await db.execute(select(Order).where(orgs.order_cond(customer.id, ctx), Order.status.in_(orders.ACTIVE))
+                                  .order_by(Order.id.desc()).limit(limit))).scalars())
+
+
+async def _org_target(db: AsyncSession, customer: Customer, ctx: orgs.Ctx, chat_id, order_id: int | None,
+                      thr: str | None) -> tuple[str, object]:
+    """Куда положить сообщение человека ИП: («o», заказ) | («c», None) | («ask», активные заказы).
+    Порядок: ответ реплаем на уведомление → «Вопрос по заказу» → выбор за последние 30 минут → спросить
+    (если видимых активных заказов нет — сразу общий чат). Видимость ветки проверяется каждый раз."""
+    remembered = await get_redis().get(choice_key(chat_id))
+    for cand in (thr, f"o{order_id}" if order_id else None, remembered):
+        oid = thread_oid(cand)
+        if oid is None:
+            continue
+        if oid == 0:
+            return "c", None
+        o = await db.get(Order, oid)
+        if o and o.tenant_id == customer.tenant_id and orgs.can_see_order(customer.id, ctx, o):
+            return "o", o
+    act = await _visible_active(db, customer, ctx)
+    return ("ask", act) if act else ("c", None)
+
+
+async def _thread_kb(db: AsyncSession, org: CustomerOrg, rows: list[Order], nonce: str) -> dict:
+    pts = await _point_names(db, [o.point_id for o in rows])
+    kb = [[{"text": _short(f"💬 Общий чат · {org.name}", 40), "callback_data": f"c:thr:{nonce}:c"}]]
+    kb += [[{"text": f"📦 {_order_label(o, pts)}", "callback_data": f"c:thr:{nonce}:o{o.id}"}] for o in rows]
+    return {"inline_keyboard": kb}
+
+
+async def _ask_thread(db: AsyncSession, chat_id, m: dict | None, org: CustomerOrg, rows: list[Order]) -> None:
+    """«Куда отправить?» Сообщение ждёт выбора в Redis (не в callback_data — там 64 байта).
+    Несколько сообщений подряд (альбом фото) ждут одного вопроса и уходят вместе."""
+    r = get_redis()
+    qk, nk = f"{_pfx()}:thrq:{chat_id}", f"{_pfx()}:thrn:{chat_id}"
+    if m is not None:
+        n = await r.rpush(qk, json.dumps(m, ensure_ascii=False))
+        await r.ltrim(qk, -PENDING_MAX, -1)
+        await r.expire(qk, PENDING_TTL)
+        if n > 1 and await r.get(nk):  # вопрос уже задан — это сообщение уйдёт вместе с первым
+            return
+    nonce = secrets.token_hex(3)
+    await r.set(nk, nonce, ex=PENDING_TTL)
+    text = ("Куда отправить сообщение?" if m is not None else "Куда отправлять следующие сообщения?") + \
+        "\n<i>Можно в общий чат ИП или в ветку заказа — её видят люди этого адреса.</i>"
+    await tg.call("sendMessage", chat_id=chat_id, parse_mode="HTML", text=text,
+                  reply_markup=await _thread_kb(db, org, rows, nonce))
+
+
+async def remember_choice(chat_id, enc: str, prov: str | None = None) -> None:
+    """Запомнить ветку на 30 минут. Номер заказа из «Вопрос по заказу» в режиме переписки сбрасываем —
+    иначе он перебил бы новый выбор (сам режим переписки остаётся, если был)."""
+    r = get_redis()
+    await r.set(choice_key(chat_id, prov), enc, ex=THREAD_TTL)
+    await r.set(talk_key(chat_id, prov), 0, xx=True, keepttl=True)
+
+
+SWITCH_KB = {"inline_keyboard": [[{"text": "🔀 Сменить ветку", "callback_data": "c:thrsw"}]]}
+
+
+async def _thread_ack(chat_id, enc: str, label: str) -> None:
+    """Куда ушло сообщение — не на каждое сообщение, а при смене ветки и не чаще раза в 5 минут."""
+    r = get_redis()
+    ak = f"{_pfx()}:thrack:{chat_id}"
+    if await r.get(ak) == enc:
+        return
+    await r.set(ak, enc, ex=300)
+    await tg.call("sendMessage", chat_id=chat_id, parse_mode="HTML", text=f"✅ Отправлено · {esc(label)}",
+                  reply_markup=SWITCH_KB)
+
+
+async def thread_switch(chat_id: int, user: dict, msg: dict | None) -> str | None:
+    """Кнопка «Сменить ветку»: показать выбор заново (следующие сообщения пойдут в выбранную ветку)."""
+    async with SessionLocal() as db:
+        tenant = await default_tenant(db)
+        customer, _ = await _client(db, tenant, user)
+        ctx = await orgs.ctx_of(db, customer.id)
+        if not ctx:
+            await db.commit()
+            return "Вы не состоите в ИП"
+        rows = await _visible_active(db, customer, ctx)
+        await db.commit()
+        if not rows:
+            await remember_choice(chat_id, "c")
+            return "Активных заказов нет — сообщения идут в общий чат ИП"
+        await _ask_thread(db, chat_id, None, ctx.org, rows)
+    return None
+
+
+async def thread_pick(cq: dict, data: str) -> tuple[str, bool]:
+    """c:thr:<nonce>:<ветка> — выбор ветки: отправить ждущие сообщения и запомнить выбор на 30 минут."""
+    user = cq.get("from") or {}
+    msg = cq.get("message") or {}
+    chat_id = (msg.get("chat") or {}).get("id") or user.get("id")
+    parts = data.split(":")
+    if len(parts) != 4:
+        return "Неизвестное действие", True
+    nonce, thr = parts[2], parts[3]
+    oid = thread_oid(thr)
+    r = get_redis()
+    qk, nk = f"{_pfx()}:thrq:{chat_id}", f"{_pfx()}:thrn:{chat_id}"
+    if oid is None or not nonce or await r.get(nk) != nonce:
+        return "Кнопка устарела — отправьте сообщение ещё раз", True
+    async with SessionLocal() as db:
+        tenant = await default_tenant(db)
+        customer, _ = await _client(db, tenant, user)
+        ctx = await orgs.ctx_of(db, customer.id)
+        o = await db.get(Order, oid) if oid else None
+        if not ctx or (oid and not (o and o.tenant_id == tenant.id and orgs.can_see_order(customer.id, ctx, o))):
+            await db.commit()
+            return "Эта ветка вам недоступна", True
+        async with r.pipeline(transaction=True) as p:  # забрать ждущие сообщения ровно один раз
+            p.lrange(qk, 0, -1)
+            p.delete(qk, nk)
+            raw, _ = await p.execute()
+        enc = thread_enc(o)
+        await remember_choice(chat_id, enc)
+        label = await thread_label(db, ctx.org, o)
+        delivered = sent = 0
+        for item in raw or []:
+            try:
+                m = json.loads(item)
+            except ValueError:
+                continue
+            sent += 1
+            delivered += bool(await _deliver(db, tenant, customer, ctx, m, user, o))
+        await db.commit()
+    await r.set(f"{_pfx()}:thrack:{chat_id}", enc, ex=300)
+    text = (f"✅ Отправлено · {esc(label)}" if delivered else
+            f"Сообщение сохранено в чате · {esc(label)}, но менеджеру в мессенджер не доставлено" if sent else
+            f"Дальше сообщения — сюда: {esc(label)}")
+    try:
+        await tg.call("editMessageText", chat_id=chat_id, message_id=msg.get("message_id"), text=text, parse_mode="HTML",
+                      reply_markup=SWITCH_KB)
+    except tg.TelegramError:
+        await tg.call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=SWITCH_KB)
+    return "", False
 
 
 async def relay(src_bot: str, dst_bot: str, chat_id, m: dict, **extra) -> dict:
@@ -270,23 +480,26 @@ async def cmd_orders(chat_id: int, user: dict):
     async with SessionLocal() as db:
         tenant = await default_tenant(db)
         customer, _ = await _client(db, tenant, user)
-        rows = (await db.execute(select(Order).where(Order.customer_id == customer.id)
+        ctx = await orgs.ctx_of(db, customer.id)  # человек ИП — заказы своих адресов (или всей ИП)
+        rows = (await db.execute(select(Order).where(orgs.order_cond(customer.id, ctx))
                                  .order_by(Order.id.desc()).limit(8))).scalars().all()
+        pts = await _point_names(db, [o.point_id for o in rows]) if ctx else {}
         await db.commit()
     if not rows:
         return await tg.call("sendMessage", chat_id=chat_id, parse_mode="HTML", text=RT(tenant, "reply.no_orders"),
                              reply_markup={"inline_keyboard": [[{"text": RT(tenant, "menu.open_price"), "web_app": webapp("/")}]]})
     text = ["<b>Мои заказы</b>", ""] + [
         f"{STATUS_EMOJI.get(o.status, '')} №{o.number} · {o.created_at.astimezone(TZ):%d.%m} · {ns.money(o.total)} — {ORDER_STATUSES[o.status]}"
+        + (f"\n      📍 {esc(_short(pts[o.point_id], 40))}" if o.point_id in pts else "")
         for o in rows]
     kb = [[{"text": f"№{o.number}", "callback_data": f"c:o:{o.id}"} for o in rows[i:i + 4]] for i in range(0, len(rows), 4)]
     await tg.call("sendMessage", chat_id=chat_id, text="\n".join(text), parse_mode="HTML", reply_markup={"inline_keyboard": kb})
 
 
-def _client_order_kb(o: Order, tenant: Tenant | None = None) -> dict:
+def _client_order_kb(o: Order, tenant: Tenant | None = None, can_act: bool = True) -> dict:
     kb = [[{"text": "Открыть заказ" + (" · повторить" if o.status in orders.CLOSED else ""),
             "web_app": webapp(f"/orders/{o.id}")}]]
-    if o.status == "new":
+    if o.status == "new" and can_act:
         kb.append([{"text": RT(tenant, "order.btn_cancel"), "callback_data": f"c:oc?:{o.id}"}])
     kb.append([{"text": RT(tenant, "order.btn_question"), "callback_data": f"c:talk:{o.id}"}])
     return {"inline_keyboard": kb}
@@ -298,9 +511,14 @@ async def client_order(chat_id: int, user: dict, oid: int, msg: dict | None = No
         tenant = await default_tenant(db)
         customer, _ = await _client(db, tenant, user)
         o = (await db.execute(select(Order).where(Order.id == oid).with_for_update())).scalar_one_or_none()
-        if not o or o.customer_id != customer.id:
+        ctx = await orgs.ctx_of(db, customer.id)  # ИП: видны заказы своих адресов, отменяет автор или владелец
+        if not o or o.tenant_id != tenant.id or not orgs.can_see_order(customer.id, ctx, o):
             await db.commit()
             return "Заказ не найден"
+        can_act = orgs.can_act_on_order(customer.id, ctx, o)
+        if action in ("cancel?", "cancel") and not can_act:
+            await db.commit()
+            return "Отменить может тот, кто оформил заказ, или владелец ИП"
         if action == "cancel?":
             if o.status != "new":
                 return "Заказ уже у менеджера — напишите ему, чтобы отменить"
@@ -322,9 +540,9 @@ async def client_order(chat_id: int, user: dict, oid: int, msg: dict | None = No
         text = ns.order_text(o, None, v=modules.vocab(t), title="Заказ")
     if msg and action:
         await tg.call("editMessageText", chat_id=msg["chat"]["id"], message_id=msg["message_id"], text=text,
-                      parse_mode="HTML", reply_markup=_client_order_kb(o, tenant))
+                      parse_mode="HTML", reply_markup=_client_order_kb(o, tenant, can_act))
         return "Заказ отменён" if action == "cancel" else None
-    await tg.call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=_client_order_kb(o, tenant))
+    await tg.call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", reply_markup=_client_order_kb(o, tenant, can_act))
     return None
 
 
@@ -415,8 +633,10 @@ async def cmd_novinki(chat_id: int):
 # ---------------- Переписка клиента с менеджером ----------------
 
 async def _save_to_chat(db: AsyncSession, tenant: Tenant, customer_id: int, author: str, m: dict, body: str,
-                        order_id: int | None = None, staff: StaffUser | None = None, bot: str | None = None) -> None:
-    """Сообщение из Telegram — в общий чат клиента (фото сохраняются у нас, остальные вложения — пометкой)."""
+                        order_id: int | None = None, staff: StaffUser | None = None, bot: str | None = None,
+                        org_id: int | None = None) -> OrderMessage:
+    """Сообщение из Telegram — в общий чат клиента (фото сохраняются у нас, остальные вложения — пометкой).
+    ИП: order_id — ветка заказа, без него — общий чат организации (org_id — по умолчанию организация автора)."""
     from app.chats import service as chat
     from app.orders.feedback import _save_photo
 
@@ -433,11 +653,9 @@ async def _save_to_chat(db: AsyncSession, tenant: Tenant, customer_id: int, auth
     if not atts and not m.get("text"):
         body = (f"[вложение из {'MAX' if src == 'max' else 'Telegram'}] " + body).strip()
     oid = order_id or await chat.default_order(db, customer_id)
-    from app.customers import orgs
-
     # человек ИП: без заказа — в общий чат организации
-    chat.add(db, tenant.id, customer_id, author, body, staff=staff, attachments=atts, order_id=oid, source=src,
-             org_id=await orgs.org_id_of(db, customer_id))
+    return chat.add(db, tenant.id, customer_id, author, body, staff=staff, attachments=atts, order_id=oid, source=src,
+                    org_id=org_id or await orgs.org_id_of(db, customer_id))
 
 
 async def start_talk(chat_id: int, order_id: int | None = None):
@@ -451,53 +669,123 @@ async def start_talk(chat_id: int, order_id: int | None = None):
                   reply_markup={"inline_keyboard": [[{"text": end, "callback_data": "c:talkend"}]]})
 
 
-async def client_to_manager(m: dict, user: dict, order_id: int | None):
+async def _deliver(db: AsyncSession, tenant: Tenant, customer: Customer, ctx: orgs.Ctx | None, m: dict, user: dict,
+                   o: Order | None) -> bool | None:
+    """Сообщение клиента — в чат на сайте (у ИП — в ветку o или общий чат) и менеджерам в Telegram.
+    Ответ менеджера реплаем уходит клиенту и ложится в ту же ветку.
+    True — хоть одному менеджеру доставлено, False — не доставлено, None — получателей в Telegram нет."""
     chat_id = m["chat"]["id"]
     r = get_redis()
-    async with SessionLocal() as db:
-        tenant = await default_tenant(db)
-        customer, _ = await _client(db, tenant, user)
-        staff_all = list((await db.execute(select(StaffUser).where(StaffUser.tenant_id == tenant.id))).scalars())
-        chats = team.order_recipients(tenant, staff_all, await orders.active_manager_id(db, customer), "client_message")
-        n_orders = (await db.execute(select(func.count()).select_from(Order).where(Order.customer_id == customer.id))).scalar()
-        o = await db.get(Order, order_id) if order_id else None
-        o = o if o and o.customer_id == customer.id else None
-        body = m.get("text") or m.get("caption") or ""
-        # В общий чат на сайте: менеджер видит всю переписку в одном месте и может ответить оттуда
-        await _save_to_chat(db, tenant, customer.id, "customer", m, body, order_id=o.id if o else None)
-        await db.commit()
-        await events.publish(tenant.id, customer.id, o.id if o else 0, "message", cid=customer.id)
-        cid, cname, cphone = customer.id, customer.name, customer.phone
+    staff_all = list((await db.execute(select(StaffUser).where(StaffUser.tenant_id == tenant.id))).scalars())
+    chats = team.order_recipients(tenant, staff_all, await orders.active_manager_id(db, customer), "client_message")
+    n_orders = (await db.execute(select(func.count()).select_from(Order).where(Order.customer_id == customer.id))).scalar()
+    body = m.get("text") or m.get("caption") or ""
+    # В общий чат на сайте: менеджер видит всю переписку в одном месте и может ответить оттуда
+    await _save_to_chat(db, tenant, customer.id, "customer", m, body, order_id=o.id if o else None,
+                        org_id=ctx.org.id if ctx else None)
+    label = await thread_label(db, ctx.org, o) if ctx else None
+    await db.commit()
+    await events.publish(tenant.id, customer.id, o.id if o else 0, "message", cid=customer.id,
+                         **({"org": ctx.org.id} if ctx else {}))
+    cid, cname, cphone = customer.id, customer.name, customer.phone
+    # у ИП ответ менеджера реплаем — в ту же ветку; у обычного клиента — как раньше
+    ref = client_ref(chat_id) + (f"|{thread_enc(o)}" if ctx else "")
     if not chats:
-        return await tg.call("sendMessage", chat_id=chat_id,
-                             parse_mode="HTML", text=await T("reply.talk_fail"))
+        return None
     who = " · ".join(x for x in (esc(cname or "Без имени"), f"@{esc(user['username'])}" if user.get("username") else "",
                                  esc(cphone or "")) if x)
-    head = (f"💬 <b>Сообщение от клиента</b>\n{who}\nЗаказов: {n_orders}"
-            + (f" · вопрос по заказу №{o.number}" if o else "")
+    head = (f"💬 <b>Сообщение от клиента</b>\n{who}"
+            + (f"\n🏢 <b>{esc(label)}</b>" if label else "")
+            + f"\nЗаказов: {n_orders}"
+            + (f" · вопрос по заказу №{o.number}" if o and not ctx else "")
             + (f"\n\n{esc(body)}" if m.get("text") else "")
-            + "\n\n<i>Ответьте на это сообщение (Reply) — ответ уйдёт клиенту.</i>")
+            + "\n\n<i>Ответьте на это сообщение (Reply) — ответ уйдёт клиенту"
+            + (" в эту ветку" if ctx else "") + ".</i>")
     kb = {"inline_keyboard": [[{"text": "Карточка клиента", "url": base_url() + f"/admin/customers/{cid}"}]]}
     delivered = 0
     sb = "staff" if await tg.staff_enabled() else "client"  # менеджерам — через бота сотрудников
     for mgr in chats:
         try:
             res = await tg.call("sendMessage", bot=sb, chat_id=mgr, text=head, parse_mode="HTML", reply_markup=kb)
-            await r.set(reply_key(sb, mgr, res["message_id"]), client_ref(chat_id), ex=REPLY_TTL)
+            await r.set(reply_key(sb, mgr, res["message_id"]), ref, ex=REPLY_TTL)
             if not m.get("text"):
                 res = await relay(tg.current_bot.get(), sb, mgr, m)
-                await r.set(reply_key(sb, mgr, res["message_id"]), client_ref(chat_id), ex=REPLY_TTL)
+                await r.set(reply_key(sb, mgr, res["message_id"]), ref, ex=REPLY_TTL)
             delivered += 1
         except tg.TelegramError as e:
             log.info("переписка: менеджеру %s не доставлено: %s", mgr, e)
+    return bool(delivered)
+
+
+async def client_to_manager(m: dict, user: dict, order_id: int | None, thread: str | None = None):
+    """thread — ветка из ответа реплаем на уведомление («o<id>» | «c»). Человек ИП без явной ветки получает
+    вопрос «Куда отправить?» (если у него есть активные заказы)."""
+    chat_id = m["chat"]["id"]
+    r = get_redis()
+    enc = label = None
+    async with SessionLocal() as db:
+        tenant = await default_tenant(db)
+        customer, _ = await _client(db, tenant, user)
+        ctx = await orgs.ctx_of(db, customer.id)
+        if ctx:
+            kind, o = await _org_target(db, customer, ctx, chat_id, order_id, thread)
+            if kind == "ask":
+                await _ask_thread(db, chat_id, m, ctx.org, o)
+                await db.commit()
+                await r.expire(talk_key(chat_id), TALK_TTL)
+                return
+            enc = thread_enc(o)
+            await remember_choice(chat_id, enc)
+            label = await thread_label(db, ctx.org, o)
+        else:
+            oid = order_id or thread_oid(thread)
+            o = await db.get(Order, oid) if oid else None
+            o = o if o and o.customer_id == customer.id else None
+        delivered = await _deliver(db, tenant, customer, ctx, m, user, o)
+        await db.commit()
+    if delivered is None:
+        return await tg.call("sendMessage", chat_id=chat_id,
+                             parse_mode="HTML", text=await T("reply.talk_fail"))
     await r.expire(talk_key(chat_id), TALK_TTL)
     if not delivered:
         return await tg.call("sendMessage", chat_id=chat_id, text="Не получилось передать сообщение, попробуйте позже.")
+    if enc:
+        return await _thread_ack(chat_id, enc, label)
     if await r.set(talk_key(chat_id).replace(":talk:", ":talkack:"), 1, nx=True, ex=300):
         await tg.call("sendMessage", chat_id=chat_id, parse_mode="HTML", text=await T("reply.talk_sent"))
 
 
+async def _staff_to_org(db: AsyncSession, tenant: Tenant, staff: StaffUser | None, ctx: orgs.Ctx, m: dict,
+                        thr: str | None) -> tuple[str, str]:
+    """Ответ менеджера реплаем клиенту ИП — в ветку (или общий чат), как ответ на сайте: сообщение сохраняется,
+    непрочитанное в ветке гасится, уведомление уходит всем, кто видит ветку (владелец, «все адреса», люди адреса).
+    → (ветка, подпись ветки)."""
+    oid = thread_oid(thr) or 0
+    o = await db.get(Order, oid) if oid else None
+    if o and (o.tenant_id != tenant.id or o.org_id != ctx.org.id):
+        o = None
+    target = o.customer_id if o else ctx.org.owner_customer_id
+    body = m.get("text") or m.get("caption") or ""
+    msg = await _save_to_chat(db, tenant, target, "staff", m, body, order_id=o.id if o else None, staff=staff,
+                              bot=tg.current_bot.get(), org_id=ctx.org.id)
+    await db.flush()
+    cond = (OrderMessage.order_id == o.id) if o else \
+        orgs.common_cond(ctx.org.id, legacy_customer_ids=await orgs.member_ids(db, ctx.org.id))
+    await db.execute(update(OrderMessage).where(cond, OrderMessage.author == "customer", OrderMessage.read_at.is_(None))
+                     .values(read_at=utcnow()).execution_options(synchronize_session=False))
+    label = await thread_label(db, ctx.org, o)
+    mid = msg.id
+    await db.commit()
+    await events.publish(tenant.id, target, o.id if o else 0, "message", cid=target, org=ctx.org.id)
+    if o:
+        await try_enqueue("notify_order", o.id, f"chat:{mid}")
+    else:
+        await try_enqueue("notify_chat", mid)
+    return thread_enc(o), label
+
+
 async def manager_to_client(m: dict, user: dict, client_chat: str):
+    client_chat, thr = split_ref(client_chat)
     prov, client_chat = ("max", client_chat[4:]) if str(client_chat).startswith("max:") else ("telegram", str(client_chat))
     cbot = "max" if prov == "max" else "client"  # клиенту — его мессенджером
     async with SessionLocal() as db:
@@ -508,6 +796,14 @@ async def manager_to_client(m: dict, user: dict, client_chat: str):
         ident = (await db.execute(select(AuthIdentity).where(
             AuthIdentity.tenant_id == tenant.id, AuthIdentity.provider == prov,
             AuthIdentity.provider_uid == str(client_chat)))).scalar_one_or_none()
+        ctx = await orgs.ctx_of(db, ident.customer_id) if ident else None
+        if ctx:  # ИП: в ветку, а доставка — уведомлением всем, кто видит ветку
+            enc, label = await _staff_to_org(db, tenant, staff, ctx, m, thr)
+            r = get_redis()
+            await r.set(talk_key(client_chat, prov), 0, ex=TALK_TTL)  # ответ клиента сразу уйдёт менеджеру
+            await remember_choice(client_chat, enc, prov)  # …и в ту же ветку
+            return await tg.call("sendMessage", chat_id=m["chat"]["id"], reply_to_message_id=m["message_id"],
+                                 text=f"✅ Отправлено · {label}")
         body = m.get("text") or m.get("caption") or ""
         if ident:
             await _save_to_chat(db, tenant, ident.customer_id, "staff", m, body, staff=staff, bot=tg.current_bot.get())
@@ -651,6 +947,12 @@ async def on_callback(cq: dict):
     if data == "c:talk" or (data.startswith("c:talk:") and data[7:].isdigit()):
         await answer()
         return await start_talk(chat_id, int(data[7:]) if data.startswith("c:talk:") else None)
+    if data.startswith("c:thr:"):
+        err, alert = await thread_pick(cq, data)
+        return await answer(err, alert)
+    if data == "c:thrsw":
+        err = await thread_switch(chat_id, user, cq.get("message"))
+        return await answer(err or "", False)
     if data == "c:talkend":
         await get_redis().delete(talk_key(chat_id))
         await answer("Готово")
@@ -935,6 +1237,9 @@ async def handle(update: dict):
         target = await r.get(reply_key("client", cid, reply_to))
         if target:
             return await manager_to_client(m, user, target)
+        thr = await r.get(thread_key(cid, reply_to))
+        if thr:  # клиент ответил на уведомление по заказу (или из общего чата) — в ту же ветку
+            return await client_to_manager(m, user, None, thread=thr)
     talk = await r.get(talk_key(cid))
     if talk is not None or not text:  # режим переписки, а фото/файлы без текста — всегда вопрос менеджеру
         return await client_to_manager(m, user, int(talk) if talk and talk.isdigit() and talk != "0" else None)
