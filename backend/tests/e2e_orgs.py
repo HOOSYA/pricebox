@@ -94,6 +94,250 @@ def client(tok=None):
     return httpx.Client(base_url=API, headers=h, timeout=60)
 
 
+async def bots_threads(tid, ids, org, oA, oB, oV, oR, sent):
+    """Боты знают про ветки ИП: ответ реплаем, «Куда отправить?», подпись ветки у менеджера, ответ менеджера в ветку."""
+    print("8b. Боты: ветки чатов ИП")
+    from app.core.deps import get_redis
+    from app.notify import bot
+    from app.notify import service as ns
+    from app.notify import telegram as tg
+
+    real_default, real_enqueue = settings.default_tenant, bot.try_enqueue
+    settings.default_tenant = SLUG
+    queued = []
+
+    async def fake_enqueue(fn, *args, **kw):
+        queued.append((fn, *args))
+        return True
+    bot.try_enqueue = fake_enqueue
+    tg.current_bot.set("client")
+    r = get_redis()
+    MGR = 7100
+    users = {k: {"id": PEOPLE[k][1], "first_name": PEOPLE[k][0].partition(" ")[0],
+                 "last_name": PEOPLE[k][0].partition(" ")[2]}
+             for k in PEOPLE}
+    n = [500]
+
+    def upd(who, text=None, reply_to=None, **extra):
+        n[0] += 1
+        u = users[who] if isinstance(who, str) else {"id": who, "first_name": "Ольга"}
+        m = {"message_id": n[0], "chat": {"id": u["id"], "type": "private"}, "from": u, **extra}
+        if text is not None:
+            m["text"] = text
+        if reply_to:
+            m["reply_to_message"] = {"message_id": reply_to}
+        return {"message": m}
+
+    def cq(who, data, mid=1):
+        u = users[who]
+        return {"callback_query": {"id": "q", "from": u, "data": data,
+                                   "message": {"message_id": mid, "chat": {"id": u["id"]}}}}
+
+    def last_to(chat, method="sendMessage"):
+        return [(i + 1, p) for i, (m, p) in enumerate(sent) if m == method and str(p.get("chat_id")) == str(chat)]
+
+    async def msgs(**where):
+        async with SessionLocal() as db:
+            q = select(OrderMessage).where(OrderMessage.tenant_id == tid)
+            for k, v in where.items():
+                q = q.where(getattr(OrderMessage, k) == v if v is not None else getattr(OrderMessage, k).is_(None))
+            return list((await db.execute(q.order_by(OrderMessage.id))).scalars())
+
+    def nonce_of(p):
+        return p["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split(":")[2]
+
+    async def clear(*chats):
+        for c in chats:
+            for k in ("thrsel", "thrq", "thrn", "thrack", "talk", "talkack"):
+                await r.delete(f"tg:{k}:{c}")
+
+    try:
+        async with SessionLocal() as db:
+            mgr_row = (await db.execute(select(StaffUser).where(StaffUser.tenant_id == tid, StaffUser.email == "mgr@example.com"))).scalar_one()
+            mgr_row.telegram_id = MGR
+            own_row = (await db.execute(select(StaffUser).where(StaffUser.tenant_id == tid, StaffUser.email == "own@example.com"))).scalar_one()
+            own_row.telegram_id = 7101  # старший: ему — сообщения незакреплённого обычного клиента
+            await db.commit()
+        await clear(*(p[1] for p in PEOPLE.values()))
+
+        # уведомление Анне по ветке её заказа → ответ реплаем ложится в эту ветку
+        sent.clear()
+        async with SessionLocal() as db:
+            m3 = OrderMessage(tenant_id=tid, customer_id=ids["a"], order_id=oA["id"], org_id=org["id"], author="staff",
+                              staff_user_id=mgr_row.id, text="Уточните время")
+            db.add(m3)
+            await db.commit()
+            await ns.notify_order(db, oA["id"], f"chat:{m3.id}")
+        note = last_to(7002)
+        check(note and await r.get(bot.thread_key(7002, note[-1][0], "telegram")) == f"o{oA['id']}",
+              "уведомление по заказу запомнило ветку для ответа реплаем")
+        sent.clear()
+        await bot.handle(upd("a", "Привезите к 9", reply_to=note[-1][0]))
+        got = [m for m in await msgs(order_id=oA["id"], author="customer") if m.text == "Привезите к 9"]
+        check(got and got[0].org_id == org["id"] and got[0].customer_id == ids["a"], "ответ реплаем — в ветку заказа Анны")
+        to_mgr = last_to(MGR)
+        check(to_mgr and f"ИП Петров · №{oA['number']}" in to_mgr[0][1]["text"] and "Мира" in to_mgr[0][1]["text"],
+              f"менеджеру в Telegram видна ветка «ИП · №N · адрес» ({to_mgr[0][1]['text'][:120] if to_mgr else '—'})")
+        check(to_mgr and await r.get(bot.reply_key("client", MGR, to_mgr[0][0])) == f"7002|o{oA['id']}",
+              "ответ менеджера реплаем привязан к ветке")
+        check(any("Отправлено" in p.get("text", "") and "№" in p.get("text", "") for _, p in last_to(7002)),
+              "Анне — подтверждение, в какую ветку ушло")
+
+        # менеджер отвечает реплаем — в ту же ветку, доставка всем, кто видит ветку (очередь уведомлений)
+        sent.clear()
+        queued.clear()
+        await bot.handle(upd(MGR, "Хорошо, к 9", reply_to=to_mgr[0][0]))
+        st = [m for m in await msgs(order_id=oA["id"], author="staff") if m.text == "Хорошо, к 9"]
+        check(st and st[0].org_id == org["id"] and st[0].staff_user_id == mgr_row.id, "ответ менеджера из Telegram — в ветку заказа")
+        check(("notify_order", oA["id"], f"chat:{st[0].id}") in queued if st else False,
+              "доставка ответа — уведомлением ветки (владельцу, «всем адресам», адресу)")
+        check(not last_to(7002) and any("ИП Петров" in p.get("text", "") for _, p in last_to(MGR)),
+              "напрямую клиенту не дублируется; менеджеру — «Отправлено · ветка»")
+        check(got and (await msgs(id=got[0].id))[0].read_at is not None, "сообщения ветки прочитаны менеджером")
+
+        # следующее сообщение Анны без реплая — в ту же ветку без вопроса
+        sent.clear()
+        await bot.handle(upd("a", "Спасибо"))
+        check(any(m.text == "Спасибо" for m in await msgs(order_id=oA["id"])), "после ответа менеджера — в ту же ветку, без вопроса")
+        check(not any("Куда отправить" in p.get("text", "") for _, p in last_to(7002)), "вопрос «Куда отправить?» не задан")
+
+        # «Куда отправить?»: Вера (все адреса) без выбранной ветки
+        await clear(7004)
+        sent.clear()
+        await bot.handle(upd("all", "/manager"))
+        await bot.handle(upd("all", "Вопрос раз"))
+        await bot.handle(upd("all", "Вопрос два"))
+        asks = [(i, p) for i, p in last_to(7004) if "Куда отправить" in p.get("text", "")]
+        check(len(asks) == 1, f"вопрос «Куда отправить?» задан один раз на два сообщения ({len(asks)})")
+        kb = asks[0][1]["reply_markup"]["inline_keyboard"] if asks else []
+        datas = [b["callback_data"] for row in kb for b in row]
+        check(len(datas) >= 3 and datas[0].endswith(":c") and any(d.endswith(f":o{oB['id']}") for d in datas)
+              and len(datas) <= 6 and all(len(d.encode()) <= 64 for d in datas),
+              f"кнопки: общий чат + активные заказы (≤5), callback_data короткие ({datas})")
+        check(not any(m.text.startswith("Вопрос") for m in await msgs(customer_id=ids["all"])), "до выбора сообщения не сохранены")
+        nonce = nonce_of(asks[0][1]) if asks else "x"
+        sent.clear()
+        await bot.handle(cq("all", f"c:thr:{nonce}:o{oB['id']}", mid=asks[0][0] if asks else 1))
+        vb = [m.text for m in await msgs(order_id=oB["id"], customer_id=ids["all"])]
+        check(vb == ["Вопрос раз", "Вопрос два"], f"оба сообщения ушли в выбранную ветку ({vb})")
+        check(any(m == "editMessageText" and "Отправлено" in p.get("text", "") and "c:thrsw" in str(p.get("reply_markup"))
+                  for m, p in sent), "вопрос превратился в подтверждение с кнопкой «Сменить ветку»")
+        await bot.handle(upd("all", "Вопрос три"))
+        check("Вопрос три" in [m.text for m in await msgs(order_id=oB["id"])], "выбор запомнен: третье — туда же")
+        sent.clear()
+        await bot.handle(cq("all", f"c:thr:{nonce}:c"))
+        check(any(m == "answerCallbackQuery" and "устарела" in (p.get("text") or "") for m, p in sent), "старая кнопка не срабатывает")
+        sent.clear()
+        await bot.handle(cq("all", "c:thrsw"))
+        sw = [p for _, p in last_to(7004) if "Куда отправлять" in p.get("text", "")]
+        check(sw, "«Сменить ветку» — снова выбор")
+        await bot.handle(cq("all", f"c:thr:{nonce_of(sw[0]) if sw else 'x'}:c"))
+        await bot.handle(upd("all", "В общий"))
+        vc = [m for m in await msgs(customer_id=ids["all"]) if m.text == "В общий"]
+        check(vc and vc[0].order_id is None and vc[0].org_id == org["id"], "после смены — в общий чат ИП")
+        # фото без подписи (без режима переписки) — тоже с выбором ветки
+        await clear(7004)
+        sent.clear()
+        await bot.handle(upd("all", photo=[{"file_id": "F1", "file_size": 10}], caption="Фото витрины"))
+        asks = [p for _, p in last_to(7004) if "Куда отправить" in p.get("text", "")]
+        check(asks, "фото: вопрос «Куда отправить?»")
+        await bot.handle(cq("all", f"c:thr:{nonce_of(asks[0]) if asks else 'x'}:o{oV['id']}"))
+        vp = [m for m in await msgs(order_id=oV["id"], customer_id=ids["all"]) if "Фото витрины" in m.text]
+        check(vp and vp[0].org_id == org["id"], "фото ушло в выбранную ветку")
+
+        # видимость: Анна не может отправить в ветку чужого адреса ни кнопкой, ни реплаем
+        await clear(7002)
+        sent.clear()
+        await bot.handle(upd("a", "/manager"))
+        await bot.handle(upd("a", "Взлом"))
+        asks = [p for _, p in last_to(7002) if "Куда отправить" in p.get("text", "")]
+        datas = [b["callback_data"] for row in (asks[0]["reply_markup"]["inline_keyboard"] if asks else []) for b in row]
+        check(asks and not any(d.endswith(f":o{oB['id']}") for d in datas) and any(d.endswith(f":o{oV['id']}") for d in datas),
+              "Анне в выборе — заказы её адреса (свой и Веры), не Ленина")
+        sent.clear()
+        await bot.handle(cq("a", f"c:thr:{nonce_of(asks[0]) if asks else 'x'}:o{oB['id']}"))
+        check(any(m == "answerCallbackQuery" and "недоступна" in (p.get("text") or "") for m, p in sent), "подделанная кнопка чужой ветки — отказ")
+        await r.set(bot.thread_key(7002, 99999, "telegram"), f"o{oB['id']}", ex=60)
+        await bot.handle(upd("a", "Взлом реплаем", reply_to=99999))
+        check(not any(m.customer_id == ids["a"] for m in await msgs(order_id=oB["id"])), "в ветку чужого адреса ничего не попало")
+
+        # список заказов в боте — видимые заказы ИП с адресом
+        sent.clear()
+        await bot.handle(upd("a", "/orders"))
+        t = (last_to(7002) or [(0, {"text": ""})])[-1][1]["text"]
+        check(f"№{oA['number']}" in t and f"№{oV['number']}" in t and f"№{oB['number']}" not in t and "Мира" in t,
+              "«Мои заказы» Анны: заказы её адреса с адресом, без Ленина")
+        sent.clear()
+        await bot.handle(cq("a", f"c:o:{oV['id']}"))
+        card = [p for _, p in last_to(7002) if "№" in p.get("text", "")]
+        check(card and "c:oc?" not in str(card[-1].get("reply_markup")), "карточка заказа Веры видна Анне, но без «Отменить»")
+        sent.clear()
+        await bot.handle(cq("a", f"c:o:{oB['id']}"))
+        check(any(m == "answerCallbackQuery" and "не найден" in (p.get("text") or "") for m, p in sent), "заказ Ленина Анне — «не найден»")
+
+        # сообщение с сайта: у менеджера видна ветка, ответ реплаем — туда же
+        sent.clear()
+        async with SessionLocal() as db:
+            mb = OrderMessage(tenant_id=tid, customer_id=ids["b"], order_id=oB["id"], org_id=org["id"], author="customer", text="С сайта")
+            mc = OrderMessage(tenant_id=tid, customer_id=ids["a"], org_id=org["id"], author="customer", text="В общий с сайта")
+            db.add_all([mb, mc])
+            await db.commit()
+            await ns.notify_order(db, oB["id"], f"chat:{mb.id}")
+            await ns.notify_chat(db, mc.id)
+        tm = last_to(MGR)
+        hb = [(i, p) for i, p in tm if "С сайта" in p["text"]]
+        hc = [(i, p) for i, p in tm if "В общий с сайта" in p["text"]]
+        check(hb and f"ИП Петров · №{oB['number']}" in hb[0][1]["text"] and "Ленина" in hb[0][1]["text"], "ветка заказа с сайта подписана у менеджера")
+        check(hb and await r.get(bot.reply_key("client", MGR, hb[0][0])) == f"7003|o{oB['id']}", "реплай на неё — в ветку Бориса")
+        check(hc and "ИП Петров · общий чат" in hc[0][1]["text"] and await r.get(bot.reply_key("client", MGR, hc[0][0])) == "7002|c",
+              "общий чат ИП подписан, реплай — в общий чат")
+        queued.clear()
+        await bot.handle(upd(MGR, "Ответ в общий", reply_to=hc[0][0] if hc else 1))
+        oc = [m for m in await msgs(author="staff") if m.text == "Ответ в общий"]
+        check(oc and oc[0].order_id is None and oc[0].org_id == org["id"] and ("notify_chat", oc[0].id) in queued,
+              "ответ менеджера — в общий чат ИП, всем людям ИП")
+
+        # MAX: «Завершить все сеансы» из уведомления о входе (c:outall) — та же логика, что в Telegram
+        from app.notify import maxbot
+        async with SessionLocal() as db:
+            mc_ = Customer(tenant_id=tid, name="Клиент MAX")
+            db.add(mc_)
+            await db.flush()
+            db.add(AuthIdentity(tenant_id=tid, customer_id=mc_.id, provider="max", provider_uid="9901", data={},
+                                verified_at=func.now()))
+            for _ in range(2):
+                db.add(Session(token_hash=token_hash(new_token()), tenant_id=tid, subject_type="customer",
+                               subject_id=mc_.id, expires_at=expires_in(days=1)))
+            await db.commit()
+            mxid = mc_.id
+        sent.clear()
+        await maxbot.handle({"update_type": "message_callback",
+                             "callback": {"callback_id": f"cb-{uuid.uuid4().hex}", "user": {"user_id": 9901}, "payload": "c:outall"},
+                             "message": {"body": {"mid": "mid.alert"}}})
+        tg.current_bot.set("client")
+        async with SessionLocal() as db:
+            left = (await db.execute(select(func.count()).where(Session.subject_type == "customer", Session.subject_id == mxid))).scalar()
+        check(left == 0 and any(m == "answerCallbackQuery" and "Завершено сеансов: 2" in (p.get("text") or "") for m, p in sent),
+              f"MAX: «Завершить все сеансы» закрыл сеансы аккаунта ({left} осталось)")
+
+        # обычный клиент — как раньше
+        sent.clear()
+        await bot.handle(upd("r", "/manager"))
+        await bot.handle(upd("r", "Обычный вопрос"))
+        rm = [m for m in await msgs(customer_id=ids["r"]) if m.text == "Обычный вопрос"]
+        check(rm and rm[0].org_id is None and rm[0].order_id == oR["id"], "обычный клиент: в свой диалог с меткой заказа")
+        hr = [p for _, p in last_to(7101) if "Обычный вопрос" in p["text"]]
+        check(hr and "🏢" not in hr[0]["text"] and not any("Куда отправить" in p.get("text", "") for _, p in last_to(7005)),
+              "обычному клиенту — без вопроса о ветке и без подписи ИП")
+    finally:
+        settings.default_tenant = real_default
+        bot.try_enqueue = real_enqueue
+        await clear(*(p[1] for p in PEOPLE.values()))
+        async with SessionLocal() as db:  # дальше шаг 9 проверяет диалог обычного клиента с нуля
+            await db.execute(delete(OrderMessage).where(OrderMessage.customer_id == ids["r"]))
+            await db.commit()
+
+
 async def main(path):
     tid, ids, toks = await setup()
     try:
@@ -356,6 +600,7 @@ async def main(path):
         to = sorted(p["chat_id"] for m, p in sent if m == "sendMessage")
         check(to == ["7001", "7002", "7004"], f"претензия: автор, владелец, «все адреса»; Борису нет, без дублей ({to})")
 
+        await bots_threads(tid, ids, org, oA, oB, oV, oR, sent)
         settings.telegram_bot_token = ""
         integrations.invalidate()
 

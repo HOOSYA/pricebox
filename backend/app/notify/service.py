@@ -298,6 +298,57 @@ async def _email_fallback(db: AsyncSession, tenant_id: int, customer_id: int, ke
     return retry
 
 
+# ---------------- Ответ реплаем → нужная ветка чата (app.notify.bot) ----------------
+
+async def remember_thread(entry: NotificationLog, kind: str, ref_id: int, prov: str) -> None:
+    """Клиенту ушло уведомление по заказу (или сообщение общего чата): его ответ реплаем на это сообщение в боте
+    ляжет в ветку этого заказа (у ИП) / будет вопросом по этому заказу, а не уйдёт в поиск по прайсу."""
+    p = getattr(entry, "payload", None) or {}
+    if getattr(entry, "status", None) != "sent" or not p.get("message_id") or kind not in ("order_client", "chat_client"):
+        return
+    from app.core.deps import get_redis
+    from app.notify.bot import REPLY_TTL, thread_key
+
+    try:
+        await get_redis().set(thread_key(entry.recipient, p["message_id"], prov),
+                              f"o{ref_id}" if kind == "order_client" else "c", ex=REPLY_TTL)
+    except Exception:  # noqa: BLE001 — без связки ответ просто уйдёт по обычным правилам бота
+        log.warning("не запомнена ветка уведомления %s", entry.dedup_key)
+
+
+async def reply_ref(db: AsyncSession, customer_id: int) -> str | None:
+    """Куда уйдёт ответ менеджера реплаем из Telegram: Telegram клиента, а если его нет — MAX."""
+    idents = (await db.execute(select(AuthIdentity).where(
+        AuthIdentity.customer_id == customer_id, AuthIdentity.provider.in_(["telegram", "max"])).order_by(AuthIdentity.id))).scalars().all()
+    ident = next((i for i in idents if i.provider == "telegram"), None) or next((i for i in idents if i.provider == "max"), None)
+    return (f"max:{ident.provider_uid}" if ident.provider == "max" else ident.provider_uid) if ident else None
+
+
+async def org_thread_head(db: AsyncSession, o: Order) -> str | None:
+    """Подпись ветки заказа ИП для менеджера: «ИП Петров · №17 · Мира»."""
+    if not o.org_id:
+        return None
+    from app.models import CustomerOrg
+    from app.notify.bot import thread_label
+
+    org = await db.get(CustomerOrg, o.org_id)
+    return await thread_label(db, org, o) if org else None
+
+
+async def remember_staff_replies(db: AsyncSession, key: str, chats, ref: str | None) -> None:
+    """Уведомления менеджерам (dedup_key = «<key>:<чат>») → ответ реплаем на них уходит в ref («<клиент>|<ветка>»)."""
+    if not ref:
+        return
+    from app.core.deps import get_redis
+    from app.notify.bot import REPLY_TTL, reply_key
+
+    for chat in chats or []:
+        e = (await db.execute(select(NotificationLog).where(NotificationLog.dedup_key == f"{key}:{chat}"))).scalar_one_or_none()
+        p = (e.payload or {}) if e else {}
+        if e and e.status == "sent" and p.get("message_id"):
+            await get_redis().set(reply_key(p.get("bot") or "client", chat, p["message_id"]), ref, ex=REPLY_TTL)
+
+
 async def send_client(db: AsyncSession, tenant_id: int, targets: list[dict], key: str, kind: str, ref_id: int,
                       text: str, markup: dict | None, customer_id: int | None = None,
                       push_text: tuple[str, str] | None = None, event: str | None = "orders") -> bool:
@@ -314,6 +365,7 @@ async def send_client(db: AsyncSession, tenant_id: int, targets: list[dict], key
             delivered = True
             continue
         r = await _send(db, entry, text, markup, bot=t["bot"])
+        await remember_thread(entry, kind, ref_id, t["prov"])
         retry |= r
         delivered |= entry.status == "sent"
         pending |= r
@@ -592,9 +644,16 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
                             push_text=(f"Претензия по заказу №{o.number} передана", "Ответ менеджера придёт в чат заказа."),
                             audience=True)
         elif m.author == "customer":
-            await send(order_recipients(tenant, staff, o.manager_id, "order_chat"),
-                       f"💬 <b>Заказ №{o.number}</b> · {who}\n\n{body}", staff_kb, "chat",
+            chats = order_recipients(tenant, staff, o.manager_id, "order_chat")
+            # ИП: видно, какая ветка; ответ реплаем из Telegram — в эту же ветку
+            head = await org_thread_head(db, o) if m.org_id else None
+            ref = await reply_ref(db, m.customer_id) if head else None
+            hint = "\n\n<i>Ответьте на это сообщение (Reply) — ответ уйдёт в эту ветку.</i>" if ref else ""
+            await send(chats, (f"💬 <b>{esc(head)}</b> · {who}" if head else f"💬 <b>Заказ №{o.number}</b> · {who}")
+                       + f"\n\n{body}{hint}", staff_kb, "chat",
                        (f"{name_raw} · заказ №{o.number}", msg_body(m)), "order_chat", email=True)
+            if ref and tg_on:
+                await remember_staff_replies(db, f"t{tenant.id}:order:{o.id}:{kind}", chats, f"{ref}|o{o.id}")
         elif m.author == "staff":
             name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
             await to_client(f"💬 <b>{esc(name)}</b> по заказу №{o.number}:\n\n{body}", "chat",
@@ -798,8 +857,12 @@ async def notify_chat(db: AsyncSession, message_id: int) -> bool:
         from app.notify.bot import REPLY_TTL, reply_key
 
         who = esc(c.name or "Клиент") + (f" · {esc(c.company)}" if c.company else "")
-        if m.org_id:  # общий чат ИП — так и подписываем
-            who += " · общий чат ИП"
+        if m.org_id:  # общий чат ИП — так и подписываем; ответ реплаем — в общий чат ИП
+            from app.models import CustomerOrg
+
+            org = await db.get(CustomerOrg, m.org_id)
+            who = esc(c.name or "Клиент") + f" · {esc(org.name if org else 'ИП')} · общий чат"
+            ref = f"{ref}|c" if ref else None
         hint = "\n\n<i>Ответьте на это сообщение (Reply) — ответ уйдёт клиенту.</i>" if ident else ""
         kb = {"inline_keyboard": [[{"text": "Открыть чат", "url": f"{base}/admin/chats/{c.id}"}]]}
         for chat in order_recipients(tenant, staff, c.manager_id, "order_chat") if tg_on else []:
