@@ -15,6 +15,7 @@ from app.catalog import admin as catalog_admin
 from app.catalog import images as catalog_images
 from app.catalog import public as catalog_public
 from app.chats import router as chats_router
+from app.customers import orgs_api
 from app.core.config import settings
 from app.notify import integrations_api
 from app.notify import maxbot
@@ -158,6 +159,9 @@ app.include_router(catalog_public.router)
 app.include_router(pricing_router.router)
 app.include_router(pricing_router.products_router)
 app.include_router(orders_router.router)
+app.include_router(orgs_api.me)
+app.include_router(orgs_api.invite)
+app.include_router(orgs_api.admin)
 app.include_router(orders_cart.router)
 app.include_router(orders_feedback.router)
 app.include_router(mailing_router.router)

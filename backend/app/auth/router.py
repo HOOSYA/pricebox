@@ -52,6 +52,9 @@ def customer_out(c: Customer, identities: list[AuthIdentity] | None = None) -> d
 async def _out(db, customer: Customer) -> dict:
     out = customer_out(customer, await identities_of(db, customer))
     out["staff_role"] = await _staff_role(db, customer)  # кнопка «Управление» видна сразу после входа
+    from app.customers import orgs
+
+    out.update(await orgs.me_brief(db, customer))  # ИП: организация, роль; скидка — общая скидка ИП
     return out
 
 

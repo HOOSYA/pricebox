@@ -221,7 +221,7 @@ async def create_order(
     db: AsyncSession, tenant: Tenant, customer: Customer, *, items: list[tuple[int, int]], contact: dict,
     comment: str | None, desired_date: date | None, idempotency_key: str, expected_total: Decimal | None,
     delivery=None,
-    kind: str = "order", custom: list[tuple[str, int, str]] | None = None,
+    kind: str = "order", custom: list[tuple[str, int, str]] | None = None, org=None,
 ) -> tuple[Order, bool]:
     """Создаёт заказ. Возвращает (заказ, создан_сейчас). Повтор с тем же ключом отдаёт уже созданный заказ."""
     await _lock_tenant(db, tenant.id)
@@ -267,7 +267,10 @@ async def create_order(
         raise HTTPException(409, {"code": "cart_changed",
                                   "message": "Цены или наличие изменились — проверьте корзину", "quote": q})
 
-    disc = clamp_discount(tenant, customer.discount_pct)
+    from app.customers import orgs
+
+    # в ИП скидка одна на организацию — скидка владельца
+    disc = clamp_discount(tenant, (await orgs.pricing_customer(db, org, customer)).discount_pct)
     order = Order(
         tenant_id=tenant.id, number=await next_number(db, tenant), customer_id=customer.id, status="new",
         contact=contact, comment=comment, desired_date=desired_date, subtotal=q2(total),
@@ -275,6 +278,7 @@ async def create_order(
         total=with_discount(total, disc), kind=kind, preorder_round=pre_round,
         price_version_id=None if kind == "preorder" else tenant.current_price_version_id, idempotency_key=idempotency_key,
         manager_id=await active_manager_id(db, customer),  # заказ сразу уходит закреплённому менеджеру
+        org_id=org.org.id if org else None, point_id=(delivery or {}).get("point_id") if org else None,
     )
     order.items = [
         OrderItem(product_id=l.product.id, title=l.product.title, pack_qty=l.pi.pack_qty, price_unit=l.pi.price_unit,
@@ -293,7 +297,8 @@ async def create_order(
     db.add(OrderStatusHistory(order_id=order.id, from_status=None, to_status="new", source="customer"))
     for it in order.items if marks_shown(tenant) else ():
         if it.product_id in marks:
-            db.add(OrderMessage(tenant_id=order.tenant_id, customer_id=order.customer_id, order_id=order.id, author="system", text=(
+            db.add(OrderMessage(tenant_id=order.tenant_id, customer_id=order.customer_id, order_id=order.id, author="system",
+                                org_id=order.org_id, text=(
                 f"«{it.title}»: {ITEM_STATUSES[it.status].lower()}" + (f" — {it.status_note}" if it.status_note else ""))))
 
     # Контакты из заказа дополняют профиль: в следующий раз вводить их не придётся
@@ -406,6 +411,8 @@ def order_out(o: Order, *, telegram: dict | None = None, full: bool = True) -> d
         "claim_status": o.claim_status, "claim_at": o.claim_at,
         "delivery": delivery_out(o.delivery),
     }
+    if o.org_id:  # заказ ИП: адрес организации и ветка чата
+        d.update(org_id=o.org_id, point_id=o.point_id, chat_in_common=bool(o.chat_in_common))
     if full:
         d["items"] = [item_out(it) for it in sorted(o.items, key=lambda x: x.id or 0)]
     return d

@@ -49,6 +49,16 @@ async function remove() {
   } finally { busy.value = false }
 }
 const c = ref<CustomerFull | null>(null)
+const orgPoint = (id: number) => { const p = c.value?.org?.points.find((x) => x.id === id); return p ? p.title || p.address : '' }
+async function makeOrg() {
+  if (!c.value) return
+  const name = prompt('Название организации (ИП / ООО)', c.value.company || c.value.name || '')
+  if (!name || name.trim().length < 2) return
+  try {
+    await adminApi(`/admin/customers/${c.value.id}/org`, { method: 'POST', body: { name: name.trim() } })
+    c.value = await adminApi<CustomerFull>(`/admin/customers/${c.value.id}`)
+  } catch (e) { alert((e as Error).message) }
+}
 const error = ref('')
 const busy = ref(false)
 const editing = ref(false)
@@ -201,7 +211,25 @@ const vkUrl = (x: CustomerFull) => x.identities.vk ? `https://vk.com/id${x.ident
           </ul>
         </section>
 
-        <PointsManager :base="`/admin/customers/${c.id}/points`" staff title="Точки и адреса"
+        <section v-if="c.org" class="card p-5">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-sm font-semibold"><span class="mr-1 rounded bg-wine-100 px-1.5 text-[10px] font-bold text-wine-800 dark:bg-night-line dark:text-wine-100">ИП</span>{{ c.org.name }}</p>
+            <RouterLink :to="`/admin/chats/${c.org.owner_id}`" class="text-sm font-semibold text-wine-700 hover:underline dark:text-wine-200">Чаты ИП</RouterLink>
+          </div>
+          <p class="mt-1 text-xs muted">{{ c.org.role === 'owner' ? 'Владелец организации' : c.org.all_points ? 'Отвечает за все адреса' : 'Отвечает за адреса: ' + (c.org.point_ids.map(orgPoint).join(', ') || 'не назначены') }}<template v-if="c.org.inn"> · ИНН {{ c.org.inn }}</template></p>
+          <p class="mb-1 mt-3 text-xs font-semibold uppercase tracking-wide muted">Люди</p>
+          <ul class="space-y-1 text-sm">
+            <li v-for="m in c.org.members" :key="m.id"><RouterLink :to="`/admin/customers/${m.customer_id}`" class="font-semibold hover:underline">{{ m.name }}</RouterLink>
+              <span class="text-xs muted"> · {{ m.role === 'owner' ? 'владелец' : m.all_points ? 'все адреса' : m.point_ids.map(orgPoint).join(', ') || 'без адресов' }}</span></li>
+          </ul>
+          <p class="mt-2 text-[11px] muted">Людей приглашает и раздаёт им адреса владелец ИП в своём профиле. Скидка ИП — скидка владельца.</p>
+        </section>
+        <section v-else class="card flex items-center gap-3 p-4">
+          <p class="min-w-0 flex-1 text-xs muted">Несколько магазинов с разными людьми? Сделайте клиента владельцем ИП — он сам пригласит людей на адреса.</p>
+          <button type="button" class="btn-ghost h-9 shrink-0 px-3 text-sm" :disabled="busy" @click="makeOrg">Сделать ИП</button>
+        </section>
+
+        <PointsManager :base="`/admin/customers/${c.id}/points`" staff :title="c.org ? 'Адреса ИП' : 'Точки и адреса'"
           hint="Магазины клиента: адрес и кто принимает. Выбираются при оформлении и в заказе." />
 
         <section class="card p-5">

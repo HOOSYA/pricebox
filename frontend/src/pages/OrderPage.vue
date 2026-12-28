@@ -6,6 +6,7 @@ import { api } from '@/api/client'
 import { ITEM_STATUS, ORDER_STATUS, type Order, type OrderItem, type Quote } from '@/api/types'
 import { dateTime, dayMonth, money, itemIcon, vocab } from '@/api/format'
 import { useCart } from '@/stores/cart'
+import { useAuth } from '@/stores/auth'
 import Icon from '@/components/Icon.vue'
 import OrderChat from '@/components/OrderChat.vue'
 import BottomSheet from '@/components/BottomSheet.vue'
@@ -17,6 +18,13 @@ const route = useRoute()
 const router = useRouter()
 const cart = useCart()
 const order = ref<Order | null>(null)
+const auth = useAuth()
+// заказ ИП: «показывать переписку в общем чате» (владелец и «все адреса»)
+async function toggleCommon(on: boolean) {
+  if (!order.value) return
+  try { await api(`/orders/${order.value.id}/chat`, { method: 'PATCH', body: { in_common: on } }); order.value.chat_in_common = on }
+  catch (e) { note.value = (e as Error).message }
+}
 const error = ref('')
 const busy = ref(false)
 const note = ref('')
@@ -266,8 +274,16 @@ async function cancel() {
         <Icon name="chevron" :size="18" class="muted" />
       </button>
 
-      <OrderChat class="mt-4" :order-id="order.id" :tick="chatTick" :unread="order.unread" :title="`Чат по заказу №${order.number}`" />
-      <RouterLink :to="`/chat?order=${order.id}`" class="mt-2 flex items-center justify-center gap-1 py-1 text-sm font-medium text-wine-700 hover:underline dark:text-wine-200">Вся переписка с менеджером<Icon name="chevron" :size="14" /></RouterLink>
+      <div v-if="order.org_id" class="card mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 p-3 text-sm">
+        <span class="min-w-0 flex-1"><span class="font-semibold">Заказ ИП</span><span class="muted"> · {{ order.mine ? 'ваш' : `оформил(а) ${order.contact?.name || 'сотрудник'}` }}</span></span>
+        <label v-if="order.can_toggle_chat" class="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+          <input type="checkbox" :checked="order.chat_in_common" class="h-4 w-4 accent-wine-700" @change="toggleCommon(($event.target as HTMLInputElement).checked)" />
+          Переписка видна в общем чате ИП
+        </label>
+        <span v-else class="text-xs muted">{{ order.chat_in_common ? 'Переписка видна в общем чате ИП' : 'У заказа своя ветка чата' }}</span>
+      </div>
+      <OrderChat class="mt-4" :order-id="order.id" :tick="chatTick" :unread="order.unread" :title="`Чат по заказу №${order.number}`" :me-id="auth.customer?.id" />
+      <RouterLink :to="order.org_id ? '/chat' : `/chat?order=${order.id}`" class="mt-2 flex items-center justify-center gap-1 py-1 text-sm font-medium text-wine-700 hover:underline dark:text-wine-200">{{ order.org_id ? 'Общий чат ИП' : 'Вся переписка с менеджером' }}<Icon name="chevron" :size="14" /></RouterLink>
 
       <BottomSheet :open="claimOpen" title="Проблема с заказом" @close="claimOpen = false">
         <p class="text-sm muted">Что случилось?</p>
@@ -301,7 +317,7 @@ async function cancel() {
       <p v-if="note" class="mt-4 rounded-2xl bg-wine-50 p-3 text-sm dark:bg-night-line">{{ note }}</p>
       <div class="mt-4 grid gap-2">
         <button class="btn-primary" :disabled="busy" @click="repeat"><Icon name="refresh" :size="18" />Повторить заказ</button>
-        <button v-if="order.status === 'new'" class="btn-ghost" :disabled="busy" @click="cancel">Отменить заказ</button>
+        <button v-if="order.status === 'new' && order.can_act !== false" class="btn-ghost" :disabled="busy" @click="cancel">Отменить заказ</button>
         <RouterLink v-if="created" to="/catalog" class="btn-ghost">Вернуться в каталог</RouterLink>
       </div>
     </template>

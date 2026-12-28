@@ -64,8 +64,10 @@ export interface Customer {
   access?: 'approved' | 'pending' | 'rejected'
   contacts?: Contact[]
   staff_role?: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing' | 'storekeeper' | null
-  /** Персональная скидка, % — применяется к сумме заказа */
+  /** Персональная скидка, % — применяется к сумме заказа (в ИП — скидка организации) */
   discount_pct?: number
+  /** ИП, в которой состоит аккаунт: owner — владелец, full — видит все адреса */
+  org?: { id: number; name: string; role: 'owner' | 'member'; full: boolean; owner: boolean } | null
 }
 
 export interface Providers {
@@ -127,6 +129,30 @@ export interface ChatMessage {
   id: number; author: 'customer' | 'staff' | 'system'; text: string; at: string; read: boolean; by: string | null
   attachments: Photo[]; kind: 'text' | 'claim'
   source?: 'web' | 'telegram' | 'max'; order_id?: number | null; order_number?: number | null
+  /** ИП: кто из людей организации написал */
+  who?: string | null; customer_id?: number
+}
+export interface OrgPoint { id: number; title: string; address: string }
+/** Ветка чата заказа ИП */
+export interface OrgThread {
+  id: number; number: number; status: OrderStatus; status_label: string; total: number; created_at: string
+  point: OrgPoint | null; person?: string | null; customer_id?: number; mine?: boolean
+  in_common: boolean; can_toggle?: boolean; archived: boolean; unread: number; last_at?: string | null
+}
+/** Чаты ИП: общий чат + ветки заказов */
+export interface OrgChats {
+  id: number; name: string; common: { unread: number; last_at?: string | null }; threads: OrgThread[]
+  points?: OrgPoint[]; role?: string; full?: boolean
+}
+export interface OrgMember {
+  id: number; customer_id: number; name: string; phone: string | null; role: 'owner' | 'member'; role_label: string
+  all_points: boolean; point_ids: number[]; since: string
+}
+export interface OrgInvite { id: number; label: string; point_ids: number[]; all_points: boolean; created_at: string; expires_at: string; url?: string }
+export interface OrgInfo {
+  id: number; name: string; inn: string | null; owner_id: number; points: OrgPoint[]
+  me?: { role: 'owner' | 'member'; role_label: string; all_points: boolean; point_ids: number[]; owner: boolean; full: boolean }
+  members?: OrgMember[]; invites?: OrgInvite[]
 }
 /** Заказ, к которому можно отнести сообщение общего чата */
 export interface ChatOrder { id: number; number: number; status: OrderStatus }
@@ -159,6 +185,8 @@ export interface Order {
   rating?: number | null; rating_comment?: string | null; rated_at?: string | null
   claim_status?: 'open' | 'resolved' | null; claim_at?: string | null
   can_claim?: boolean; can_rate?: boolean; claim_reasons?: Record<string, string>
+  /** Заказ ИП: адрес организации и ветка чата (chat_in_common — видна в общем чате ИП) */
+  org_id?: number; point_id?: number | null; chat_in_common?: boolean; mine?: boolean; can_toggle_chat?: boolean; can_act?: boolean
   items?: OrderItem[]
   history?: { from?: OrderStatus | null; to: OrderStatus; at: string; source?: string; comment?: string | null; by?: string | null }[]
 }

@@ -433,7 +433,11 @@ async def _save_to_chat(db: AsyncSession, tenant: Tenant, customer_id: int, auth
     if not atts and not m.get("text"):
         body = (f"[вложение из {'MAX' if src == 'max' else 'Telegram'}] " + body).strip()
     oid = order_id or await chat.default_order(db, customer_id)
-    chat.add(db, tenant.id, customer_id, author, body, staff=staff, attachments=atts, order_id=oid, source=src)
+    from app.customers import orgs
+
+    # человек ИП: без заказа — в общий чат организации
+    chat.add(db, tenant.id, customer_id, author, body, staff=staff, attachments=atts, order_id=oid, source=src,
+             org_id=await orgs.org_id_of(db, customer_id))
 
 
 async def start_talk(chat_id: int, order_id: int | None = None):

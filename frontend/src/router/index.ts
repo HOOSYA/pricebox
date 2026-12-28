@@ -19,6 +19,7 @@ export const router = createRouter({
     { path: '/credits', component: lazy(() => import('@/pages/CreditsPage.vue')) },
     { path: '/profile', component: lazy(() => import('@/pages/ProfilePage.vue')) },
     { path: '/invite/:token', component: lazy(() => import('@/pages/InvitePage.vue')) },
+    { path: '/org-invite', component: lazy(() => import('@/pages/OrgInvitePage.vue')) },
     { path: '/login', component: lazy(() => import('@/pages/LoginPage.vue')) },
     { path: '/setup', component: lazy(() => import('@/pages/SetupPage.vue')), meta: { bare: true } },
     { path: '/auth/email/verify', component: lazy(() => import('@/pages/auth/AuthCallback.vue')), props: { kind: 'verify' } },

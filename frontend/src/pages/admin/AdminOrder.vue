@@ -11,6 +11,7 @@ import Avatar from '@/components/Avatar.vue'
 import { callTo, telHref } from '@/composables/telegram'
 import BottomSheet from '@/components/BottomSheet.vue'
 import OrderChatCard from '@/components/admin/OrderChatCard.vue'
+import OrderOrgCard from '@/components/admin/OrderOrgCard.vue'
 import { useLive } from '@/composables/live'
 import DeliveryPicker from '@/components/DeliveryPicker.vue'
 import { deliveryBody, deliveryIcon, deliveryPlace, deliveryValid } from '@/composables/delivery'
@@ -48,10 +49,10 @@ async function openDelivery() {
   }
 }
 async function saveDelivery() {
-  if (!deliveryValid(dlv.value)) { dlvErr.value = dlv.value.type ? 'Укажите адрес' : 'Выберите способ'; return }
+  if (!deliveryValid(dlv.value, !!o.value?.org)) { dlvErr.value = dlv.value.type ? 'Укажите адрес' : 'Выберите способ'; return }
   dlvBusy.value = true; dlvErr.value = ''
   try {
-    o.value = await adminApi<AdminOrder>(`/admin/orders/${o.value!.id}/delivery`, { method: 'PUT', body: deliveryBody(dlv.value) })
+    o.value = await adminApi<AdminOrder>(`/admin/orders/${o.value!.id}/delivery`, { method: 'PUT', body: deliveryBody(dlv.value, !!o.value?.org) })
     dlvOpen.value = false
   } catch (e) { dlvErr.value = (e as Error).message } finally { dlvBusy.value = false }
 }
@@ -463,7 +464,9 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
       </div>
 
       <aside class="max-lg:contents lg:space-y-4">
-        <OrderChatCard ref="chat" class="max-lg:order-3" :class="tabCls('info')" :order-id="o.id" :number="o.number" :status="o.status" :customer-id="o.customer_id" :customer-name="o.contact.name" :tick="chatTick" :unread="o.unread" @read="load" />
+        <OrderChatCard ref="chat" class="max-lg:order-3" :class="tabCls('info')" :order-id="o.id" :number="o.number" :status="o.status" :customer-id="o.customer_id" :customer-name="o.contact.name" :tick="chatTick" :unread="o.unread" @read="load"
+          :org-id="o.org?.id" :org-owner-id="o.org?.owner_id" />
+        <OrderOrgCard v-if="o.org" class="max-lg:order-3" :class="tabCls('info')" :order="o" @changed="(v) => { if (o?.org) o.org.chat_in_common = v }" />
         <!-- Клиент -->
         <!-- Доставка -->
         <section class="card p-4 max-lg:order-2 sm:p-5" :class="tabCls('info')">
@@ -486,7 +489,7 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
         </section>
         <BottomSheet :open="dlvOpen" title="Получение заказа" @close="dlvOpen = false">
           <div class="space-y-4 p-4">
-            <DeliveryPicker v-model="dlv" :points="dlvPoints" :can-save="!!o.customer_id" save-label="Сохранить в адреса клиента" />
+            <DeliveryPicker v-model="dlv" :points="dlvPoints" :can-save="!!o.customer_id && !o.org" :org="!!o.org" save-label="Сохранить в адреса клиента" />
             <p v-if="dlvErr" class="text-sm text-wine-600 dark:text-wine-300">{{ dlvErr }}</p>
             <button class="btn-primary h-12 w-full" :disabled="dlvBusy" @click="saveDelivery">Сохранить</button>
           </div>

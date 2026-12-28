@@ -5,15 +5,18 @@ import type { CustomerPoint, DeliveryInput } from '@/api/types'
 import { DELIVERY_TYPES } from '@/composables/delivery'
 import Icon from './Icon.vue'
 
-const props = withDefaults(defineProps<{ points: CustomerPoint[]; canSave?: boolean; saveLabel?: string }>(),
-  { canSave: true, saveLabel: 'Сохранить в мои адреса' })
+const props = withDefaults(defineProps<{ points: CustomerPoint[]; canSave?: boolean; saveLabel?: string
+  /** ИП: заказ всегда для адреса организации (и при самовывозе); newAddress — владелец может добавить адрес */
+  org?: boolean; newAddress?: boolean }>(),
+  { canSave: true, saveLabel: 'Сохранить в мои адреса', org: false, newAddress: true })
 const d = defineModel<DeliveryInput>({ required: true })
-const needAddress = computed(() => !!d.value.type && d.value.type !== 'pickup')
+const needAddress = computed(() => !!d.value.type && (props.org || d.value.type !== 'pickup'))
+const allowNew = computed(() => !props.org || (props.newAddress && d.value.type !== 'pickup'))
 const isNew = computed(() => !d.value.point_id)
 
 function setType(t: DeliveryInput['type']) {
   const cur = d.value
-  const auto = t !== 'pickup' && !cur.point_id && !cur.address && props.points.length ? props.points[0].id : cur.point_id
+  const auto = (props.org || t !== 'pickup') && !cur.point_id && !cur.address && props.points.length ? props.points[0].id : cur.point_id
   d.value = { ...cur, type: t, point_id: auto }
 }
 function pick(id: number | null) { d.value = { ...d.value, point_id: id } }
@@ -35,7 +38,9 @@ watch(() => props.points, (ps) => { if (d.value.point_id && !ps.some((p) => p.id
     </div>
 
     <template v-if="needAddress">
-      <p class="mb-2 mt-4 text-xs font-medium muted">Куда везти</p>
+      <p class="mb-2 mt-4 text-xs font-medium muted">{{ org ? 'Для какого адреса организации' : 'Куда везти' }}</p>
+      <p v-if="org && !points.length" class="mb-2 rounded-2xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/20 dark:text-amber-100">
+        Вам пока не назначен ни один адрес — попросите владельца ИП добавить вас на адрес в профиле.</p>
       <div class="space-y-2">
         <button v-for="p in points" :key="p.id" type="button"
           class="flex w-full items-start gap-3 rounded-2xl border-2 p-3 text-left transition"
@@ -50,14 +55,14 @@ watch(() => props.points, (ps) => { if (d.value.point_id && !ps.some((p) => p.id
             <span v-if="p.contact_name || p.contact_phone" class="mt-0.5 block text-xs muted">Принимает: {{ [p.contact_name, p.contact_phone].filter(Boolean).join(' · ') }}</span>
           </span>
         </button>
-        <button type="button" class="flex w-full items-center gap-3 rounded-2xl border-2 p-3 text-left transition"
+        <button v-if="allowNew" type="button" class="flex w-full items-center gap-3 rounded-2xl border-2 p-3 text-left transition"
           :class="isNew ? 'border-wine-700 dark:border-wine-500' : 'border-dashed border-wine-200 dark:border-night-line'"
           @click="pick(null)">
           <Icon :name="isNew ? 'pin' : 'plus'" :size="20" class="shrink-0 text-wine-700 dark:text-wine-300" />
           <span class="text-sm font-semibold">{{ points.length ? 'Другой адрес' : 'Новый адрес' }}</span>
         </button>
       </div>
-      <div v-if="isNew" class="mt-3 space-y-3">
+      <div v-if="isNew && allowNew" class="mt-3 space-y-3">
         <label class="block"><span class="mb-1 block text-xs font-medium muted">Адрес *</span>
           <textarea v-model="d.address" class="input h-20 resize-none py-3" maxlength="1000" autocomplete="street-address"
             placeholder="Город, улица, дом, вход / этаж" /></label>

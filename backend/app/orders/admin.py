@@ -151,7 +151,24 @@ async def _order_detail(db, tenant, o: Order) -> dict:
     d["manager"] = (await _staff_names(db, tenant)).get(o.manager_id)
     d["allowed"] = sorted(service.TRANSITIONS.get(o.status, set()))
     d["editable"] = o.status not in service.CLOSED
+    d["org"] = await _order_org(db, o, c)
     return d
+
+
+async def _order_org(db, o: Order, c: Customer | None) -> dict | None:
+    """Заказ ИП: организация, адрес, человек на адресе; ветка чата «в общем чате» или отдельно."""
+    if not o.org_id:
+        return None
+    from app.customers import orgs
+    from app.models import CustomerOrg, CustomerPoint
+
+    org = await db.get(CustomerOrg, o.org_id)
+    if not org:
+        return None
+    p = await db.get(CustomerPoint, o.point_id) if o.point_id else None
+    return {"id": org.id, "name": org.name, "owner_id": org.owner_customer_id, "point": orgs.point_brief(p),
+            "person": {"id": c.id, "name": c.name, "phone": c.phone} if c else None,
+            "chat_in_common": o.chat_in_common}
 
 
 @router.get("/orders/{oid}")
@@ -589,7 +606,19 @@ async def _customer_detail(db, tenant, c: Customer) -> dict:
         "manager_notes": [{"id": n.id, "text": n.text, "at": n.created_at, "by": staff.get(n.staff_user_id)} for n in notes],
         "activity": activity[:50],
         "staff": await _staff_of(db, c),
+        "org": await _customer_org(db, c),
     }
+
+
+async def _customer_org(db, c: Customer) -> dict | None:
+    """Карточка CRM: состав ИП и адреса — только просмотр (людей приглашает владелец ИП)."""
+    from app.customers import orgs
+
+    ctx = await orgs.ctx_of(db, c.id)
+    if not ctx:
+        return None
+    return {**await orgs.org_view(db, ctx.org, staff=True), "role": ctx.member.role, "all_points": ctx.full,
+            "point_ids": sorted(ctx.point_ids)}
 
 
 ROLE_LABEL = team.ROLES

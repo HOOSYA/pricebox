@@ -42,13 +42,15 @@ const points = ref<CustomerPoint[]>([])
 const last = (() => { try { return JSON.parse(localStorage.getItem(LAST) || 'null') } catch { return null } })()
 const delivery = ref<DeliveryInput>({ type: last?.type, point_id: last?.point_id ?? null, address: '', title: '', contact_name: '', contact_phone: '', save: true })
 const deliveryEl = ref<HTMLElement | null>(null)
+// ИП: заказ оформляется для адреса организации, доступного этому человеку
+const org = computed(() => auth.customer?.org ?? null)
 async function loadPoints() {
   if (!auth.isAuthed) return
   try {
     points.value = (await api<{ items: CustomerPoint[] }>('/me/points')).items
     const d = delivery.value
     if (d.point_id && !points.value.some((p) => p.id === d.point_id)) d.point_id = null
-    if (d.type && d.type !== 'pickup' && !d.point_id && points.value.length) d.point_id = points.value[0].id
+    if (d.type && (org.value || d.type !== 'pickup') && !d.point_id && points.value.length) d.point_id = points.value[0].id
   } catch { /* выберет адрес вручную */ }
 }
 watch(() => auth.isAuthed, (v) => { if (v) loadPoints() })
@@ -107,8 +109,8 @@ onMounted(async () => {
 async function submit() {
   error.value = ''
   if (!contactsOk.value) { editContacts.value = true; error.value = 'Укажите имя и телефон'; return }
-  if (!deliveryValid(delivery.value)) {
-    error.value = delivery.value.type ? 'Укажите адрес доставки' : 'Выберите способ получения'
+  if (!deliveryValid(delivery.value, !!org.value) || (org.value && !delivery.value.point_id && !org.value.owner)) {
+    error.value = !delivery.value.type ? 'Выберите способ получения' : org.value ? 'Выберите адрес организации' : 'Укажите адрес доставки'
     deliveryEl.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     return
   }
@@ -122,7 +124,7 @@ async function submit() {
         name: form.name.trim(), phone: form.phone.trim(), company: form.company.trim() || null,
         comment: form.comment.trim() || null, desired_date: pre ? null : form.desired_date || null,
         expected_total: cart.total, idempotency_key: idemKey(), kind: pre ? 'preorder' : 'order',
-        delivery: deliveryBody(delivery.value),
+        delivery: deliveryBody(delivery.value, !!org.value),
       },
       retry: true,  // повтор безопасен: ключ повтора в теле, сервер вернёт уже созданный заказ
     })
@@ -225,7 +227,7 @@ async function submit() {
       <!-- Получение -->
       <section ref="deliveryEl" class="card p-5">
         <p class="mb-3 text-sm font-semibold">Получение *</p>
-        <DeliveryPicker v-model="delivery" :points="points" />
+        <DeliveryPicker v-model="delivery" :points="points" :org="!!org" :new-address="!!org?.owner" :can-save="!org" />
       </section>
 
       <!-- Контакты -->

@@ -12,6 +12,8 @@ import AccountMethods from '@/components/auth/AccountMethods.vue'
 import NotifySettings from '@/components/auth/NotifySettings.vue'
 import AppCard from '@/components/auth/AppCard.vue'
 import PointsManager from '@/components/PointsManager.vue'
+import OrgCard from '@/components/OrgCard.vue'
+import type { OrgInfo } from '@/api/types'
 import InstallBanner from '@/components/InstallBanner.vue'
 import { useLive } from '@/composables/live'
 
@@ -75,6 +77,12 @@ const ThemeCard = defineComponent({
       }, m === 'light' ? 'Светлая' : m === 'dark' ? 'Тёмная' : 'Авто'))),
   ]),
 })
+// ИП: адреса организации — у владельца редактируемые, у человека на адресе — только просмотр
+const orgCard = ref<InstanceType<typeof OrgCard> | null>(null)
+const points = ref<InstanceType<typeof PointsManager> | null>(null)
+const org = ref<OrgInfo | null>(null)
+function onOrg(o: OrgInfo | null) { const was = org.value?.id; org.value = o; if (was !== o?.id) { points.value?.load(); loadOrders() } }
+const orgPoint = (id?: number | null) => { const p = org.value?.points.find((x) => x.id === id); return p ? p.title || p.address : '' }
 const ROLE: Record<string, string> = { developer: 'разработчик', owner: 'владелец', admin: 'старший менеджер', manager: 'менеджер', purchasing: 'закупка', storekeeper: 'кладовщик' }
 </script>
 
@@ -89,7 +97,7 @@ const ROLE: Record<string, string> = { developer: 'разработчик', owne
           <h1 class="h-serif truncate text-3xl">{{ auth.customer.name || 'Профиль' }}</h1>
           <p class="truncate text-sm muted">{{ [auth.customer.email, auth.customer.phone, auth.customer.company].filter(Boolean).join(' · ') || 'Заполните контакты для заказов' }}</p>
           <p v-if="auth.customer.discount_pct" class="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300">
-            Ваша скидка {{ Number(auth.customer.discount_pct) }}% на все заказы</p>
+            {{ auth.customer.org ? 'Скидка организации' : 'Ваша скидка' }} {{ Number(auth.customer.discount_pct) }}% на все заказы</p>
         </div>
         <button class="btn-ghost hidden h-10 px-4 text-sm lg:inline-flex" @click="logout"><Icon name="logout" :size="18" />Выйти</button>
       </header>
@@ -107,13 +115,13 @@ const ROLE: Record<string, string> = { developer: 'разработчик', owne
             <Icon name="chevron" class="muted" />
           </button>
           <section>
-            <p class="mb-2 px-1 text-sm font-semibold">Мои заказы</p>
+            <p class="mb-2 px-1 text-sm font-semibold">{{ org ? (org.me?.full ? 'Заказы организации' : 'Заказы моих адресов') : 'Мои заказы' }}</p>
             <ul v-if="orders.length" class="card divide-y divide-wine-50 dark:divide-night-line">
               <li v-for="o in orders" :key="o.id">
                 <RouterLink :to="`/orders/${o.id}`" class="flex items-center gap-3 px-4 py-3 transition hover:bg-wine-50/50 dark:hover:bg-night-line/40 lg:px-5 lg:py-4">
                   <div class="min-w-0 flex-1">
                     <p class="text-sm font-semibold"><span v-if="o.kind === 'preorder'" class="mr-1 rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-sky-800 dark:bg-sky-900/40 dark:text-sky-200">Предзаказ</span>№{{ o.number }} <span class="font-normal muted">· {{ dateTime(o.created_at) }}</span></p>
-                    <p class="mt-0.5 text-xs muted">{{ o.positions }} поз. · {{ money(o.total) }}</p>
+                    <p class="mt-0.5 text-xs muted">{{ o.positions }} поз. · {{ money(o.total) }}<template v-if="o.org_id && o.point_id"> · {{ orgPoint(o.point_id) }}</template><template v-if="o.org_id && o.mine === false"> · {{ o.contact?.name }}</template></p>
                     <p v-if="o.decisions" class="mt-1 text-xs font-semibold text-violet-700 dark:text-violet-300">Нужно ваше решение по замене</p>
                     <p v-if="o.unread" class="mt-1 text-xs font-semibold text-wine-700 dark:text-wine-300">💬 Новых сообщений: {{ o.unread }}</p>
                   </div>
@@ -144,7 +152,11 @@ const ROLE: Record<string, string> = { developer: 'разработчик', owne
             <p v-if="msg" class="text-sm text-emerald-700 dark:text-emerald-400">{{ msg }}</p>
             <button class="btn-primary w-full" :disabled="busy">Сохранить</button>
           </form>
-          <PointsManager base="/me/points" class="mt-4" />
+          <OrgCard ref="orgCard" class="mt-4" @changed="onOrg" />
+          <PointsManager ref="points" base="/me/points" class="mt-4" :readonly="!!org && !org.me?.owner"
+            :title="org ? (org.me?.owner ? 'Адреса организации' : 'Мои адреса в организации') : 'Мои адреса'"
+            :hint="org ? (org.me?.owner ? 'Магазины ИП. Их можно раздать людям в приглашении.' : 'Адреса назначает владелец ИП.') : undefined"
+            @changed="org?.me?.owner && orgCard?.load()" />
           <AccountMethods />
           <AppCard />
           <NotifySettings />

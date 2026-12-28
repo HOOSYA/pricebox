@@ -147,7 +147,11 @@ async def order_messages(oid: int, db: DB, tenant: CurrentTenant, staff: SalesSt
         await db.commit()
         await events.publish(o.tenant_id, o.customer_id, o.id, "read")
     names = await _staff_names(db, tenant)
-    return {"items": [items.message_out(m, names) for m in await items.messages(db, o.id, after)]}
+    rows = await items.messages(db, o.id, after)
+    from app.chats.service import people_names
+
+    people = await people_names(db, rows)
+    return {"items": [items.message_out(m, names, people) for m in rows]}
 
 
 class MessageIn(BaseModel):

@@ -150,7 +150,10 @@ async def merge_customers(db: AsyncSession, keep: Customer, drop: Customer) -> C
     await db.execute(update(AuthIdentity).where(AuthIdentity.customer_id == drop.id).values(customer_id=keep.id))
     await db.execute(update(Order).where(Order.customer_id == drop.id).values(customer_id=keep.id))
     await db.execute(update(CustomerNote).where(CustomerNote.customer_id == drop.id).values(customer_id=keep.id))
+    from app.customers import orgs  # ИП и адреса — до удаления drop, иначе каскад снёс бы членство/организацию
     from app.models import OrderMessage  # общий чат переезжает вместе с заказами
+
+    await orgs.on_merge(db, keep, drop)
 
     await db.execute(update(OrderMessage).where(OrderMessage.customer_id == drop.id).values(customer_id=keep.id))
     # Привязка сотрудника переезжает на оставшийся аккаунт (если у него своей нет)

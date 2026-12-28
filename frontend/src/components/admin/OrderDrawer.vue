@@ -7,10 +7,12 @@ import { ITEM_STATUS, ORDER_STATUS, type Order, type OrderStatus } from '@/api/t
 import { dateTime, dayMonth, money } from '@/api/format'
 import Icon from '@/components/Icon.vue'
 import SlideOver from '@/components/SlideOver.vue'
+import OrderOrgCard from '@/components/admin/OrderOrgCard.vue'
+import type { AdminOrder } from '@/api/admin'
 
 const props = defineProps<{ orderId: number | null }>()
 const emit = defineEmits<{ close: []; changed: [] }>()
-type Detail = Order & { allowed: OrderStatus[]; manager: string | null; unread: number }
+type Detail = Order & AdminOrder & { allowed: OrderStatus[]; manager: string | null; unread: number }
 const o = ref<Detail | null>(null)
 const error = ref('')
 const busy = ref(false)
@@ -63,6 +65,7 @@ const items = computed(() => o.value?.items ?? [])
           <div class="card p-3"><p class="text-[11px] muted">Получение</p><p class="mt-0.5 truncate font-semibold">{{ o.desired_date ? dayMonth(o.desired_date) : '—' }}</p></div>
         </div>
         <p v-if="o.comment" class="card mt-2 p-3 text-sm italic muted">«{{ o.comment }}»</p>
+        <OrderOrgCard v-if="o.org" class="mt-2" :order="o" @changed="(v) => { if (o?.org) o.org.chat_in_common = v; emit('changed') }" @navigate="emit('close')" />
 
         <section class="card mt-3 p-4">
           <p class="text-sm font-semibold">Состав</p>
