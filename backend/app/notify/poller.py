@@ -18,6 +18,7 @@ from app.notify import telegram as tg
 
 log = logging.getLogger("poller")
 MAX_PARALLEL = 8
+MAX_BACKLOG = 200  # столько update ждут обработки — больше не забираем, пока не разгребём (память не растёт)
 _tasks: set[asyncio.Task] = set()  # ссылки на задачи: иначе сборщик мусора может прервать обработку посередине
 
 
@@ -37,12 +38,20 @@ async def run(which: str, sem: asyncio.Semaphore):
     r, offset, delay, connected = get_redis(), None, 2, None
     tg.current_bot.set(which)
     while True:
-        cfg = await integrations.get()
+        try:
+            cfg = await integrations.get()
+        except Exception as e:  # noqa: BLE001 — база перезапускается: бот не должен падать целиком
+            log.warning("бот %s: не прочитать настройки (%s) — повтор через %s с", which, type(e).__name__, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
+            continue
         token = cfg.tg_token if which == "client" else cfg.staff_token
         if not token:
             connected = None
             await asyncio.sleep(15)
             continue
+        while len(_tasks) >= MAX_BACKLOG:
+            await asyncio.sleep(0.5)
         try:
             if connected != token:
                 offset = None
@@ -57,9 +66,20 @@ async def run(which: str, sem: asyncio.Semaphore):
             await asyncio.sleep(delay)
             delay = min(delay * 2, 60)
             continue
+        except Exception as e:  # noqa: BLE001 — непредвиденное (Redis, база): пауза и снова, без падения сервиса
+            log.warning("бот %s: сбой %s — повтор через %s с", which, type(e).__name__, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
+            continue
         for upd in updates or []:
+            try:
+                fresh = await r.set(bot.update_key(which, upd["update_id"]), 1, nx=True, ex=3600)
+            except Exception:  # noqa: BLE001 — Redis недоступен: offset не двигаем, Telegram отдаст update снова
+                log.warning("бот %s: Redis недоступен, update %s обработаем позже", which, upd.get("update_id"))
+                await asyncio.sleep(delay)
+                break
             offset = upd["update_id"] + 1
-            if await r.set(bot.update_key(which, upd["update_id"]), 1, nx=True, ex=3600):
+            if fresh:
                 t = asyncio.create_task(_process(which, upd, sem))
                 _tasks.add(t)
                 t.add_done_callback(_tasks.discard)
@@ -67,6 +87,7 @@ async def run(which: str, sem: asyncio.Semaphore):
 
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    tg.install_log_redaction()  # токен бота не попадёт в лог, даже если его напишет сторонняя библиотека
     if settings.telegram_mode == "webhook":
         log.info("TELEGRAM_MODE=webhook — polling не нужен, сервис простаивает")
         while True:

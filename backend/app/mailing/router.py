@@ -1,6 +1,6 @@
 """Рассылка прайса: API админки и публичные ссылки из письма («Открыть прайс», «Отписаться»)."""
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete, func, or_, select
 
 from app.auth.service import attach, claim_email, find_identity
@@ -133,7 +133,10 @@ async def edit_contact(cid: int, body: ContactIn, db: DB, tenant: CurrentTenant,
             raise HTTPException(409, "Клиент сам отписался — включить рассылку может только он, перейдя по ссылке из письма")
         c.status, c.error = body.status, None
     if body.manager_id and team.has(staff, "all_clients"):
-        c.staff_id = body.manager_id
+        mgr = await db.get(StaffUser, body.manager_id)
+        if not mgr or mgr.tenant_id != tenant.id:
+            raise HTTPException(404, "Менеджер не найден")
+        c.staff_id = mgr.id
     await db.commit()
     names = await _names(db, tenant.id)
     return _out(c, names, await _customers(db, [c.customer_id] if c.customer_id else []))
@@ -186,6 +189,15 @@ class SendIn(BaseModel):
     test_to: str | None = Field(default=None, max_length=254)
     contact_ids: list[int] | None = None
     style: str | None = Field(default=None, pattern="^(personal|designed)$")
+
+    @field_validator("subject")
+    @classmethod
+    def _one_line(cls, v: str) -> str:
+        # тема — заголовок письма: перевод строки в ней сломал бы каждое письмо рассылки (или подставил заголовок)
+        v = " ".join(v.split())
+        if len(v) < 3:
+            raise ValueError("Слишком короткая тема")
+        return v
 
 
 @router.post("/send", dependencies=[rate_limit("mailing", 30, 3600)])
@@ -316,7 +328,7 @@ class TokenIn(BaseModel):
 async def enter(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant, current: OptCustomer):
     """«Открыть прайс» из письма: вход в аккаунт этой почты. Нет аккаунта — создаём и закрепляем за менеджером.
     Ссылка многоразовая (клиент открывает письмо с телефона и с компьютера), действует 3 недели."""
-    from app.auth.router import _finish, customer_by_email
+    from app.auth.router import _finish, _result
 
     t = (await db.execute(select(EmailToken).where(EmailToken.token_hash == token_hash(body.token)))).scalar_one_or_none()
     if not t or t.tenant_id != tenant.id or t.purpose != "mail" or t.expires_at < utcnow():
@@ -329,8 +341,14 @@ async def enter(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant, 
         c = await db.get(Customer, ident.customer_id)
         await claim_email(db, ident)
     else:
-        c = await customer_by_email(db, tenant, email)
-        if not c:
+        how, c = await ms.mail_login_target(db, tenant, email)
+        if how == "choose":
+            # В аккаунт с этой почтой по письму не входим (почту мог вписать в карточку не владелец) —
+            # обычный выбор «создать новый / у меня уже есть аккаунт», как при входе по почте
+            if contact:
+                contact.last_visit_at = utcnow()
+            return await _result(db, request, tenant, "email", email, {"email": email}, current, False)
+        if how == "create":
             # Клиент из списка менеджера: менеджер его знает — цены открыты сразу, клиент закреплён за ним
             c = Customer(tenant_id=tenant.id, name=(contact.name if contact else "") or "", email=email, contacts=[],
                          manager_id=contact.staff_id if contact else None, access="approved", access_at=utcnow(),
@@ -373,10 +391,15 @@ async def unsubscribe(request: Request, db: DB, tenant: CurrentTenant, t: str | 
     c = await db.get(MailContact, cid) if cid else None
     if not c or c.tenant_id != tenant.id:
         raise HTTPException(404, "Ссылка недействительна")
-    c.status = "active" if back else "unsubscribed"
+    if back:
+        # «Подписаться обратно» возвращает только того, кто отписался сам (не адрес, который не существует)
+        if c.status == "unsubscribed":
+            c.status = "active"
+    elif c.status != "bounced":
+        c.status = "unsubscribed"
     await audit(db, tenant.id, None, "mailing.resubscribe" if back else "mailing.unsubscribe", "mail_contact", c.id, {})
     await db.commit()
-    return {"email": c.email, "unsubscribed": not back}
+    return {"email": c.email, "unsubscribed": c.status != "active"}
 
 
 @router.delete("/contacts", status_code=204)

@@ -196,3 +196,17 @@ def access_rejected(tenant: Tenant, name: str = "") -> tuple[str, str, str]:
         lines=[f"Здравствуйте, {name}!" if name else "Здравствуйте!",
                f"К сожалению, мы не смогли подтвердить вашу регистрацию в «{c}».",
                "Если это ошибка — просто ответьте на это письмо или позвоните нам, менеджер поможет."]))
+
+
+def order_event(tenant: Tenant, title: str, body: str, url: str | None = None) -> tuple[str, str, str]:
+    """Событие заказа письмом — когда клиенту больше некуда сообщить (нет мессенджера и push).
+    title/body — обычный текст (тот же, что в push); url — путь на сайте («/orders/5») или полная ссылка."""
+    c = _brand(tenant)["company"]
+    title = " ".join((title or "").split())[:150] or "Новости по заказу"
+    link = (base_url() + url) if url and url.startswith("/") else url
+    return (f"{title} — {c}", *action(
+        tenant, preheader=(body or title)[:150], title=title,
+        lines=[x for x in (body or "").split("\n") if x.strip()],
+        button_label="Открыть на сайте" if link else None, url=link,
+        ignore="Это письмо пришло, потому что у вас не подключены уведомления в Telegram, MAX или в приложении. "
+               "Подключите их в профиле — будет быстрее."))

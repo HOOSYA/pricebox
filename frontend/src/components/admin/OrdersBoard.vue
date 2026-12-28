@@ -67,7 +67,7 @@ const DOT: Record<OrderStatus, string> = { new: 'bg-wine-600', accepted: 'bg-sky
 const total = computed(() => items.value.filter((o) => o.status !== 'done').length)
 const closeMenu = () => { menu.value = null }
 onMounted(() => document.addEventListener('click', closeMenu))
-onBeforeUnmount(() => document.removeEventListener('click', closeMenu))
+onBeforeUnmount(() => document.removeEventListener('click', closeMenu))  // иначе каждый заход на доску копит обработчики
 defineExpose({ reload: load, total })
 </script>
 

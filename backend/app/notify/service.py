@@ -3,6 +3,7 @@
 Каждое сообщение получателю имеет dedup_key (заказ + событие + чат) с UNIQUE в notification_log:
 повтор задачи (сбой воркера, ретрай) не отправит одно и то же уведомление дважды.
 """
+import contextvars
 import logging
 from datetime import date, timedelta
 
@@ -21,6 +22,9 @@ from app.notify import telegram as tg
 from app.notify.telegram import esc
 
 log = logging.getLogger("notify")
+# Последняя попытка задачи очереди: временный сбой мессенджера больше не повторится — пора писать письмом.
+# Вне воркера (тесты, прямой вызов) — True: решение о письме принимается сразу.
+LAST_TRY: contextvars.ContextVar[bool] = contextvars.ContextVar("notify_last_try", default=True)
 MAX_TEXT = 3900
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
           "ноября", "декабря"]
@@ -174,7 +178,8 @@ async def _send(db: AsyncSession, entry: NotificationLog, text: str, markup: dic
         from app.notify import push
 
         try:
-            await push.send_staff(db, entry.recipient, entry.dedup_key, text, push.url_from(markup), push_text)
+            await push.send_staff(db, entry.recipient, entry.dedup_key, text, push.url_from(markup), push_text,
+                                  tenant_id=entry.tenant_id)
         except Exception:  # noqa: BLE001 — push не должен ломать Telegram
             log.exception("push сотруднику %s не отправлен", entry.recipient)
         bot = "staff" if await tg.staff_enabled() else "client"
@@ -193,6 +198,7 @@ async def _send(db: AsyncSession, entry: NotificationLog, text: str, markup: dic
         except tg.TelegramError as e:
             entry.status, entry.error = "failed", str(e)[:500]
             retry = e.retry
+            entry._retry_after = e.retry_after  # 429: рассылка подождёт столько, сколько просит Telegram
             log.warning("уведомление %s → %s не отправлено: %s", entry.dedup_key, entry.recipient, e)
         except Exception as e:  # noqa: BLE001 — непредвиденная ошибка: не оставлять запись «sending», повторить
             entry.status, entry.error = "failed", f"{type(e).__name__}: {e}"[:500]
@@ -241,24 +247,93 @@ async def client_targets(db: AsyncSession, customer_id: int, event: str) -> list
     return out
 
 
+async def opted_out(db: AsyncSession, customer_id: int, event: str) -> bool:
+    """Клиент сам выключил это событие в мессенджере (профиль → «Уведомления») — письмом тоже не дублируем."""
+    rows = (await db.execute(select(AuthIdentity.data).where(
+        AuthIdentity.customer_id == customer_id, AuthIdentity.provider.in_(["telegram", "max"])))).scalars().all()
+    return any(((d or {}).get("notify") or {}).get(event) is False for d in rows)
+
+
+async def client_email(db: AsyncSession, customer_id: int) -> str | None:
+    c = await db.get(Customer, customer_id)
+    if not c:
+        return None
+    if c.email:
+        return c.email
+    return (await db.execute(select(AuthIdentity.provider_uid).where(
+        AuthIdentity.customer_id == customer_id, AuthIdentity.provider == "email")
+        .order_by(AuthIdentity.id).limit(1))).scalar_one_or_none()
+
+
+async def _email_fallback(db: AsyncSession, tenant_id: int, customer_id: int, key: str, kind: str, ref_id: int,
+                          text: str, url: str | None, push_text: tuple[str, str] | None) -> bool:
+    """Письмо клиенту, если важное событие не дошло ни в один мессенджер и ни на одно устройство.
+    Журнал (dedup_key …:email) — одно письмо на событие, даже при повторах задачи."""
+    from app.customers.access import settings_of
+    from app.notify import email_tpl, push
+
+    if not (await integrations.get()).email:
+        return False
+    tenant = await db.get(Tenant, tenant_id)
+    if not tenant or not settings_of(tenant).get("notify_email", True):
+        return False
+    to = await client_email(db, customer_id)
+    if not to:
+        return False
+    entry = await _claim(db, tenant_id, f"{key}:email", to, kind, ref_id, channel="email")
+    if not entry:
+        return False
+    title, body = push.compose(text, push_text, tenant.title or "")
+    subject, plain, page = email_tpl.order_event(tenant, title, body, url)
+    from app.core.queue import enqueue
+
+    try:
+        await enqueue("send_email", to, subject, plain, page)
+        entry.status, entry.sent_at, entry.error = "sent", utcnow(), None
+        retry = False
+    except Exception as e:  # noqa: BLE001 — очередь недоступна: повторим задачу
+        entry.status, entry.error = "failed", f"очередь: {type(e).__name__}"
+        retry = True
+    await db.commit()
+    return retry
+
+
 async def send_client(db: AsyncSession, tenant_id: int, targets: list[dict], key: str, kind: str, ref_id: int,
                       text: str, markup: dict | None, customer_id: int | None = None,
-                      push_text: tuple[str, str] | None = None) -> bool:
+                      push_text: tuple[str, str] | None = None, event: str | None = "orders") -> bool:
     """Отправить клиенту во все мессенджеры и push на его устройства (приложение, сайт).
-    key — основа ключа защиты от повторов (+ мессенджер); push_text — (заголовок, текст) для телефона."""
+    key — основа ключа защиты от повторов (+ мессенджер); push_text — (заголовок, текст) для телефона.
+    event — какое это событие для клиента (orders | chat): если ни мессенджер, ни push не доставили, а клиент
+    сам его не выключал, — письмо на почту (None — без письма)."""
     retry = False
+    delivered = pending = False
     for t in targets:
         entry = await _claim(db, tenant_id, f"{key}:{t['key']}", t["id"], kind, ref_id,
                              channel="max" if t["prov"] == "max" else "telegram")
-        if entry:
-            retry |= await _send(db, entry, text, markup, bot=t["bot"])
+        if not entry:  # уже отправлено раньше (повтор задачи)
+            delivered = True
+            continue
+        r = await _send(db, entry, text, markup, bot=t["bot"])
+        retry |= r
+        delivered |= entry.status == "sent"
+        pending |= r
     if customer_id:
         from app.notify import push
 
         try:
-            await push.send_customer(db, tenant_id, customer_id, key, text, push.url_from(markup), push_text)
+            delivered |= await push.send_customer(db, tenant_id, customer_id, key, text, push.url_from(markup), push_text) > 0
         except Exception:  # noqa: BLE001 — push не должен ломать уведомления в мессенджеры
             log.exception("push клиенту %s не отправлен", customer_id)
+        # Важное событие не дошло никуда (нет мессенджеров, бот остановлен, нет push) — пишем на почту.
+        # Пока мессенджер сбоит временно и задача ещё повторится — ждём, чтобы не дублировать.
+        if event and not delivered and (not pending or LAST_TRY.get()) and not await opted_out(db, customer_id, event):
+            from app.notify import push
+
+            try:
+                retry |= await _email_fallback(db, tenant_id, customer_id, key, kind, ref_id, text,
+                                               push.url_from(markup), push_text)
+            except Exception:  # noqa: BLE001
+                log.exception("письмо клиенту %s не поставлено", customer_id)
     return retry
 
 
@@ -325,18 +400,17 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
         from app.orders.events import publish
 
         await publish(o.tenant_id, o.customer_id, o.id, kind)
-    if kind.startswith(("item:", "decision:", "chat:", "claim:", "rating:", "wh:")):
+    if kind.startswith(("item:", "decision:", "chat:", "claim:", "rating:", "wh:", "claimres:")):
         return await notify_work(db, ctx, kind)
-    if not await tg.enabled():
-        log.info("Telegram не настроен — уведомление по заказу №%s пропущено", o.number)
-        return False
     retry = False
     from app.orders.team import order_recipients
 
-    # Только закреплённому менеджеру; клиент без менеджера — старшим менеджерам и общим чатам
-    managers = order_recipients(tenant, staff, o.manager_id, "order_status" if kind == "status" else "order_new")
+    # Только закреплённому менеджеру; клиент без менеджера — старшим менеджерам и общим чатам.
+    # Без Telegram менеджерам не пишем, но клиент всё равно получит MAX, push и (если больше некуда) письмо.
+    managers = order_recipients(tenant, staff, o.manager_id, "order_status" if kind == "status" else "order_new") \
+        if await tg.enabled() else []
     if not managers:
-        log.warning("нет получателей Telegram у организации %s", tenant.slug)
+        log.info("нет получателей Telegram у организации %s (заказ №%s)", tenant.slug, o.number)
 
     if kind == "new" or kind.startswith("resend"):
         log_kind = "order_new" if kind == "new" else "order_resend"
@@ -423,8 +497,7 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
     from app.orders.team import order_recipients
 
     o, tenant, staff, tg_user = ctx
-    if not await tg.enabled():
-        return False
+    tg_on = await tg.enabled()  # без Telegram сотрудникам не пишем; клиенту — MAX, push, письмо
     base = settings.public_url.rstrip("/")
     client_kb = {"inline_keyboard": [[{"text": "Открыть заказ", "web_app": {"url": f"{base}/orders/{o.id}"}}]]}
     staff_kb = {"inline_keyboard": [[{"text": "Открыть заказ", "url": admin_url(o.id)}]]}
@@ -438,10 +511,12 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
         nonlocal retry
         targets = await client_targets(db, o.customer_id, event)
         retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:{kind}", "order_client", o.id,
-                                   text, client_kb, customer_id=o.customer_id, push_text=push_text)
+                                   text, client_kb, customer_id=o.customer_id, push_text=push_text, event=event)
 
     async def send(chats, text, kb, tag, push_text: tuple[str, str] | None = None):
         nonlocal retry
+        if not tg_on:
+            return
         for chat in chats:
             entry = await _claim(db, tenant.id, f"t{tenant.id}:order:{o.id}:{kind}:{chat}", chat, f"order_{tag}", o.id)
             if entry:
@@ -469,6 +544,14 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
             name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
             await to_client(f"💬 <b>{esc(name)}</b> по заказу №{o.number}:\n\n{body}", "chat",
                             (f"{name} · заказ №{o.number}", msg_body(m)))
+        return retry
+
+    if kind.startswith("claimres:"):
+        # Претензию рассмотрели — клиенту обязательно (ответ менеджера — в чате заказа)
+        if o.claim_status != "resolved":
+            return False
+        await to_client(f"Претензия по заказу <b>№{o.number}</b> рассмотрена. Подробности — в чате заказа.",
+                        push_text=(f"Претензия по заказу №{o.number} рассмотрена", "Ответ менеджера — в чате заказа."))
         return retry
 
     if kind.startswith("wh:"):
@@ -626,8 +709,9 @@ async def notify_chat(db: AsyncSession, message_id: int) -> bool:
     from app.orders.team import order_recipients
 
     m = await db.get(OrderMessage, message_id)
-    if not m or m.author == "system" or m.order_id or not await tg.enabled():
+    if not m or m.author == "system" or m.order_id:
         return False
+    tg_on = await tg.enabled()
     tenant = await db.get(Tenant, m.tenant_id)
     c = await db.get(Customer, m.customer_id)
     if not tenant or not c:
@@ -649,7 +733,7 @@ async def notify_chat(db: AsyncSession, message_id: int) -> bool:
         who = esc(c.name or "Клиент") + (f" · {esc(c.company)}" if c.company else "")
         hint = "\n\n<i>Ответьте на это сообщение (Reply) — ответ уйдёт клиенту.</i>" if ident else ""
         kb = {"inline_keyboard": [[{"text": "Открыть чат", "url": f"{base}/admin/chats/{c.id}"}]]}
-        for chat in order_recipients(tenant, staff, c.manager_id, "order_chat"):
+        for chat in order_recipients(tenant, staff, c.manager_id, "order_chat") if tg_on else []:
             entry = await _claim(db, tenant.id, f"t{tenant.id}:chat:{m.id}:{chat}", chat, "chat_staff", c.id)
             if not entry:
                 continue
@@ -662,4 +746,5 @@ async def notify_chat(db: AsyncSession, message_id: int) -> bool:
     name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
     kb = {"inline_keyboard": [[{"text": "Открыть чат", "web_app": {"url": f"{base}/chat"}}]]}
     return await send_client(db, tenant.id, await client_targets(db, c.id, "chat"), f"t{tenant.id}:chat:{m.id}", "chat_client",
-                             c.id, f"💬 <b>{esc(name)}</b>:\n\n{body}", kb, customer_id=c.id, push_text=(name, msg_body(m)))
+                             c.id, f"💬 <b>{esc(name)}</b>:\n\n{body}", kb, customer_id=c.id, push_text=(name, msg_body(m)),
+                             event="chat")

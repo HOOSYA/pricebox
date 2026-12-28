@@ -41,14 +41,25 @@ def _kind(name: str) -> str:
 
 
 def _request(body: dict) -> str:
+    """Положить задание сервису копий. Атомарно и без перезаписи: два одновременных запроса
+    (двойное нажатие, две вкладки) не затрут друг друга — второй получит 409."""
     path = os.path.join(CTL, "request.json")
     if os.path.exists(path):
         raise HTTPException(409, "Предыдущее задание ещё не взято в работу — подождите несколько секунд")
     rid = secrets.token_hex(6)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({**body, "id": rid}, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    tmp = f"{path}.{rid}.tmp"  # у каждого запроса свой временный файл
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({**body, "id": rid}, f, ensure_ascii=False)
+        try:
+            os.link(tmp, path)  # создаёт request.json, только если его ещё нет
+        except FileExistsError:
+            raise HTTPException(409, "Предыдущее задание ещё не взято в работу — подождите несколько секунд") from None
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
     return rid
 
 
