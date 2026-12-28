@@ -161,7 +161,9 @@ async def needs_handoff(db: AsyncSession, st: dict, uid: str) -> bool:
     if st.get("link"):
         ident = (await db.execute(select(AuthIdentity.customer_id).where(
             AuthIdentity.tenant_id == t, AuthIdentity.provider == p, AuthIdentity.provider_uid == uid))).scalar_one_or_none()
-        return bool(staff) or (ident is not None and ident != st["link"])
+        if ident is not None:  # уже чей-то способ входа: свой — ничего не меняется, чужой — объединение
+            return ident != st["link"]
+        return bool(staff) and staff.customer_id != st["link"]  # свяжет аккаунт с сотрудником
     if not staff:
         return False
     cid = (await db.execute(select(AuthIdentity.customer_id).where(

@@ -103,3 +103,33 @@ def test_staff_account_gets_handoff(monkeypatch):
 def test_same_telegram_mini_app_is_same_device():
     st = {"tgu": "100", "p": "telegram", "t": 1}
     assert asyncio.run(bot_guard.needs_handoff(None, st, "100")) is False
+
+
+def test_link_needs_handoff_only_for_merge_or_staff(monkeypatch):
+    from types import SimpleNamespace
+
+    class Res:
+        def __init__(self, v):
+            self.v = v
+
+        def scalar_one_or_none(self):
+            return self.v
+
+    def db_with(ident_cid):
+        class DB:
+            async def execute(self, q):
+                return Res(ident_cid)
+        return DB()
+
+    async def no_staff(db, t, p, uid):
+        return None
+
+    async def staff(db, t, p, uid):
+        return SimpleNamespace(id=9, customer_id=None)
+    st = {"p": "telegram", "t": 1, "link": 5}
+    monkeypatch.setattr(bot_guard, "staff_of", no_staff)
+    assert asyncio.run(bot_guard.needs_handoff(db_with(None), st, "100")) is False  # новый способ входа
+    assert asyncio.run(bot_guard.needs_handoff(db_with(5), st, "100")) is False  # уже свой
+    assert asyncio.run(bot_guard.needs_handoff(db_with(7), st, "100")) is True  # объединение с чужим аккаунтом
+    monkeypatch.setattr(bot_guard, "staff_of", staff)
+    assert asyncio.run(bot_guard.needs_handoff(db_with(None), st, "100")) is True  # Telegram сотрудника

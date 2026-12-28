@@ -32,7 +32,17 @@ async function resend() {
   try { await auth.resendVerify(verifyEmail.value); resent.value = true } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
 }
 
+/** Кнопка «Войти на этом устройстве» из бота (?bh=…): аккаунт сотрудника или объединение аккаунтов —
+ *  вход выполняется там, где кнопку нажал владелец Telegram/MAX, а не на устройстве, начавшем вход */
+const handoff = ref<'' | 'busy' | 'error'>('')
+async function takeHandoff(token: string) {
+  handoff.value = 'busy'; error.value = ''
+  router.replace({ query: { ...route.query, bh: undefined } })
+  try { handoff.value = ''; done(await auth.botHandoff(token)) } catch (e) { handoff.value = 'error'; error.value = (e as Error).message }
+}
+
 onMounted(() => {
+  if (typeof route.query.bh === 'string' && route.query.bh) return takeHandoff(route.query.bh)
   if (auth.isAuthed && !auth.ticket) router.replace(next.value)
 })
 // Вход завершился сам (подтвердили в боте, пока приложение было свёрнуто или перезапускалось)
@@ -79,6 +89,17 @@ watch(() => auth.isAuthed, (v) => { if (v && !auth.ticket) router.replace(next.v
         </div>
       </div>
       <button class="mt-4 w-full text-center text-sm muted" @click="forget">Войти другим способом</button>
+    </template>
+
+    <template v-else-if="handoff">
+      <h1 class="h-serif pt-8 text-3xl">Вход</h1>
+      <div class="card mt-6 p-5 text-center text-sm">
+        <p v-if="handoff === 'busy'" class="muted">Входим…</p>
+        <template v-else>
+          <p class="text-wine-600 dark:text-wine-300">{{ error }}</p>
+          <button class="btn-primary mt-4 w-full" @click="handoff = ''; error = ''">Войти заново</button>
+        </template>
+      </div>
     </template>
 
     <!-- Обычный вход (или вход в существующий аккаунт для привязки нового способа) -->

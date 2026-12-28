@@ -6,20 +6,22 @@ import { isNativeApp, nativePushAvailable, nativePushDisable, nativePushEnable, 
 export type PushState = 'unsupported' | 'ios-install' | 'denied' | 'off' | 'on'
 
 const state = ref<PushState>('off')
+/** На этом устройстве включены уведомления управления (staffPush.ts) */
+export const STAFF_PUSH = 'staff-push'
 const busy = ref(false)
 const error = ref('')
 
-const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+export const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
 export const isStandalone = () => isNativeApp() || matchMedia('(display-mode: standalone)').matches || (navigator as unknown as { standalone?: boolean }).standalone === true
 
-function b64ToBytes(s: string): Uint8Array {
+export function b64ToBytes(s: string): Uint8Array {
   const pad = '='.repeat((4 - (s.length % 4)) % 4)
   const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'))
   return Uint8Array.from(raw, (c) => c.charCodeAt(0))
 }
-const toB64 = (buf: ArrayBuffer | null) => (buf ? btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : '')
+export const toB64 = (buf: ArrayBuffer | null) => (buf ? btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : '')
 
-async function registration(): Promise<ServiceWorkerRegistration | null> {
+export async function registration(): Promise<ServiceWorkerRegistration | null> {
   if (!('serviceWorker' in navigator)) return null
   return (await navigator.serviceWorker.getRegistration()) ?? (await navigator.serviceWorker.ready)
 }
@@ -78,7 +80,8 @@ export async function disablePush() {
     const sub = await (await registration())?.pushManager.getSubscription()
     if (sub) {
       await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {})
-      await sub.unsubscribe()
+      // на этом же устройстве включены уведомления управления (сотрудник) — подписку браузера не снимаем
+      if (!localStorage.getItem(STAFF_PUSH)) await sub.unsubscribe()
     }
     state.value = 'off'
   } finally { busy.value = false }

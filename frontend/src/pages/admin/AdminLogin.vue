@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Вход в управление. Три пути:
 //  1) кнопка «Админка» в Telegram-боте сотрудников — вход автоматически (initData проверяет сервер);
-//  2) «Войти через Telegram» на компьютере — подтверждение входа в боте сотрудников;
+//  2) «Войти через Telegram» на компьютере — сверка кода в боте сотрудников; на новом устройстве бот присылает
+//     кнопку «Открыть управление» (?h=…), и вход происходит там, где её нажали (защита от подсунутой ссылки);
 //  3) тем же аккаунтом, что и на сайте (Telegram/VK/email), если у него есть роль сотрудника.
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -22,6 +23,8 @@ const checking = ref(true)
 const noAccess = ref(false)
 const err = ref('')
 const waiting = ref(false)
+const pin = ref<number | null>(null)
+const elsewhere = ref(false)
 let timer: number | undefined
 
 const next = () => {
@@ -31,6 +34,13 @@ const next = () => {
 const enter = (token: string) => { tokens.staff = token; router.replace(next()) }
 
 onMounted(async () => {
+  const h = typeof route.query.h === 'string' ? route.query.h : ''
+  if (h) { // кнопка «Открыть управление» из бота
+    router.replace({ query: { ...route.query, h: undefined } })
+    try { return enter((await api<{ token: string }>('/admin/auth/tg-handoff', { method: 'POST', body: { token: h } })).token) } catch (e) {
+      err.value = (e as Error).message
+    }
+  }
   if (tokens.staff) return router.replace(next())
   await waitForTelegram()
   const w = tg()
@@ -49,18 +59,20 @@ onMounted(async () => {
 onBeforeUnmount(() => clearInterval(timer))
 
 async function viaBot() {
-  err.value = ''
+  err.value = ''; elsewhere.value = false
   try {
-    const r = await api<{ url: string; code: string; ttl: number }>('/admin/auth/tg-login', { method: 'POST' })
+    const r = await api<{ url: string; code: string; ttl: number; pin?: number }>('/admin/auth/tg-login', { method: 'POST' })
     openLink(r.url)
+    pin.value = r.pin ?? null
     waiting.value = true
     const until = Date.now() + r.ttl * 1000
     clearInterval(timer)
     timer = window.setInterval(async () => {
       if (Date.now() > until) { clearInterval(timer); waiting.value = false; err.value = 'Время вышло — попробуйте ещё раз'; return }
       try {
-        const p = await api<{ pending?: boolean; token?: string }>(`/admin/auth/tg-login/${r.code}`, { method: 'POST' })
+        const p = await api<{ pending?: boolean; token?: string; elsewhere?: boolean }>(`/admin/auth/tg-login/${r.code}`, { method: 'POST' })
         if (p.token) { clearInterval(timer); enter(p.token) }
+        else if (p.elsewhere) { clearInterval(timer); waiting.value = false; elsewhere.value = true }
       } catch (e) { clearInterval(timer); waiting.value = false; err.value = (e as Error).message }
     }, 2000)
   } catch (e) { err.value = (e as Error).message }
@@ -82,7 +94,18 @@ function siteLogin() { router.push({ path: '/login', query: { next: next() } }) 
       </p>
 
       <button class="btn-primary mt-5 w-full" :disabled="waiting" @click="viaBot"><Icon name="send" :size="18" />{{ waiting ? 'Подтвердите вход в боте…' : 'Войти через Telegram' }}</button>
-      <p v-if="waiting" class="mt-2 text-center text-xs muted">Откроется бот сотрудников — нажмите «Старт», затем «Да, это я». <button class="font-semibold text-wine-700 dark:text-wine-300" @click="viaBot">Открыть ещё раз</button></p>
+      <div v-if="waiting" class="mt-3 text-center">
+        <template v-if="pin">
+          <p class="text-xs muted">Нажмите в боте код</p>
+          <p class="font-mono text-4xl font-bold tracking-widest text-wine-700 dark:text-wine-200" aria-live="polite">{{ pin }}</p>
+        </template>
+        <p class="mt-1 text-xs muted">Откроется бот сотрудников — нажмите «Старт», затем этот код. Никому его не называйте.
+          <button class="font-semibold text-wine-700 dark:text-wine-300" @click="viaBot">Открыть ещё раз</button></p>
+      </div>
+      <p v-if="elsewhere" class="mt-3 rounded-2xl bg-amber-50 p-3 text-sm dark:bg-amber-900/20">
+        Код верный. С этого устройства вы ещё не входили, поэтому вход — по кнопке <b>«Открыть управление»</b> в сообщении
+        бота: откройте её на устройстве, где хотите работать. Если у вас Telegram на этом компьютере — нажмите её там.
+      </p>
       <button v-if="noAccess" class="btn-ghost mt-2 w-full" @click="auth.logout(); noAccess = false">Выйти из аккаунта сайта</button>
       <button v-else class="btn-ghost mt-2 w-full" @click="siteLogin"><Icon name="user" :size="18" />Аккаунтом сайта</button>
       <p v-if="err" class="mt-3 text-sm font-medium text-red-700 dark:text-red-300">{{ err }}</p>
