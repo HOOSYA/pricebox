@@ -197,7 +197,10 @@ async def patch_order(oid: int, body: OrderPatch, request: Request, db: DB, tena
             raise HTTPException(422, "Имя не может быть пустым")
         contact["name"] = body.name.strip()
     if body.phone is not None:
-        contact["phone"] = normalize_phone(body.phone)
+        phone = normalize_phone(body.phone)
+        if not phone:  # иначе телефон в заказе молча пропал бы
+            raise HTTPException(422, "Проверьте номер телефона")
+        contact["phone"] = phone
     if body.company is not None:
         contact["company"] = body.company.strip() or None
     o.contact = contact
@@ -235,11 +238,15 @@ async def edit_items(oid: int, body: ItemsIn, request: Request, db: DB, tenant: 
     before = {it.id: (it.title, it.qty, float(it.unit_price)) for it in o.items}
     keep: list[OrderItem] = []
     new_wanted: list[tuple[int, int, Decimal | None]] = []
+    seen: set[int] = set()
     for e in body.items:
         if e.id is not None:
             it = by_id.get(e.id)
             if not it:
                 raise HTTPException(422, "Позиция заказа не найдена")
+            if e.id in seen:  # одна строка дважды — иначе сумма заказа посчитала бы её два раза
+                raise HTTPException(422, "Позиция указана дважды")
+            seen.add(e.id)
             it.qty = e.qty
             if e.unit_price is not None:
                 it.unit_price = service.q2(e.unit_price)
@@ -255,7 +262,8 @@ async def edit_items(oid: int, body: ItemsIn, request: Request, db: DB, tenant: 
             raise HTTPException(409, "Часть добавляемых товаров отсутствует в каталоге" if o.kind == "preorder"
                                 else "Часть добавляемых товаров отсутствует в актуальном прайсе")
         price_override = {p: up for p, _, up in new_wanted}
-        existing_pids = {it.product_id: it for it in keep if it.product_id}
+        # убранную позицию не «доливаем» (её нет в сумме) — тот же товар добавится отдельной строкой
+        existing_pids = {it.product_id: it for it in keep if it.product_id and it.status != "removed"}
         for l in lines:
             up = price_override.get(l.product.id)
             if l.product.id in existing_pids:  # тот же товар уже в заказе — просто увеличиваем количество
@@ -267,6 +275,9 @@ async def edit_items(oid: int, body: ItemsIn, request: Request, db: DB, tenant: 
     o.items = keep
     old_total = float(o.total)
     service.recalc(o)
+    from app.orders.warehouse import resync
+
+    resync(o)
     o.updated_at = service.utcnow()
     db.add(OrderStatusHistory(order_id=o.id, from_status=o.status, to_status=o.status, staff_user_id=staff.id,
                               source="admin", comment=body.comment or f"Изменён состав: {old_total:.2f} → {float(o.total):.2f} ₽"))

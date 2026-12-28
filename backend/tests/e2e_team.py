@@ -42,7 +42,7 @@ async def setup():
             db.add(Category(tenant_id=t.id, name=n, slug=slugify(n), sort=i, match_keywords=kw))
         ids = {}
         for email, role, tg in (("senior@t", "admin", 701), ("m1@t", "manager", 702), ("m2@t", "manager", 703),
-                                ("buy@t", "purchasing", 704)):
+                                ("buy@t", "purchasing", 704), ("wh@t", "storekeeper", 705)):
             s = StaffUser(tenant_id=t.id, email=email, password_hash=hash_password(uuid.uuid4().hex), role=role,
                           name=email.split("@")[0], telegram_id=tg)
             db.add(s)
@@ -205,6 +205,9 @@ async def main(path):
         r = c1.post(f"/orders/{oid}/items/{i2}/decision", json={"accept": False})
         check(r.json()["items"][1]["status"] == "removed" and abs(r.json()["total"] - it["line_total"]) < 0.01,
               "отказ от замены — позиция убрана, сумма без неё")
+        r = buy.put(f"/admin/orders/{oid}/items/{i2}/status", json={"status": "missing"})
+        check(r.status_code == 409 and abs(c1.get(f"/orders/{oid}").json()["total"] - it["line_total"]) < 0.01,
+              "отметка закупки не возвращает убранную позицию в сумму")
         check(m1.post(f"/admin/orders/{oid}/items/{i1}/remove", json={}).status_code == 409, "последнюю позицию убрать нельзя")
         r = m1.post(f"/admin/orders/{oid}/items/{i1}/restore")
         check(r.status_code == 200 and r.json()["items"][0]["title"] == o["items"][0]["title"], "откат замены возвращает исходный товар")
@@ -244,9 +247,43 @@ async def main(path):
         cm = c1.get(f"/orders/{oid}/messages").json()["items"]
         check(cm[-1]["text"] == "Да, есть 50 см" and cm[-1]["by"] == "m1", "клиент видит ответ с именем менеджера")
         check(c1.get(f"/orders/{oid}").json()["unread"] == 0, "у клиента всё прочитано")
+
+        print("8. Склад: сборка, отметки через менеджера, изменение состава")
+        wh = client(await staff_token(SLUG, "wh@t"))
+        items = [{"product_id": prods[0]["id"], "qty": 2}, {"product_id": prods[1]["id"], "qty": 3}]
+        body = {"items": items, "name": "Клиент М1", "phone": "+79160000000", "idempotency_key": uuid.uuid4().hex,
+                "expected_total": guest.post("/cart/quote", json={"items": items}).json()["total"]}
+        o = c1.post("/orders", json=body).json()
+        wid, w1, w2 = o["id"], o["items"][0]["id"], o["items"][1]["id"]
+        check(wh.get(f"/admin/warehouse/{wid}").status_code == 404, "новый (не принятый) заказ на склад не попадает")
+        check(wh.get("/admin/orders").status_code == 403, "кладовщик не видит заказы с ценами")
+        m1.post(f"/admin/orders/{wid}/status", json={"status": "accepted"})
+        wall = wh.get("/admin/warehouse").json()
+        check(any(x["id"] == wid for x in wall["items"]), "принятый заказ на стене склада")
+        d = wh.post(f"/admin/warehouse/{wid}/start", json={}).json()
+        check("total" not in d and all("unit_price" not in x for x in d["items"]), "у кладовщика нет цен и сумм")
+        wh.post(f"/admin/warehouse/{wid}/items/{w1}/pick", json={"picked": 2})
+        r = wh.post(f"/admin/warehouse/{wid}/done")
+        check(r.status_code == 409, "нельзя закончить сборку, пока не все позиции отмечены")
+        r = wh.post(f"/admin/warehouse/{wid}/items/{w2}/mark", json={"mark": "short", "qty": 1, "note": "осталось мало"})
+        check(r.status_code == 200, "кладовщик: «взял меньше»")
+        check(next(x for x in c1.get(f"/orders/{wid}").json()["items"] if x["id"] == w2)["status"] == "ok",
+              "клиент отметку склада не видит, пока менеджер не подтвердит")
+        check(wh.post(f"/admin/warehouse/{wid}/done").status_code == 200, "сборка закончена")
+        r = m1.post(f"/admin/orders/{wid}/items/{w2}/wh-mark", json={"action": "publish"})
+        check(r.status_code == 200 and next(x for x in r.json()["items"] if x["id"] == w2)["status"] == "missing",
+              "менеджер подтвердил отметку склада — она стала отметкой позиции")
+        d = m1.get(f"/admin/orders/{wid}").json()
+        check(d["warehouse"]["state"] == "picked", "у менеджера: заказ собран кладовщиком")
+        r = m1.put(f"/admin/orders/{wid}/items", json={"items": [{"id": w1, "qty": 4}, {"id": w2, "qty": 3}]})
+        check(r.status_code == 200 and r.json()["warehouse"]["state"] == "picking",
+              "менеджер добавил упаковок — заказ вернулся в сборку")
+        check(m2.post(f"/admin/orders/{wid}/items/{w2}/wh-mark", json={"action": "dismiss"}).status_code == 404,
+              "чужой менеджер отметки склада не трогает")
     finally:
         await teardown()
     print("ИТОГ:", "OK" if ok else "ЕСТЬ ОШИБКИ")
+    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":

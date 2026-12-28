@@ -261,7 +261,7 @@ async def main(path):
         ua = ec.generate_private_key(ec.SECP256R1())
         ua_pub = ua.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
         auth = secrets.token_bytes(16)
-        sub = {"endpoint": "https://push.example.invalid/sub/1", "p256dh": push.b64u(ua_pub), "auth": push.b64u(auth)}
+        sub = {"endpoint": f"https://updates.push.services.mozilla.com/wpush/v2/e2e-{uuid.uuid4().hex}", "p256dh": push.b64u(ua_pub), "auth": push.b64u(auth)}
         check(guest.post("/push/subscribe", json=sub).status_code == 401, "гостю подписка не нужна")
         check(me.post("/push/subscribe", json=sub).status_code == 200, "клиент подписал устройство")
         body = push.encrypt(b'{"title":"\xd0\x9f"}', sub["p256dh"], sub["auth"])
@@ -280,7 +280,7 @@ async def main(path):
             same = f"e2e:same:{uuid.uuid4().hex}"
             n2 = await push.send_customer(db, tid, me_id, same, "a", None)
             n3 = await push.send_customer(db, tid, me_id, same, "a", None)
-        check(n == 1 and sent[0]["title"] == "💬 Ольга:" and sent[0]["body"] == "Заказ собран" and sent[0]["url"] == "/chat",
+        check(n == 1 and sent[0]["title"] == "Ольга:" and sent[0]["body"] == "Заказ собран" and sent[0]["url"] == "/chat",
               f"push: заголовок и текст без разметки ({sent[:1]})")
         check(n2 == 1 and n3 == 0, "повтор с тем же ключом не дублируется")
         me.post("/push/unsubscribe", json={"endpoint": sub["endpoint"]})

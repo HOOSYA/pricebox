@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defineComponent, h, onMounted, reactive, ref, watchEffect } from 'vue'
+import { defineComponent, h, reactive, ref, watch, watchEffect } from 'vue'
 import { api } from '@/api/client'
 import { ORDER_STATUS, type Order } from '@/api/types'
 import { dateTime, money } from '@/api/format'
@@ -27,12 +27,28 @@ watchEffect(() => {
   if (c) Object.assign(form, { name: c.name || '', phone: c.phone || '', company: c.company || '' })
 })
 const orders = ref<Order[]>([])
+const ordersTotal = ref(0)
+const PAGE = 30
+const shown = ref(PAGE)
 async function loadOrders() {
   if (!auth.customer) return
-  try { orders.value = (await api<{ items: Order[] }>('/orders', { query: { limit: 30 } })).items } catch { /* не критично */ }
+  try {
+    const r = await api<{ items: Order[]; total: number }>('/orders', { query: { limit: Math.min(shown.value, 50) } })
+    orders.value = r.items
+    ordersTotal.value = r.total
+  } catch { /* не критично */ }
 }
-onMounted(loadOrders)
-watchEffect(() => { if (auth.customer && !orders.value.length) loadOrders() })
+async function moreOrders() {
+  try {
+    const r = await api<{ items: Order[]; total: number }>('/orders', { query: { limit: PAGE, offset: orders.value.length } })
+    const have = new Set(orders.value.map((o) => o.id))
+    orders.value = [...orders.value, ...r.items.filter((o) => !have.has(o.id))]
+    ordersTotal.value = r.total
+    shown.value = orders.value.length
+  } catch { /* не критично */ }
+}
+// Загрузка при входе в аккаунт (а не по «список пуст»: у клиента без заказов это гоняло запросы по кругу)
+watch(() => auth.customer?.id, (id) => { if (id) loadOrders() }, { immediate: true })
 // Статусы заказов в списке обновляются в реальном времени
 useLive('/me/events', false, (e) => { if (e.kind !== 'read') loadOrders() })
 
@@ -106,7 +122,10 @@ const ROLE: Record<string, string> = { developer: 'разработчик', owne
                 </RouterLink>
               </li>
             </ul>
-            <div v-else class="card p-5 text-center">
+            <button v-if="orders.length && orders.length < ordersTotal" type="button" class="btn-ghost mt-2 h-10 w-full text-sm" @click="moreOrders">
+              Показать ещё ({{ ordersTotal - orders.length }})
+            </button>
+            <div v-if="!orders.length" class="card p-5 text-center">
               <Icon name="bag" :size="32" class="mx-auto text-wine-300" />
               <p class="mt-2 text-sm muted">Заказов пока нет</p>
               <RouterLink to="/catalog" class="btn-primary mt-4 h-10 px-5 text-sm">Открыть каталог</RouterLink>

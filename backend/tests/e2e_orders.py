@@ -244,6 +244,12 @@ async def main(path):
         check(r.status_code == 200 and len(d["items"]) == 2, "состав изменён: одна позиция удалена, одна добавлена")
         check(abs(d["total"] - (500 + p3unit)) < 0.01, f"сумма пересчитана ({d['total']})")
         check(any("Изменён состав" in (h["comment"] or "") for h in d["history"]), "изменение состава в истории")
+        dup = [{"id": d["items"][0]["id"], "qty": 1}, {"id": d["items"][0]["id"], "qty": 1}]
+        r = mgr.put(f"/admin/orders/{o['id']}/items", json={"items": dup})
+        check(r.status_code == 422 and abs(mgr.get(f"/admin/orders/{o['id']}").json()["total"] - d["total"]) < 0.01,
+              "одна строка дважды — отказ, сумма не задвоилась")
+        check(mgr.patch(f"/admin/orders/{o['id']}", json={"phone": "12"}).status_code == 422,
+              "неверный телефон в заказе не стирает номер")
         r = mgr.patch(f"/admin/orders/{o['id']}", json={"comment": "Новый комментарий", "phone": "+7 999 000-11-22"})
         check(r.json()["comment"] == "Новый комментарий" and r.json()["contact"]["phone"] == "+79990001122", "контакты/комментарий отредактированы")
         r = mgr.post(f"/admin/orders/{o['id']}/notes", json={"text": "Клиент просит упаковку покрепче"})
@@ -262,6 +268,8 @@ async def main(path):
         o2 = me.post("/orders", json=body2).json()
         check(o2["number"] == 2, "сквозная нумерация")
         check(me.post(f"/orders/{o2['id']}/cancel").json()["status"] == "cancelled", "клиент отменил новый заказ")
+        r = me.post(f"/orders/{o2['id']}/cancel")
+        check(r.status_code == 200 and r.json()["status"] == "cancelled", "повторная отмена (двойной клик) — без ошибки")
         check(me.post(f"/orders/{o['id']}/cancel").status_code == 409, "заказ в работе клиент отменить не может")
         rep = me.post(f"/orders/{o['id']}/repeat").json()
         check(len(rep["lines"]) == 2 and not rep["missing"], "повтор заказа — позиции по текущим ценам")
@@ -325,6 +333,18 @@ async def main(path):
         check(mgr.put("/admin/telegram", json={"recipients": []}).status_code == 403, "менеджер не меняет получателей")
         t = adm.put("/admin/telegram", json={"recipients": [{"chat_id": "111", "name": "A"}, {"chat_id": "111"}, {"chat_id": "-100123", "name": "Группа"}]}).json()
         check([r["chat_id"] for r in t["recipients"]] == ["111", "-100123"], "получатели сохранены без дублей")
+
+        print("9. Двойная отправка")
+        # двойная отправка одновременно (автоповтор при обрыве): один заказ и без дубля «нового адреса»
+        from concurrent.futures import ThreadPoolExecutor
+        par = dict(body, idempotency_key=uuid.uuid4().hex, delivery={
+            "type": "internal", "address": "ул. Лесная 2", "title": "Второй магазин", "save": True})
+        with ThreadPoolExecutor(2) as ex:
+            rs = list(ex.map(lambda _: me.post("/orders", json=par), range(2)))
+        ids_ = {x.json().get("id") for x in rs}
+        pts2 = [p_ for p_ in me.get("/me/points").json()["items"] if p_["title"] == "Второй магазин"]
+        check(all(x.status_code == 201 for x in rs) and len(ids_) == 1 and len(pts2) == 1,
+              f"одновременный повтор: один заказ, одна новая точка ({[x.status_code for x in rs]}, {len(ids_)}, {len(pts2)})")
     finally:
         await teardown()
     print("\nИТОГ:", "OK" if ok else "ЕСТЬ ОШИБКИ")

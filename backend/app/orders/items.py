@@ -51,6 +51,8 @@ def mark(db: AsyncSession, o: Order, it: OrderItem, status: str, note: str | Non
         raise HTTPException(422, "Неизвестный статус позиции")
     if it.status in ("replaced",) and status != "ok":
         raise HTTPException(409, "Позиция уже заменена по согласию клиента")
+    if it.status == "removed" and status != "ok":  # иначе убранная позиция молча вернулась бы в сумму заказа
+        raise HTTPException(409, "Позиция убрана из заказа — сначала верните её")
     if status == "ok":
         return restore(db, o, it, staff, silent=it.status in ITEM_PROBLEMS and not service.marks_shown(tenant))
     it.status, it.status_note = status, (note or "").strip() or None
@@ -100,11 +102,15 @@ def restore(db: AsyncSession, o: Order, it: OrderItem, staff: StaffUser, silent:
     _editable(o)
     rep = it.replacement or {}
     if it.status == "replaced" and rep.get("original"):
+        from app.orders.warehouse import reset_item
+
+        reset_item(it)
         orig = rep["original"]
         it.product_id, it.title, it.pack_qty, it.price_unit = orig["product_id"], orig["title"], orig["pack_qty"], orig["price_unit"]
         it.unit_price, it.qty, it.image_key = Decimal(str(orig["unit_price"])), orig["qty"], orig.get("image_key")
     it.status, it.status_note, it.replacement = "ok", None, None
     service.recalc(o)
+    _resync(o)
     o.updated_at = utcnow()
     if not silent:
         system_message(db, o, f"«{it.title}» снова в заказе", staff)
@@ -124,9 +130,19 @@ def decide(db: AsyncSession, o: Order, it: OrderItem, accept: bool) -> None:
     it.product_id, it.title, it.pack_qty, it.price_unit = rep["product_id"], rep["title"], rep["pack_qty"], rep["price_unit"]
     it.unit_price, it.qty, it.image_key = Decimal(str(rep["unit_price"])), rep["qty"], rep.get("image_key")
     it.status, it.replacement = "replaced", {**rep, "state": "accepted", "original": original}
+    from app.orders.warehouse import reset_item
+
+    reset_item(it)  # собирать теперь другой товар
     service.recalc(o)
+    _resync(o)
     o.updated_at = utcnow()
     system_message(db, o, f"Клиент согласился на замену: «{old_title}» → «{it.title}»")
+
+
+def _resync(o: Order) -> None:
+    from app.orders.warehouse import resync
+
+    resync(o)
 
 
 def pending_decisions(o: Order) -> int:
