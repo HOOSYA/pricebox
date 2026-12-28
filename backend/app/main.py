@@ -41,6 +41,9 @@ from app.pricing import router as pricing_router
 from app.suppliers import crocus_api, photos as supplier_photos
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+from app.notify.telegram import install_log_redaction  # noqa: E402
+
+install_log_redaction()  # токены ботов не попадают в логи API (был инцидент через логи httpx)
 log = logging.getLogger("app")
 
 @asynccontextmanager

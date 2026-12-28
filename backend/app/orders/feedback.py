@@ -80,6 +80,14 @@ async def _photo(file: UploadFile, tenant_id: int, folder: str) -> dict:
     return _save_photo(data, tenant_id, folder)
 
 
+def _dim(v) -> int:
+    """Размер фото из запроса клиента: мусор («abc», 1e99) — 0, а не ошибка 500"""
+    try:
+        return max(0, min(int(v or 0), 20000))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def clean_attachments(raw: list[dict] | None, o: Order | None = None, *, tenant_id: int = 0, folder: str = "") -> list[dict]:
     """Только фото, загруженные к этому заказу (или в чат этого клиента): строго наш адрес и наше имя файла."""
     base = media_url(f"uploads/t{o.tenant_id}/o{o.id}/") if o else media_url(f"uploads/t{tenant_id}/{folder}/")
@@ -89,7 +97,7 @@ def clean_attachments(raw: list[dict] | None, o: Order | None = None, *, tenant_
         url, thumb = str(a.get("url") or ""), str(a.get("thumb") or "")
         if not pat.fullmatch(url) or not pat.fullmatch(thumb):
             raise HTTPException(422, "Фото не относится к этому заказу")
-        out.append({"url": url, "thumb": thumb, "w": int(a.get("w") or 0), "h": int(a.get("h") or 0)})
+        out.append({"url": url, "thumb": thumb, "w": _dim(a.get("w")), "h": _dim(a.get("h"))})
     return out
 
 
@@ -184,6 +192,8 @@ async def resolve_claim(oid: int, body: ResolveIn, request: Request, db: DB, ten
     await audit(db, tenant.id, staff.id, "order.claim_resolved", "order", o.id, {"comment": body.comment}, request)
     await db.commit()
     await events.publish(o.tenant_id, o.customer_id, o.id, "message")
+    from app.orders.router import notify
+    await notify(o.id, f"claimres:{int(utcnow().timestamp())}")  # клиенту: претензия рассмотрена
     return await _detail(db, tenant, o, staff)
 
 
