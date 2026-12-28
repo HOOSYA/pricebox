@@ -99,7 +99,7 @@ onMounted(async () => {
   else reloadPreorder()
   if (!cart.catalogLines.length) return
   try {
-    const q = await api<Quote>('/cart/quote', { method: 'POST', body: { items: cart.catalogLines.map((l) => ({ product_id: l.id, qty: l.qty })), preorder: pre } })
+    const q = await api<Quote>('/cart/quote', { method: 'POST', retry: true, body: { items: cart.catalogLines.map((l) => ({ product_id: l.id, qty: l.qty })), preorder: pre } })
     changes.value = cart.applyQuote(q)
   } catch { /* проверим при отправке */ }
 })

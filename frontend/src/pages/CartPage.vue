@@ -40,7 +40,7 @@ async function check() {
   const c = cart.value
   if (!c.catalogLines.length || !access.open.value) return
   try {
-    const q = await api<Quote>('/cart/quote', { method: 'POST', body: { items: c.catalogLines.map((l) => ({ product_id: l.id, qty: l.qty })), preorder: pre.value } })
+    const q = await api<Quote>('/cart/quote', { method: 'POST', retry: true, body: { items: c.catalogLines.map((l) => ({ product_id: l.id, qty: l.qty })), preorder: pre.value } })
     changes.value = [...changes.value, ...c.applyQuote(q)]
   } catch { /* офлайн — покажем сохранённое; сервер всё равно пересчитает при оформлении */ }
 }

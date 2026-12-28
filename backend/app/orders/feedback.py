@@ -146,6 +146,16 @@ async def create_claim(oid: int, body: ClaimIn, db: DB, customer: CurrentCustome
     if not body.text.strip() and not body.attachments:
         raise HTTPException(422, "Опишите проблему или приложите фото")
     text = f"⚠️ Претензия: {CLAIM_REASONS[body.reason]}" + (f"\n{body.text.strip()}" if body.text.strip() else "")
+    # Повтор той же претензии (обрыв связи после того, как сервер её принял, двойное нажатие) — не дублируем
+    # сообщение и уведомления менеджерам, возвращаем уже созданную
+    if o.claim_status == "open":
+        from app.models import OrderMessage
+        dup = (await db.execute(select(OrderMessage).where(
+            OrderMessage.order_id == o.id, OrderMessage.kind == "claim", OrderMessage.author == "customer",
+            OrderMessage.text == text, OrderMessage.created_at > utcnow() - timedelta(minutes=15),
+        ).order_by(OrderMessage.id.desc()).limit(1))).scalar_one_or_none()
+        if dup:
+            return items.message_out(dup)
     m = items.add_message(db, o, "customer", text, attachments=clean_attachments(body.attachments, o), kind="claim")
     o.claim_status, o.claim_at = "open", utcnow()
     await items.mark_read(db, o.id, "customer")

@@ -94,7 +94,7 @@ async function sendClaim() {
   if (!claim.value.text.trim() && !claimPhotos.value.length) { claimError.value = 'Опишите проблему или приложите фото'; return }
   claimBusy.value = true
   try {
-    await api(`/orders/${props.id}/claim`, { method: 'POST', body: { ...claim.value, attachments: claimPhotos.value } })
+    await api(`/orders/${props.id}/claim`, { method: 'POST', retry: true, body: { ...claim.value, attachments: claimPhotos.value } })
     claimOpen.value = false; claim.value = { reason: '', text: '' }; claimPhotos.value = []
     await load(); chatTick.value++
     note.value = 'Претензия отправлена менеджеру. Ответ придёт в чат заказа и в Telegram.'

@@ -121,8 +121,15 @@ export interface StaffMe { id: number; name: string; email: string; role: 'devel
 /** Есть ли у сотрудника право (список прав приходит с сервера; разработчику доступно всё) */
 export const can = (m: StaffMe | null, perm: string) => m?.role === 'developer' || !!m?.perms?.includes(perm)
 let mePromise: Promise<StaffMe> | null = null
-/** Текущий сотрудник (кэш на сессию вкладки) — чтобы прятать действия, доступные только владельцу/администратору. */
+// Кэши «кто я» и «команда» привязаны к сессии сотрудника: вышли и вошли другим сотрудником в той же вкладке —
+// права и роль должны быть уже его, а не прошлого
+let cacheFor: string | null = null
+function cacheCheck() {
+  if (cacheFor !== tokens.staff) { cacheFor = tokens.staff; mePromise = null; teamPromise = null }
+}
+/** Текущий сотрудник (кэш на сессию сотрудника) — чтобы прятать действия, доступные только владельцу/администратору. */
 export function staffMe(): Promise<StaffMe> {
+  cacheCheck()
   mePromise ??= adminApi<StaffMe>('/admin/auth/me').catch((e) => { mePromise = null; throw e })
   return mePromise
 }
@@ -133,6 +140,7 @@ export interface TeamMember { id: number; name: string; role: string; role_label
 export interface Team { me: { id: number; role: string; senior: boolean }; staff: TeamMember[]; roles: Record<string, string> }
 let teamPromise: Promise<Team> | null = null
 export function team(): Promise<Team> {
+  cacheCheck()
   teamPromise ??= adminApi<Team>('/admin/team').catch((e) => { teamPromise = null; throw e })
   return teamPromise
 }

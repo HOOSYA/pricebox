@@ -31,7 +31,8 @@ function pill(name: string) {
   return `<span class="var-pill" contenteditable="false" data-var="${name}">${escHtml(lbl)}</span>`
 }
 function toHtml(tpl: string) {
-  const body = props.plain ? escHtml(tpl) : tpl
+  // Разрешены только теги форматирования Telegram без атрибутов: шаблон с сервера не должен выполнять разметку/скрипты
+  const body = props.plain ? escHtml(tpl) : tpl.replace(/<(?!\/?(b|i|u|s|code)>)/g, '&lt;')
   return body.replace(/\{(\w+)\}/g, (m, k) => (props.vars.includes(k) ? pill(k) : m)).replace(/\n/g, '<br>')
 }
 function fromDom(root: Node): string {

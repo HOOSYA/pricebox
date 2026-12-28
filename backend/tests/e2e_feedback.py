@@ -149,6 +149,8 @@ async def main():
         check(me.post(f"/orders/{o1}/claim", json={"reason": "bogus", "text": "x"}).status_code == 422, "неизвестная причина → 422")
         r = me.post(f"/orders/{o1}/claim", json={"reason": "damaged", "text": "Сломаны стебли у 10 роз", "attachments": [ph]})
         check(r.status_code == 201 and r.json()["kind"] == "claim" and "Повреждено" in r.json()["text"], "претензия создана")
+        r2 = me.post(f"/orders/{o1}/claim", json={"reason": "damaged", "text": "Сломаны стебли у 10 роз", "attachments": [ph]})
+        check(r2.status_code == 201 and r2.json()["id"] == r.json()["id"], "повтор той же претензии не создаёт дубль")
         d = me.get(f"/orders/{o1}").json()
         check(d["claim_status"] == "open", "у заказа отметка «претензия открыта»")
         lst = own.get("/admin/orders", params={"claim": True}).json()

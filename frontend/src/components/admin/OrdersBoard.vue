@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Доска заказов: колонки по статусам, карточку можно перетащить в соседний статус (на телефоне — кнопка «Статус»).
 // Показываются заказы в работе и последние завершённые; полный список и поиск по истории — во вкладке «Список».
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { adminApi, type OrderList } from '@/api/admin'
 import { ORDER_STATUS, type OrderStatus } from '@/api/types'
 import { money } from '@/api/format'
@@ -67,6 +67,7 @@ const DOT: Record<OrderStatus, string> = { new: 'bg-wine-600', accepted: 'bg-sky
 const total = computed(() => items.value.filter((o) => o.status !== 'done').length)
 const closeMenu = () => { menu.value = null }
 onMounted(() => document.addEventListener('click', closeMenu))
+onBeforeUnmount(() => document.removeEventListener('click', closeMenu))
 defineExpose({ reload: load, total })
 </script>
 
