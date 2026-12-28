@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -35,4 +36,10 @@ export default defineConfig({
   // (boot.js покажет «обновите браузер»). Недостающие функции (Object.fromEntries и др.) — в boot.js.
   build: { target: ['chrome64', 'safari13', 'firefox78', 'edge79'] },
   server: { proxy: { '/api': 'http://localhost:8000', '/media': 'http://localhost:8000' } },
+  test: {
+    environment: 'jsdom',
+    include: ['src/**/__tests__/*.test.ts'],
+    unstubEnvs: true,
+    unstubGlobals: true,
+  },
 })
