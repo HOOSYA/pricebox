@@ -339,6 +339,13 @@ async def enter(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant, 
     ident = await find_identity(db, tenant, "email", email)
     if ident:
         c = await db.get(Customer, ident.customer_id)
+        from app.auth.staff_link import staff_for_customer
+
+        if await staff_for_customer(db, c, link=False):
+            # Ссылка из рассылки многоразовая и пересылается вместе с письмом — в аккаунт сотрудника (а из него —
+            # в управление магазином) по ней не входим
+            raise HTTPException(403, "Это аккаунт сотрудника магазина — по ссылке из рассылки в него не входим. "
+                                     "Войдите обычным способом.")
         await claim_email(db, ident)
     else:
         how, c = await ms.mail_login_target(db, tenant, email)
@@ -360,7 +367,8 @@ async def enter(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant, 
         contact.customer_id, contact.last_visit_at = c.id, utcnow()
         if not c.manager_id and contact.staff_id:
             c.manager_id = contact.staff_id
-    return await _finish(db, request, tenant, c)
+    # Вход с нового устройства (пересланное письмо, чужой компьютер) — сообщение владельцу в бот или письмом
+    return await _finish(db, request, tenant, c, alert=True)
 
 
 @public.get("/unsubscribe")

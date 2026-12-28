@@ -188,18 +188,22 @@ async def main():
                                                    "email_verify_since": "2000-01-01T00:00:00+00:00"}}
             await db.commit()
         jobs.clear()
-        r = await h.post("/auth/email/register", json={"email": "verify-me@example.com", "password": "пароль-12345"})
+        DV = {"X-Device": "e2e-access-device-0001"}  # метка браузера: подтверждение в том же браузере — сразу вход
+        r = await h.post("/auth/email/register", json={"email": "verify-me@example.com", "password": "пароль-12345"}, headers=DV)
         j = r.json()
         check(r.status_code == 200 and j.get("verify") and "token" not in j, "регистрация без входа — ждём подтверждения")
         check(any(x[0] == "send_email" and x[1] == "verify-me@example.com" for x in jobs), "письмо со ссылкой поставлено")
         r = await h.post("/auth/email/login", json={"email": "verify-me@example.com", "password": "пароль-12345"})
         check(r.status_code == 403 and r.json()["detail"]["code"] == "email_unverified", "войти до подтверждения нельзя")
         jobs.clear()
-        await h.post("/auth/email/resend", json={"email": "verify-me@example.com"})
+        await h.post("/auth/email/resend", json={"email": "verify-me@example.com"}, headers=DV)
         check(any(x[0] == "send_email" for x in jobs), "повторное письмо")
         link = next(x[3] for x in jobs if x[0] == "send_email")
         token = link.split("token=")[1].split()[0]
-        r = await h.post("/auth/email/verify", json={"token": token})
+        r = await h.post("/auth/email/verify", json={"token": token}, headers={"X-Device": "e2e-access-other-0002"})
+        check(r.status_code == 200 and r.json().get("status") == "confirm" and "token" not in r.json(),
+              "ссылку открыли в другом браузере — сначала вопрос «это вы регистрировались?»")
+        r = await h.post("/auth/email/verify", json={"token": token}, headers=DV)
         check(r.status_code == 200 and r.json()["token"], "переход по ссылке — вход выполнен")
         r = await h.post("/auth/email/login", json={"email": "verify-me@example.com", "password": "пароль-12345"})
         check(r.status_code == 200, "после подтверждения вход по паролю работает")

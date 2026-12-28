@@ -180,6 +180,17 @@ def bind_email(tenant: Tenant, url: str) -> tuple[str, str, str]:
         ignore="Если это были не вы — просто проигнорируйте письмо."))
 
 
+def new_login(tenant: Tenant, device: str, when: str, url: str) -> tuple[str, str, str]:
+    """Вход в аккаунт с нового устройства (app.auth.bot_guard.notify_login)."""
+    c = _brand(tenant)["company"]
+    return (f"Вход в аккаунт — {c}", *action(
+        tenant, preheader="В ваш аккаунт вошли с нового устройства.", title="Выполнен вход в аккаунт",
+        lines=["Здравствуйте!", f"В ваш аккаунт в «{c}» вошли с нового устройства: {device}, {when}."],
+        button_label="Это не я — завершить все сеансы", url=url,
+        info="Кнопка закроет вход на всех устройствах — там понадобится войти заново. Ссылка действует 7 дней.",
+        ignore="Если входили вы — ничего делать не нужно. Никому не пересылайте письма со ссылками для входа."))
+
+
 def access_approved(tenant: Tenant, name: str = "") -> tuple[str, str, str]:
     c = _brand(tenant)["company"]
     return (f"Доступ открыт — {c}", *action(
