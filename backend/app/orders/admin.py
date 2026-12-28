@@ -162,14 +162,38 @@ async def get_order(oid: int, db: DB, tenant: CurrentTenant, staff: SalesStaff):
 class StatusIn(BaseModel):
     status: str
     comment: str | None = Field(default=None, max_length=1000)
+    force: bool = False  # перевести в обход сборки/ожидания клиента
+
+
+def _busy_reason(o: Order) -> str | None:
+    """Что мешает закрыть заказ (собрать/завершить): кладовщик ещё собирает или клиент не ответил по замене."""
+    reasons = []
+    if o.wh_state == "picking":
+        reasons.append("кладовщик ещё собирает заказ")
+    if order_items.pending_decisions(o):
+        reasons.append("клиент ещё не ответил на предложение замены")
+    if not reasons:
+        return None
+    return "Заказ ещё в работе: " + " и ".join(reasons)
 
 
 @router.post("/orders/{oid}/status")
 async def change_status(oid: int, body: StatusIn, request: Request, db: DB, tenant: CurrentTenant, staff: SalesStaff):
     o = await _order(db, tenant, oid, lock=True, staff=staff)
     prev = o.status
-    changed = await service.set_status(db, o, body.status, staff=staff, source="admin", comment=body.comment)
+    busy = None
+    if body.status in ("assembled", "done"):
+        busy = _busy_reason(o)
+        if busy and not body.force:
+            raise HTTPException(409, {"code": "order_busy", "message": busy})
+    comment = body.comment
+    if busy and body.force:
+        comment = f"{comment}. " if comment else ""
+        comment += f"Статус поставлен в обход: {busy}"
+    changed = await service.set_status(db, o, body.status, staff=staff, source="admin", comment=comment)
     if changed:
+        if busy and body.force:
+            order_items.system_message(db, o, f"Статус «{ORDER_STATUSES[body.status]}» поставлен в обход: {busy}", staff)
         await audit(db, tenant.id, staff.id, "order.status", "order", o.id, {"from": prev, "to": body.status}, request)
     await db.commit()
     if changed:

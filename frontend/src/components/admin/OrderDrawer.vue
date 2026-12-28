@@ -2,6 +2,7 @@
 // Заказ во всплывающей панели — из чата и с доски, не уходя со страницы
 import { computed, ref, watch } from 'vue'
 import { adminApi } from '@/api/admin'
+import { ApiError } from '@/api/client'
 import { ITEM_STATUS, ORDER_STATUS, type Order, type OrderStatus } from '@/api/types'
 import { dateTime, dayMonth, money } from '@/api/format'
 import Icon from '@/components/Icon.vue'
@@ -21,9 +22,23 @@ async function load() {
 watch(() => props.orderId, (v) => { o.value = null; if (v) load() }, { immediate: true })
 async function setStatus(s: OrderStatus) {
   if (!o.value) return
-  busy.value = true; error.value = ''
-  try { await adminApi(`/admin/orders/${o.value.id}/status`, { method: 'POST', retry: true, body: { status: s } }); await load(); emit('changed') }
-  catch (e) { error.value = (e as Error).message } finally { busy.value = false }
+  let force = false
+  for (;;) {
+    busy.value = true; error.value = ''
+    try {
+      await adminApi(`/admin/orders/${o.value.id}/status`, { method: 'POST', retry: true, body: { status: s, force } })
+      await load(); emit('changed')
+      return
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.data?.code === 'order_busy') {
+        busy.value = false
+        if (confirm(`${e.message}\n\nВсё равно перевести?`)) { force = true; continue }
+        return
+      }
+      error.value = (e as Error).message
+      return
+    } finally { busy.value = false }
+  }
 }
 const items = computed(() => o.value?.items ?? [])
 </script>

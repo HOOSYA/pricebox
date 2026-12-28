@@ -280,6 +280,29 @@ async def main(path):
               "менеджер добавил упаковок — заказ вернулся в сборку")
         check(m2.post(f"/admin/orders/{wid}/items/{w2}/wh-mark", json={"action": "dismiss"}).status_code == 404,
               "чужой менеджер отметки склада не трогает")
+
+        # «взял меньше» с уменьшением: менеджер уменьшает количество до wh_qty, сумма пересчитывается
+        quote = guest.post("/cart/quote", json={"items": [{"product_id": prods[0]["id"], "qty": 3}]}).json()
+        o2 = c1.post("/orders", json={"items": [{"product_id": prods[0]["id"], "qty": 3}], "name": "Клиент М1",
+                                      "phone": "+79160000000", "idempotency_key": uuid.uuid4().hex,
+                                      "expected_total": quote["total"]}).json()
+        wid2, w2i = o2["id"], o2["items"][0]["id"]
+        m1.post(f"/admin/orders/{wid2}/status", json={"status": "accepted"})
+        wh.post(f"/admin/warehouse/{wid2}/start", json={})
+        wh.post(f"/admin/warehouse/{wid2}/items/{w2i}/mark", json={"mark": "short", "qty": 1})
+        r = m1.post(f"/admin/orders/{wid2}/items/{w2i}/wh-mark", json={"action": "publish", "reduce": True})
+        it2 = next(x for x in r.json()["items"] if x["id"] == w2i)
+        check(r.status_code == 200 and it2["qty"] == 1 and it2["status"] == "missing",
+              "менеджер уменьшил «взял меньше» до 1 уп.")
+        check(abs(r.json()["total"] - it2["unit_price"]) < 0.01, "сумма заказа пересчитана после уменьшения")
+        check(m1.post(f"/admin/orders/{wid2}/items/{w2i}/wh-mark", json={"action": "publish", "reduce": True}).status_code == 409,
+              "повторное подтверждение не уменьшает повторно")
+        # Нельзя молча закрыть заказ, пока его собирают
+        r = m1.post(f"/admin/orders/{wid2}/status", json={"status": "assembled"})
+        check(r.status_code == 409 and r.json().get("detail", {}).get("code") == "order_busy",
+              "закрытие во время сборки — 409 order_busy")
+        r = m1.post(f"/admin/orders/{wid2}/status", json={"status": "assembled", "force": True})
+        check(r.status_code == 200, "force=true переводит в обход сборки")
     finally:
         await teardown()
     print("ИТОГ:", "OK" if ok else "ЕСТЬ ОШИБКИ")

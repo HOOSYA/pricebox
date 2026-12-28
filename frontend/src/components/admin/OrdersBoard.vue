@@ -3,6 +3,7 @@
 // Показываются заказы в работе и последние завершённые; полный список и поиск по истории — во вкладке «Список».
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { adminApi, type OrderList } from '@/api/admin'
+import { ApiError } from '@/api/client'
 import { ORDER_STATUS, type OrderStatus } from '@/api/types'
 import { money } from '@/api/format'
 import Icon from '@/components/Icon.vue'
@@ -47,9 +48,26 @@ async function move(o: Item, s: OrderStatus) {
   menu.value = null
   if (!can(o, s)) return
   const prev = o.status
-  o.status = s; moving.value = o.id
-  try { await adminApi(`/admin/orders/${o.id}/status`, { method: 'POST', retry: true, body: { status: s } }) }
-  catch (e) { o.status = prev; error.value = (e as Error).message } finally { moving.value = null }
+  o.status = s
+  let force = false
+  for (;;) {
+    moving.value = o.id
+    try {
+      await adminApi(`/admin/orders/${o.id}/status`, { method: 'POST', retry: true, body: { status: s, force } })
+      return
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.data?.code === 'order_busy') {
+        moving.value = null
+        if (confirm(`${e.message}\n\nВсё равно перевести?`)) { force = true; continue }
+        o.status = prev
+        error.value = e.message
+        return
+      }
+      o.status = prev
+      error.value = (e as Error).message
+      return
+    } finally { moving.value = null }
+  }
 }
 function onDrop(s: OrderStatus) { if (drag.value) move(drag.value, s); drag.value = null; over.value = null }
 

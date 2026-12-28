@@ -110,3 +110,42 @@ def test_published_shortage_counts_as_handled():
     o.items[0].picked, o.items[1].picked = 2, 1
     warehouse.resync(o)
     assert o.wh_state == "picked"
+
+
+def test_short_reduce_updates_qty_and_total():
+    """«Уменьшить до N»: количество позиции становится N, сумма пересчитывается тем же recalc."""
+    o = _order(("100", 3, "ok"), ("50", 2, "ok"))
+    assert o.total == Decimal("400.00")
+    it = o.items[0]
+    it.wh_mark, it.wh_qty, it.wh_note = "short", 1, "осталось мало"
+    it.qty = it.wh_qty or 0  # как в confirm_wh_mark при reduce=True
+    items.mark(mock.Mock(), o, it, "missing", "в наличии 1 из 3 уп. — осталось мало", mock.Mock(id=1))
+    assert it.qty == 1 and it.status == "missing"
+    assert o.total == Decimal("200.00")  # 1×100 + 2×50
+
+
+def test_short_reduce_to_zero_drops_from_total():
+    """«взял меньше» с N=0 — как «не приехал»: позиция выпадает из суммы заказа."""
+    o = _order(("100", 3, "ok"), ("50", 2, "ok"))
+    it = o.items[0]
+    it.wh_mark, it.wh_qty = "short", 0
+    it.qty = it.wh_qty or 0
+    items.mark(mock.Mock(), o, it, "missing", "в наличии 0 из 3 уп.", mock.Mock(id=1))
+    assert it.qty == 0
+    assert o.total == Decimal("100.00")  # только второй товар: 2×50
+
+
+def test_busy_reason_picking_and_pending():
+    """Нельзя молча закрыть заказ: сборка на складе или ожидание ответа клиента по замене."""
+    from app.orders import admin
+
+    o = _order(("100", 2, "ok"))
+    assert admin._busy_reason(o) is None
+    o.wh_state = "picking"
+    assert "кладовщик" in admin._busy_reason(o)
+    o.wh_state = None
+    it = o.items[0]
+    it.status = "replace"
+    it.replacement = {"state": "proposed", "product_id": 9, "title": "Замена", "pack_qty": 10,
+                      "price_unit": "stem", "unit_price": 120.0, "qty": 1, "line_total": 120.0}
+    assert "замены" in admin._busy_reason(o)
