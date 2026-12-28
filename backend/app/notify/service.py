@@ -337,6 +337,21 @@ async def send_client(db: AsyncSession, tenant_id: int, targets: list[dict], key
     return retry
 
 
+async def _staff_more(db: AsyncSession, tenant: Tenant, staff: list[StaffUser], manager_id: int | None, event: str,
+                      tg_chats: list[str], base_key: str, kind: str, ref_id: int, text: str, markup: dict | None,
+                      push_text: tuple[str, str] | None, *, email: bool = False, throttle: str | None = None,
+                      tag: str | None = None, people: list[StaffUser] | None = None) -> bool:
+    """Сотрудникам без Telegram (или если Telegram не дошёл) — push на устройства и, для важного, письмо.
+    Получатели — по тем же правилам, что в Telegram (app.notify.staff_notify)."""
+    from app.notify import staff_notify
+    from app.orders.team import order_staff
+
+    if people is None:
+        people = order_staff(tenant, staff, manager_id, event)
+    return await staff_notify.fanout(db, tenant, people, tg_chats, base_key, kind, ref_id, text, markup, push_text,
+                                     email=email, throttle=throttle, tag=tag)
+
+
 async def _context(db: AsyncSession, order_id: int):
     o = await db.get(Order, order_id)
     if not o:
@@ -424,6 +439,9 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
             entry = await _claim(db, tenant.id, f"t{tenant.id}:order:{o.id}:{kind}:{chat}", chat, log_kind, o.id)
             if entry:
                 retry |= await _send(db, entry, text, order_buttons(o), bot="staff", push_text=(p_title, p_body))
+        retry |= await _staff_more(db, tenant, staff, o.manager_id, "order_new", managers,
+                                   f"t{tenant.id}:order:{o.id}:{kind}", log_kind, o.id, text, order_buttons(o),
+                                   (p_title, p_body), email=kind == "new", throttle=f"order:{o.id}")
         if kind == "new":
             targets = await client_targets(db, o.customer_id, "orders")
             what = "Предзаказ" if o.kind == "preorder" else "Заказ"
@@ -459,6 +477,8 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
             entry = await _claim(db, tenant.id, f"t{tenant.id}:order:{o.id}:status:{h.id}:{chat}", chat, "order_status", o.id)
             if entry:
                 retry |= await _send(db, entry, text, markup, bot="staff", push_text=p_staff)
+        retry |= await _staff_more(db, tenant, staff, o.manager_id, "order_status", managers,
+                                   f"t{tenant.id}:order:{o.id}:status:{h.id}", "order_status", o.id, text, markup, p_staff)
         # Клиенту — только значимые для него статусы
         relevant = h.source != "customer" and h.to_status in ("accepted", "assembled", "done", "cancelled", "awaiting")
         targets = await client_targets(db, o.customer_id, "orders") if relevant else []
@@ -513,14 +533,19 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
         retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:{kind}", "order_client", o.id,
                                    text, client_kb, customer_id=o.customer_id, push_text=push_text, event=event)
 
-    async def send(chats, text, kb, tag, push_text: tuple[str, str] | None = None):
+    async def send(chats, text, kb, tag, push_text: tuple[str, str] | None = None, event: str | None = None,
+                   email: bool = False, people: list | None = None):
+        """event — по каким правилам выбраны chats: тем же сотрудникам без Telegram — push (и письмо, если email)."""
         nonlocal retry
-        if not tg_on:
-            return
-        for chat in chats:
-            entry = await _claim(db, tenant.id, f"t{tenant.id}:order:{o.id}:{kind}:{chat}", chat, f"order_{tag}", o.id)
-            if entry:
-                retry |= await _send(db, entry, text, kb, bot="client" if tag == "client" else "staff", push_text=push_text)
+        if tg_on:
+            for chat in chats:
+                entry = await _claim(db, tenant.id, f"t{tenant.id}:order:{o.id}:{kind}:{chat}", chat, f"order_{tag}", o.id)
+                if entry:
+                    retry |= await _send(db, entry, text, kb, bot="client" if tag == "client" else "staff", push_text=push_text)
+        if event or people is not None:
+            retry |= await _staff_more(db, tenant, staff, o.manager_id, event or "", chats if tg_on else [],
+                                       f"t{tenant.id}:order:{o.id}:{kind}", f"order_{tag}", o.id, text, kb, push_text,
+                                       email=email, throttle=f"order:{o.id}", people=people)
 
     if kind.startswith(("chat:", "claim:")):
         m = await db.get(OrderMessage, int(kind.split(":")[1]))
@@ -532,14 +557,19 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
             # Претензия — закреплённому менеджеру и старшим: её нельзя пропустить
             chats = set(order_recipients(tenant, staff, o.manager_id, "order_chat"))
             chats |= set(order_recipients(tenant, staff, None, "order_chat"))
+            from app.orders.team import order_staff
+
+            people = {x.id: x for x in order_staff(tenant, staff, o.manager_id, "order_chat")
+                      + order_staff(tenant, staff, None, "order_chat")}
             await send(sorted(chats), f"🚨 <b>Претензия по заказу №{o.number}</b> · {who}\n\n{body}", staff_kb, "claim",
-                       (f"Претензия по заказу №{o.number}", f"{name_raw}: {msg_body(m)}"))
+                       (f"Претензия по заказу №{o.number}", f"{name_raw}: {msg_body(m)}"), email=True,
+                       people=list(people.values()))
             await to_client(f"Претензия по заказу <b>№{o.number}</b> передана менеджеру. Ответ придёт в чат заказа.",
                             push_text=(f"Претензия по заказу №{o.number} передана", "Ответ менеджера придёт в чат заказа."))
         elif m.author == "customer":
             await send(order_recipients(tenant, staff, o.manager_id, "order_chat"),
                        f"💬 <b>Заказ №{o.number}</b> · {who}\n\n{body}", staff_kb, "chat",
-                       (f"{name_raw} · заказ №{o.number}", msg_body(m)))
+                       (f"{name_raw} · заказ №{o.number}", msg_body(m)), "order_chat", email=True)
         elif m.author == "staff":
             name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
             await to_client(f"💬 <b>{esc(name)}</b> по заказу №{o.number}:\n\n{body}", "chat",
@@ -563,7 +593,7 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
                     + (f"Отметок склада: {marks} — проверьте и подтвердите «Собран»." if marks else "Подтвердите «Собран» — тогда клиент увидит."))
             await send(chats, text, staff_kb, "wh", (f"Заказ №{o.number} собран на складе",
                        f"{name_raw}. " + (f"Отметок склада: {marks}, проверьте и подтвердите «Собран»." if marks
-                                          else "Подтвердите «Собран», тогда клиент увидит.")))
+                                          else "Подтвердите «Собран», тогда клиент увидит.")), "order_chat")
         elif kind.startswith("wh:mark:"):
             it = await db.get(OrderItem, int(kind.split(":")[2]))
             if not it or it.order_id != o.id or not it.wh_mark:
@@ -574,7 +604,7 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
             text = (f"⚠️ <b>Склад, заказ №{o.number}</b> · {who}\n«{esc(it.title)}»: {what.lower()}{extra}"
                     + (f"\n{esc(it.wh_note)}" if it.wh_note else "") + "\n\nКлиент пока не видит — решите в заказе.")
             await send(chats, text, staff_kb, "wh", (f"Склад, заказ №{o.number}",
-                       f"«{it.title}»: {what.lower()}{extra}" + (f". {it.wh_note}" if it.wh_note else "")))
+                       f"«{it.title}»: {what.lower()}{extra}" + (f". {it.wh_note}" if it.wh_note else "")), "order_chat")
         return retry
 
     if kind.startswith("rating:"):
@@ -586,7 +616,7 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
                 + (f"\n«{esc(o.rating_comment)}»" if o.rating_comment else ""))
         await send(order_recipients(tenant, staff, o.manager_id, "order_chat"), text, staff_kb, "rating",
                    (f"Оценка заказа №{o.number}: {o.rating} из 5",
-                    name_raw + (f": «{o.rating_comment}»" if o.rating_comment else "")))
+                    name_raw + (f": «{o.rating_comment}»" if o.rating_comment else "")), "order_chat")
         return retry
 
     parts = kind.split(":")
@@ -599,7 +629,7 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
                 else f"✖️ <b>Заказ №{o.number}</b> · {who}: клиент отказался от замены, позиция «{title}» убрана")
         await send(order_recipients(tenant, staff, o.manager_id, "items"), text, staff_kb, "items",
                    (f"Заказ №{o.number}: " + ("замену приняли" if parts[2] == "yes" else "от замены отказались"),
-                    f"{name_raw} · «{it.title}»" + ("" if parts[2] == "yes" else " убрана из заказа")))
+                    f"{name_raw} · «{it.title}»" + ("" if parts[2] == "yes" else " убрана из заказа")), "items")
         return retry
 
     status = parts[2]
@@ -609,7 +639,7 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
                    f"⚠️ <b>Заказ №{o.number}</b> · {who}\n«{title}»: {ITEM_STATUSES[status].lower()}{note}\n"
                    "Предложите клиенту замену или уберите позицию.", staff_kb, "items",
                    (f"Заказ №{o.number}: проблема с позицией", f"«{it.title}»: {ITEM_STATUSES[status].lower()}. "
-                    "Предложите замену или уберите позицию."))
+                    "Предложите замену или уберите позицию."), "items")
         if status != "check" and orders_service.marks_shown(tenant):
             await to_client(f"По заказу <b>№{o.number}</b>: «{title}» — {ITEM_STATUSES[status].lower()}.\n"
                        "Менеджер подберёт замену или уберёт позицию — сумма пересчитается.",
@@ -654,12 +684,13 @@ async def notify_access(db: AsyncSession, customer_id: int, event: str) -> bool:
     tg_ident = next((i for i in idents if i.provider == "telegram"), None)
     retry = False
     if event == "new":
-        if c.access != "pending" or not await tg.enabled():
+        if c.access != "pending":
             return False
+        tg_on = await tg.enabled()
         staff = [team.attach(tenant, s) for s in (await db.execute(select(StaffUser).where(
-            StaffUser.tenant_id == tenant.id, StaffUser.is_active, StaffUser.telegram_id.is_not(None)))).scalars()]
-        chats = list(dict.fromkeys(str(s.telegram_id) for s in staff
-                                   if team.has(s, "approve") and team.wants(s, "registration")))
+            StaffUser.tenant_id == tenant.id, StaffUser.is_active))).scalars()]
+        people = [s for s in staff if team.has(s, "approve") and team.wants(s, "registration")]
+        chats = list(dict.fromkeys(str(s.telegram_id) for s in people if s.telegram_id)) if tg_on else []
         logins = ", ".join(
             (f"Telegram @{(i.data or {}).get('username')}" if i.provider == "telegram" and (i.data or {}).get("username")
              else f"{i.provider}: {i.provider_uid}") for i in idents)
@@ -673,6 +704,11 @@ async def notify_access(db: AsyncSession, customer_id: int, event: str) -> bool:
             if entry:
                 retry |= await _send(db, entry, text, access_buttons(c.id), bot="staff", push_text=(
                     "Новая регистрация", " · ".join(x for x in (c.name or "Без имени", c.phone, c.company) if x) + ". Ждёт одобрения."))
+        retry |= await _staff_more(db, tenant, staff, None, "registration", chats, f"t{tenant.id}:access:{c.id}:new",
+                                   "access_new", c.id, text, access_buttons(c.id), (
+                                       "Новая регистрация", " · ".join(x for x in (c.name or "Без имени", c.phone, c.company)
+                                                                      if x) + ". Ждёт одобрения."),
+                                   tag=f"access:{c.id}", people=people)
         return retry
 
     base = settings.public_url.rstrip("/")
@@ -747,6 +783,11 @@ async def notify_chat(db: AsyncSession, message_id: int) -> bool:
             p = entry.payload or {}
             if ident and entry.status == "sent" and p.get("message_id"):
                 await get_redis().set(reply_key(p.get("bot") or "client", chat, p["message_id"]), ref, ex=REPLY_TTL)
+        retry |= await _staff_more(db, tenant, staff, c.manager_id, "order_chat",
+                                   order_recipients(tenant, staff, c.manager_id, "order_chat") if tg_on else [],
+                                   f"t{tenant.id}:chat:{m.id}", "chat_staff", c.id, f"💬 <b>{who}</b>\n\n{body}", kb,
+                                   (" · ".join(x for x in (c.name or "Клиент", c.company) if x), msg_body(m)),
+                                   email=True, throttle=f"chat:{c.id}", tag=f"chat:{c.id}")
         return retry
     name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
     kb = {"inline_keyboard": [[{"text": "Открыть чат", "web_app": {"url": f"{base}/chat"}}]]}

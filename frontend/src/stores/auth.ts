@@ -119,11 +119,17 @@ export const useAuth = defineStore('auth', {
     /** Вход/привязка через бота (Telegram, MAX): ссылка на бота + ожидание подтверждения кнопкой в боте */
     async botStart(provider: 'telegram' | 'max', link = false) {
       resumeCtrl?.abort()
-      const r = await api<{ code: string; url: string; expires_in: number }>('/auth/bot/start', { method: 'POST', body: { provider, link } })
+      // Внутри Mini App Telegram подпись initData доказывает, что подтверждать будет тот же человек на этом же телефоне
+      const init_data = provider === 'telegram' ? tg()?.initData || undefined : undefined
+      const r = await api<{ code: string; url: string; expires_in: number; pin: number }>('/auth/bot/start', { method: 'POST', body: { provider, link, init_data } })
       localStorage.setItem(BOT_KEY, JSON.stringify({ code: r.code, exp: Date.now() + r.expires_in * 1000 }))
       return r
     },
     botForget() { resumeCtrl?.abort(); localStorage.removeItem(BOT_KEY) },
+    /** Кнопка «Войти на этом устройстве» из бота (аккаунт сотрудника, объединение аккаунтов) */
+    async botHandoff(token: string) {
+      return this.handle(await api<AuthResult>('/auth/bot/handoff', { method: 'POST', body: { token } }))
+    },
     /** Приложение перезапустилось, пока человек подтверждал вход в боте, — дожидаемся подтверждения сами */
     async resumeBot() {
       const p = pendingBot()
@@ -139,13 +145,15 @@ export const useAuth = defineStore('auth', {
       } catch { localStorage.removeItem(BOT_KEY) }
     },
     /** Опрос до подтверждения; signal — отмена (ушли со страницы, нажали «Отмена») */
-    async botWait(code: string, signal: AbortSignal, firstDelay = BOT_POLL_MS): Promise<AuthResult['status'] | 'expired' | 'cancelled'> {
+    /** cancelled — отменили (reason: notme — «Это не я», pin — нажали не тот код); elsewhere — вход выполнится
+     *  по кнопке в боте на устройстве владельца Telegram (аккаунт сотрудника или объединение аккаунтов) */
+    async botWait(code: string, signal: AbortSignal, firstDelay = BOT_POLL_MS): Promise<AuthResult['status'] | 'expired' | 'cancelled' | 'elsewhere' | 'denied' | 'badpin'> {
       let delay = firstDelay
       while (!signal.aborted) {
         if (delay) await nap(delay, signal)
         delay = BOT_POLL_MS
         if (signal.aborted) break
-        let r: AuthResult | { status: 'wait' | 'expired' | 'cancelled' }
+        let r: AuthResult | { status: 'wait' | 'expired' | 'cancelled' | 'elsewhere'; reason?: string }
         try { r = await api('/auth/bot/poll', { query: { code }, signal }) } catch (e) {
           if (signal.aborted) break
           if (e instanceof ApiError && e.status > 0 && e.status < 500 && e.status !== 429) throw e
@@ -153,7 +161,9 @@ export const useAuth = defineStore('auth', {
         }
         if (r.status === 'wait') continue
         localStorage.removeItem(BOT_KEY)
-        if (r.status === 'expired' || r.status === 'cancelled') return r.status
+        if (r.status === 'cancelled' && 'reason' in r && r.reason === 'notme') return 'denied'
+        if (r.status === 'cancelled' && 'reason' in r && r.reason === 'pin') return 'badpin'
+        if (r.status === 'expired' || r.status === 'cancelled' || r.status === 'elsewhere') return r.status
         return this.handle(r as AuthResult)
       }
       return 'cancelled'

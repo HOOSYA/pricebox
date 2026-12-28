@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// Вход/привязка через бота: ссылка на бота с одноразовым кодом → «Старт» → «Да, это я» → страница входит сама.
+// Вход/привязка через бота: ссылка на бота с одноразовым кодом → «Старт» → в боте нажать код, показанный здесь →
+// страница входит сама. Код сверки не даёт подтвердить «вслепую» вход, начатый кем-то другим (подсунутая ссылка).
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useAuth } from '@/stores/auth'
 import { tg } from '@/composables/telegram'
@@ -10,7 +11,8 @@ const emit = defineEmits<{ done: [status: string]; cancel: [] }>()
 const auth = useAuth()
 const url = ref('')
 const error = ref('')
-const state = ref<'start' | 'wait' | 'expired'>('start')
+const state = ref<'start' | 'wait' | 'expired' | 'elsewhere' | 'denied' | 'badpin'>('start')
+const pin = ref<number | null>(null)
 const NAME = { telegram: 'Telegram', max: 'MAX' }
 let ctrl: AbortController | null = null
 
@@ -21,9 +23,10 @@ async function begin() {
   try {
     const r = await auth.botStart(props.provider, !!props.link)
     url.value = r.url
+    pin.value = r.pin ?? null
     state.value = 'wait'
     const res = await auth.botWait(r.code, ctrl.signal)
-    if (res === 'expired') state.value = 'expired'
+    if (res === 'expired' || res === 'elsewhere' || res === 'denied' || res === 'badpin') state.value = res
     else if (res === 'cancelled') { if (!ctrl.signal.aborted) emit('cancel') }
     else emit('done', res)
   } catch (e) { if (!ctrl?.signal.aborted) error.value = (e as Error).message }
@@ -61,12 +64,24 @@ onBeforeUnmount(() => ctrl?.abort())
     <ol class="mt-4 space-y-2 text-sm">
       <li class="flex gap-3"><span class="grid h-[22px] w-[22px] flex-none place-items-center rounded-full bg-wine-50 text-xs font-bold text-wine-700 dark:bg-night-line dark:text-wine-200">1</span><span>Откройте бота кнопкой ниже</span></li>
       <li class="flex gap-3"><span class="grid h-[22px] w-[22px] flex-none place-items-center rounded-full bg-wine-50 text-xs font-bold text-wine-700 dark:bg-night-line dark:text-wine-200">2</span><span>Нажмите <b>«Старт»</b> (или «Начать»)</span></li>
-      <li class="flex gap-3"><span class="grid h-[22px] w-[22px] flex-none place-items-center rounded-full bg-wine-50 text-xs font-bold text-wine-700 dark:bg-night-line dark:text-wine-200">3</span><span>В сообщении бота нажмите <b>«Да, это я»</b></span></li>
+      <li class="flex gap-3"><span class="grid h-[22px] w-[22px] flex-none place-items-center rounded-full bg-wine-50 text-xs font-bold text-wine-700 dark:bg-night-line dark:text-wine-200">3</span><span>В сообщении бота нажмите код <b v-if="pin">{{ pin }}</b><template v-else>с этого экрана</template></span></li>
     </ol>
+    <div v-if="pin && state === 'wait'" class="mt-4 rounded-2xl bg-wine-50 p-3 text-center dark:bg-night-line">
+      <p class="text-xs muted">Код для сверки</p>
+      <p class="font-mono text-4xl font-bold tracking-widest text-wine-700 dark:text-wine-200" aria-live="polite">{{ pin }}</p>
+      <p class="mt-1 text-xs muted">Нажмите его в боте сами и никому не называйте. Просят продиктовать код или прислали ссылку на вход — это мошенники.</p>
+    </div>
     <p v-if="error" class="mt-3 text-sm text-wine-600 dark:text-wine-300">{{ error }}</p>
-    <template v-if="state === 'expired'">
-      <p class="mt-3 text-sm muted">Время ожидания вышло.</p>
-      <button class="btn-primary mt-3 w-full" @click="begin">Получить новую ссылку</button>
+    <template v-if="state === 'expired' || state === 'denied' || state === 'badpin'">
+      <p class="mt-3 text-sm muted">{{ state === 'expired' ? 'Время ожидания вышло.' : state === 'denied'
+        ? 'Вход отменён в боте («Это не я»).' : 'В боте нажат другой код — вход отменён.' }}</p>
+      <button class="btn-primary mt-3 w-full" @click="begin">Начать заново</button>
+    </template>
+    <template v-else-if="state === 'elsewhere'">
+      <p class="mt-3 rounded-2xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/20 dark:text-amber-100">
+        Код верный. Это аккаунт сотрудника магазина (или объединение аккаунтов), поэтому на новое устройство вход
+        выполняется по кнопке <b>«Войти на этом устройстве»</b> в сообщении бота — откройте её там, где хотите войти.
+      </p>
     </template>
     <template v-else>
       <button class="btn mt-4 w-full text-white" :class="provider === 'telegram' ? 'bg-[#229ED9]' : 'bg-gradient-to-r from-[#3E8BFF] to-[#8A3FFC]'"

@@ -164,6 +164,20 @@ export async function nativePushEnable(): Promise<string | null> {
   return t
 }
 
+/** Токен устройства для уведомлений управления (сотруднику): разрешение и регистрация, без включения клиентских. */
+export async function nativePushRegister(): Promise<string | null> {
+  const pn = plugins().PushNotifications
+  if (!pn || !nativePushAvailable()) return null
+  let perm = (await pn.checkPermissions()).receive
+  if (perm !== 'granted' && perm !== 'denied') perm = (await pn.requestPermissions()).receive
+  if (perm !== 'granted') return null
+  const have = nativePushToken()
+  if (have) return have
+  const got = new Promise<string | null>((res) => { tokenWaiters.push(res); setTimeout(() => res(nativePushToken()), 15000) })
+  await pn.register()
+  return got
+}
+
 export async function nativePushDisable() {
   const tok = nativePushToken()
   localStorage.setItem(FCM_OFF, '1')

@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.core import integrations
@@ -141,6 +141,12 @@ async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_htm
     """Push на все устройства клиента. key — защита от повторной отправки (повтор задачи очереди).
     push — (заголовок, текст) для телефона; без него берётся текст сообщения бота без эмодзи и разметки."""
     subs = (await db.execute(select(PushSubscription).where(PushSubscription.customer_id == customer_id))).scalars().all()
+    return await _deliver(db, tenant_id, list(subs), key, text_html, url, push, thread_tag(key, customer_id))
+
+
+async def _deliver(db, tenant_id: int, subs: list, key: str, text_html: str, url: str | None,
+                   push: tuple[str, str] | None, tag: str) -> int:
+    """Отправка на устройства: приложения (Firebase, Apple) и браузеры (Web Push). → сколько устройств получили."""
     if not subs:
         return 0
     rkey = f"push:{key}"
@@ -153,7 +159,7 @@ async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_htm
             return 0
     tenant = await db.get(Tenant, tenant_id)
     title, body = compose(text_html, push, tenant.title)
-    data = {"title": title, "body": body, "url": url or "/", "tag": thread_tag(key, customer_id)}
+    data = {"title": title, "body": body, "url": url or "/", "tag": tag}
     sent = 0
     errors = 0
     web = [s for s in subs if not s.endpoint.startswith((fcm.PREFIX, apns.PREFIX)) and push_host_ok(s.endpoint)]
@@ -226,9 +232,31 @@ async def send_staff(db, telegram_id: str, key: str, text_html: str, url: str | 
     if tenant_id:  # один и тот же Telegram может быть сотрудником в разных магазинах
         conds.append(StaffUser.tenant_id == tenant_id)
     st = (await db.execute(select(StaffUser).where(*conds))).scalars().first()
-    if not st or not st.customer_id:
+    if not st:
         return 0
-    return await send_customer(db, st.tenant_id, st.customer_id, f"staff:{key}", text_html, url, push)
+    return await send_staff_user(db, st, key, text_html, url, push)
+
+
+def staff_subs_query(st):
+    """Устройства сотрудника: подписанные из управления (staff_user_id) и устройства его аккаунта сайта."""
+    from sqlalchemy import or_
+
+    conds = [PushSubscription.staff_user_id == st.id]
+    if st.customer_id:
+        conds.append(PushSubscription.customer_id == st.customer_id)
+    return select(PushSubscription).where(or_(*conds))
+
+
+async def send_staff_user(db, st, key: str, text_html: str, url: str | None = None,
+                          push: tuple[str, str] | None = None, tag: str | None = None) -> int:
+    """Push сотруднику на все его устройства — независимо от того, подключён ли у него Telegram.
+    key — защита от повторов (как у клиента, с префиксом staff:); tag — группировка уведомлений на телефоне
+    (по умолчанию — по заказу из key)."""
+    if not st or not st.is_active:
+        return 0
+    subs = list((await db.execute(staff_subs_query(st))).scalars().all())
+    return await _deliver(db, st.tenant_id, subs, f"staff:{key}", text_html, url, push,
+                          tag or thread_tag(f"staff:{key}", st.id))
 
 
 def url_from(markup: dict | None) -> str | None:
@@ -287,10 +315,11 @@ async def subscribe(body: SubIn, db: DB, tenant: CurrentTenant, customer: OptCus
     except ValueError:
         raise HTTPException(422, "Неверная подписка") from None
     old = (await db.execute(select(PushSubscription).where(PushSubscription.endpoint == body.endpoint))).scalar_one_or_none()
+    staff_id = keep_staff(old, tenant.id)
     if old:
         await db.delete(old)
         await db.flush()
-    db.add(PushSubscription(tenant_id=tenant.id, customer_id=customer.id, endpoint=body.endpoint,
+    db.add(PushSubscription(tenant_id=tenant.id, customer_id=customer.id, endpoint=body.endpoint, staff_user_id=staff_id,
                             p256dh=body.p256dh, auth=body.auth, user_agent=body.user_agent))
     # не больше MAX_PER_CUSTOMER устройств: старые подписки вытесняются
     ids = (await db.execute(select(PushSubscription.id).where(PushSubscription.customer_id == customer.id)
@@ -320,11 +349,12 @@ async def native(body: NativeIn, db: DB, tenant: CurrentTenant, customer: OptCus
         old.failed = 0
         await db.commit()
         return {"ok": True}
+    staff_id = keep_staff(old, tenant.id)
     if old:
         await db.delete(old)
         await db.flush()
     db.add(PushSubscription(tenant_id=tenant.id, customer_id=customer.id, endpoint=endpoint, p256dh="", auth="",
-                            user_agent=f"app:{body.platform}"))
+                            staff_user_id=staff_id, user_agent=f"app:{body.platform}"))
     ids = (await db.execute(select(PushSubscription.id).where(PushSubscription.customer_id == customer.id)
                             .order_by(PushSubscription.id.desc()).offset(MAX_PER_CUSTOMER))).scalars().all()
     if ids:
@@ -342,9 +372,17 @@ async def unsubscribe(body: UnsubIn, db: DB, customer: OptCustomer):
     conds = [PushSubscription.endpoint == body.endpoint]
     if customer:
         conds.append(PushSubscription.customer_id == customer.id)
-    await db.execute(delete(PushSubscription).where(*conds))
+    # устройство, на которое сотрудник включил уведомления управления, остаётся за ним
+    await db.execute(update(PushSubscription).where(*conds, PushSubscription.staff_user_id.is_not(None))
+                     .values(customer_id=None))
+    await db.execute(delete(PushSubscription).where(*conds, PushSubscription.staff_user_id.is_(None)))
     await db.commit()
     return {"ok": True}
+
+
+def keep_staff(old: PushSubscription | None, tenant_id: int) -> int | None:
+    """Переподписка клиентом не снимает отметку «уведомления управления» с того же устройства."""
+    return old.staff_user_id if old and old.tenant_id == tenant_id else None
 
 
 @router.post("/test")

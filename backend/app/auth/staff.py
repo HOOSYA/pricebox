@@ -42,7 +42,15 @@ async def staff_login(body: StaffLoginIn, request: Request, db: DB, tenant: Curr
     token = await issue_session(db, request, tenant, "staff", u.id)
     await audit(db, tenant.id, u.id, "staff.login", request=request)
     await db.commit()
+    await _remember(u, request)
     return {"token": token, "user": staff_out(u)}
+
+
+async def _remember(u: StaffUser, request: Request) -> None:
+    """Знакомое устройство сотрудника: вход через бота с него не потребует кнопки в Telegram (app.auth.bot_guard)."""
+    from app.auth import bot_guard
+
+    await bot_guard.remember("s", u.id, request.headers.get("x-device"))
 
 
 @router.get("/me")
@@ -275,6 +283,7 @@ async def switch_to_admin(request: Request, db: DB, tenant: CurrentTenant, custo
     token = await issue_session(db, request, tenant, "staff", u.id)
     await audit(db, tenant.id, u.id, "staff.login", data={"via": "customer_account"}, request=request)
     await db.commit()
+    await _remember(u, request)
     return {"token": token, "user": staff_out(u)}
 
 
@@ -375,6 +384,7 @@ async def _login_staff(db, request: Request, tenant, u: StaffUser, via: str) -> 
     token = await issue_session(db, request, tenant, "staff", u.id)
     await audit(db, tenant.id, u.id, "staff.login", data={"via": via}, request=request)
     await db.commit()
+    await _remember(u, request)
     return {"token": token, "user": staff_out(u)}
 
 
@@ -404,26 +414,89 @@ async def telegram_webapp_login(body: TgWebAppIn, request: Request, db: DB, tena
     return await _login_staff(db, request, tenant, u, "telegram_webapp")
 
 
+TG_LOGIN_TTL = 180
+
+
 @router.post("/tg-login", dependencies=[rate_limit("staff-tglogin", 10, 300)])
-async def tg_login_start():
-    """Вход на другом устройстве: сайт показывает ссылку на бота, сотрудник подтверждает вход в боте."""
+async def tg_login_start(request: Request, tenant: CurrentTenant):
+    """Вход на другом устройстве: сайт показывает ссылку на бота и код сверки, сотрудник подтверждает вход в боте.
+    На знакомое устройство (здесь уже входили) — сессия сразу; на новое — бот присылает кнопку «Открыть управление»
+    с одноразовой ссылкой, и вход происходит там, где её нажали (защита от подсунутой ссылки, app.auth.bot_guard)."""
+    import time
+
+    from app.auth import bot_guard
+    from app.auth.router import device_of
+
     name = await _bot_username()
     code = secrets.token_urlsafe(24)
-    await get_redis().set(f"tg:login:{code}", 0, ex=300)
-    return {"url": f"https://t.me/{name}?start=login_{code}", "bot": name, "code": code, "ttl": 300}
+    pin = bot_guard.new_pin()
+    await get_redis().set(f"tg:login:{code}", json.dumps({
+        "t": tenant.id, "s": "wait", "pin": pin, "ts": time.time(),
+        "dev": device_of(request.headers.get("user-agent") or ""),
+        "dev_id": bot_guard.device_ok(request.headers.get("x-device"))}), ex=TG_LOGIN_TTL)
+    return {"url": f"https://t.me/{name}?start=login_{code}", "bot": name, "code": code, "ttl": TG_LOGIN_TTL, "pin": pin}
+
+
+def tg_login_state(raw) -> dict | None:
+    try:
+        st = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return st if isinstance(st, dict) else None
+
+
+async def _tg_alert(u: StaffUser, st: dict, request: Request, was: bool) -> None:
+    from app.auth import bot_guard
+    from app.auth.router import device_of
+
+    if not was and st.get("uid"):
+        bot_guard.login_alert(st.get("bot") or "staff", st["uid"], device_of(request.headers.get("user-agent") or ""),
+                              "s:outall", "в управление")
 
 
 @router.post("/tg-login/{code}", dependencies=[rate_limit("staff-tgpoll", 150, 300)])
 async def tg_login_poll(code: str, request: Request, db: DB, tenant: CurrentTenant):
+    from app.auth import bot_guard
+
     r = get_redis()
-    v = await r.get(f"tg:login:{code}") if len(code) <= 64 else None
-    if v is None:
+    raw = await r.get(f"tg:login:{code}") if len(code) <= 64 else None
+    st = tg_login_state(raw) if raw is not None else None
+    if not st or st.get("t") != tenant.id:
         raise HTTPException(410, "Ссылка для входа устарела — обновите страницу")
-    if str(v) in ("0", "b'0'"):
+    if st["s"] == "wait":
         return {"pending": True}
     if not await r.delete(f"tg:login:{code}"):  # одноразово: два опроса не получат две сессии
         return {"pending": True}
-    u = await db.get(StaffUser, int(v))
+    if st["s"] == "no":
+        raise HTTPException(410, "Вход отменён в Telegram" if st.get("why") == "notme"
+                            else "Код не совпал — вход отменён. Начните заново")
+    if st["s"] == "away":
+        return {"elsewhere": True}
+    u = await db.get(StaffUser, int(st.get("sid") or 0))
     if not u or not u.is_active or u.tenant_id != tenant.id:
         raise HTTPException(403, "Доступ закрыт")
-    return await _login_staff(db, request, tenant, u, "telegram_bot")
+    was = await bot_guard.is_known("s", u.id, request.headers.get("x-device"))
+    out = await _login_staff(db, request, tenant, u, "telegram_bot")
+    await _tg_alert(u, st, request, was)
+    return out
+
+
+class HandoffIn(BaseModel):
+    token: str = Field(max_length=100)
+
+
+@router.post("/tg-handoff", dependencies=[rate_limit("staff-handoff", 20, 300)])
+async def tg_handoff(body: HandoffIn, request: Request, db: DB, tenant: CurrentTenant):
+    """Кнопка «Открыть управление» из бота: вход на устройстве, где её нажали (у владельца Telegram)."""
+    from app.auth import bot_guard
+
+    d = await bot_guard.handoff_take(body.token)
+    if not d or d.get("t") != tenant.id or d.get("kind") != "staff":
+        raise HTTPException(410, "Ссылка устарела или уже использована — войдите заново")
+    u = await db.get(StaffUser, int(d.get("sid") or 0))
+    if not u or not u.is_active or u.tenant_id != tenant.id:
+        raise HTTPException(403, "Доступ закрыт")
+    was = await bot_guard.is_known("s", u.id, request.headers.get("x-device"))
+    out = await _login_staff(db, request, tenant, u, "telegram_handoff")
+    await _tg_alert(u, d, request, was)
+    return out

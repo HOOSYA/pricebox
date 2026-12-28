@@ -12,6 +12,22 @@ export const tokens = {
   set staff(v: string | null) { v ? sessionStorage.setItem(STAFF_KEY, v) : sessionStorage.removeItem(STAFF_KEY) },
 }
 
+/** Метка этого браузера (случайная, хранится только здесь). По ней сервер узнаёт «знакомое устройство»: вход через бота
+ *  на устройство, где вы уже входили, выполняется сразу, а на чужое — только по кнопке в Telegram (защита от фишинга). */
+const DEVICE_KEY = 'fd_device'
+export function deviceId(): string {
+  try {
+    let d = localStorage.getItem(DEVICE_KEY)
+    if (!d || !/^[A-Za-z0-9_-]{16,64}$/.test(d)) {
+      const b = new Uint8Array(18)
+      crypto.getRandomValues(b)
+      d = btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+      localStorage.setItem(DEVICE_KEY, d)
+    }
+    return d
+  } catch { return '' }
+}
+
 type Query = Record<string, string | number | boolean | undefined | null | (string | number)[]>
 
 function qs(params?: Query) {
@@ -101,6 +117,8 @@ export async function api<T>(
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (opts.idem) headers['Idempotency-Key'] = opts.idem
+  const dev = deviceId()
+  if (dev) headers['X-Device'] = dev
   const token = opts.staff ? tokens.staff : tokens.customer
   if (token) headers.Authorization = `Bearer ${token}`
   let body: BodyInit | undefined

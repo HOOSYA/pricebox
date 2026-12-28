@@ -18,12 +18,14 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, or_, select
 
+from app.auth import bot_guard
 from app.notify import email_tpl
 from app.auth.service import (
     PROVIDER_FIELD, attach, bearer, claim_email, complete, find_identity, identities_of, issue_session, new_customer,
     require_configured, revoke_all, revoke_sessions, take_ticket,
 )
 from app.core import integrations
+from app.core.audit import audit
 from app.core.config import settings
 from app.core.deps import DB, CurrentCustomer, CurrentTenant, OptCustomer, clear_hits, get_redis, hit, hits, rate_limit
 from app.core.security import (
@@ -56,6 +58,7 @@ async def _out(db, customer: Customer) -> dict:
 async def _finish(db: DB, request: Request, tenant, customer: Customer) -> dict:
     token = await issue_session(db, request, tenant, "customer", customer.id)
     await db.commit()
+    await bot_guard.remember("c", customer.id, request.headers.get("x-device"))  # знакомое устройство (app.auth.bot_guard)
     return {"status": "ok", "token": token, "customer": await _out(db, customer)}
 
 
@@ -165,12 +168,15 @@ async def telegram_widget(body: dict, request: Request, db: DB, tenant: CurrentT
 # Сайт показывает ссылку на бота с одноразовым кодом → человек нажимает «Старт» и подтверждает вход кнопкой →
 # страница (опрашивая /bot/poll) входит. Работает в любом браузере и на любом устройстве, домен боту не нужен.
 
-BOT_TTL = 600
+BOT_TTL = bot_guard.TTL  # 3 минуты: подсунутая ссылка быстро сгорает
 
 
 class BotStartIn(BaseModel):
     provider: str = Field(pattern="^(telegram|max)$")
     link: bool = False
+    # Вход начат из Mini App Telegram: initData доказывает, кто держит телефон, — подтверждение тем же человеком
+    # считается входом на том же устройстве
+    init_data: str | None = Field(default=None, max_length=8192)
 
 
 def device_of(ua: str) -> str:
@@ -185,6 +191,8 @@ def device_of(ua: str) -> str:
 
 @router.post("/bot/start", dependencies=[rate_limit("bot-login", 20, 300)])
 async def bot_start(body: BotStartIn, request: Request, tenant: CurrentTenant, current: OptCustomer):
+    import time
+
     cfg = await integrations.get()
     if body.provider == "telegram":
         tg_name = await integrations.client_username()
@@ -193,15 +201,43 @@ async def bot_start(body: BotStartIn, request: Request, tenant: CurrentTenant, c
         require_configured(cfg.max and cfg.max_username, "Вход через MAX")
     if body.link and not current:
         raise HTTPException(401, "Войдите в аккаунт, чтобы привязать способ входа")
+    tgu = None
+    if body.init_data and body.provider == "telegram":
+        try:
+            tgu = str(verify_webapp_init_data(body.init_data, cfg.tg_token, settings.telegram_initdata_max_age)["user"]["id"])
+        except (TelegramAuthError, KeyError, TypeError):
+            tgu = None
     code = secrets.token_urlsafe(18)
+    pin = bot_guard.new_pin()
     await get_redis().set(f"auth:bot:{code}", json.dumps({
         "t": tenant.id, "p": body.provider, "s": "wait", "link": current.id if body.link and current else None,
         "name": (current.name or current.email or "") if body.link and current else "",
         "dev": device_of(request.headers.get("user-agent") or ""),
+        "dev_id": bot_guard.device_ok(request.headers.get("x-device")), "pin": pin, "ts": time.time(), "tgu": tgu,
     }), ex=BOT_TTL)
     url = (f"https://t.me/{tg_name}?start=in_{code}" if body.provider == "telegram"
            else f"https://max.ru/{cfg.max_username}?start=in_{code}")
-    return {"code": code, "url": url, "expires_in": BOT_TTL}
+    # pin — код сверки: сайт показывает его, в боте нужно нажать такой же
+    return {"code": code, "url": url, "expires_in": BOT_TTL, "pin": pin}
+
+
+async def _ident_cid(db, tenant_id: int, provider: str, uid: str) -> int | None:
+    return (await db.execute(select(AuthIdentity.customer_id).where(
+        AuthIdentity.tenant_id == tenant_id, AuthIdentity.provider == provider,
+        AuthIdentity.provider_uid == uid))).scalar_one_or_none()
+
+
+async def _bot_login(db, request: Request, tenant, st: dict, current, link: bool) -> dict:
+    """Вход/привязка по подтверждению из бота. Вход с нового для аккаунта устройства — сообщение в бот
+    «Выполнен вход… Не вы? Завершить все сеансы»."""
+    dev_id = request.headers.get("x-device")
+    cid0 = await _ident_cid(db, tenant.id, st["p"], st["uid"])
+    was = await bot_guard.is_known("c", cid0, dev_id)
+    res = await _result(db, request, tenant, st["p"], st["uid"], st.get("profile") or {}, current, link)
+    if res.get("status") == "ok" and not was:
+        bot_guard.login_alert("max" if st["p"] == "max" else "client", st["uid"],
+                              device_of(request.headers.get("user-agent") or ""), "c:outall")
+    return res
 
 
 @router.get("/bot/poll", dependencies=[rate_limit("bot-poll", 120, 60)])
@@ -215,7 +251,12 @@ async def bot_poll(code: str, request: Request, db: DB, tenant: CurrentTenant, c
         return {"status": "expired"}
     if st["s"] == "no":
         await r.delete(f"auth:bot:{code[:64]}")
-        return {"status": "cancelled"}
+        # reason: notme — в боте нажали «Это не я»; pin — нажали не тот код; no — отказ
+        return {"status": "cancelled", "reason": st.get("why") or "no"}
+    if st["s"] == "away":
+        # Аккаунт сотрудника или объединение: вход выполнится по кнопке в боте — на устройстве владельца Telegram
+        await r.delete(f"auth:bot:{code[:64]}")
+        return {"status": "elsewhere"}
     if st["s"] != "ok":
         return {"status": "wait"}
     if not await r.delete(f"auth:bot:{code[:64]}"):  # два одновременных опроса — входит только один
@@ -223,33 +264,88 @@ async def bot_poll(code: str, request: Request, db: DB, tenant: CurrentTenant, c
     link = st.get("link")
     if link and (not current or current.id != link):
         raise HTTPException(403, "Привязка начата из другого аккаунта")
-    return await _result(db, request, tenant, st["p"], st["uid"], st.get("profile") or {}, current, bool(link))
+    return await _bot_login(db, request, tenant, st, current, bool(link))
 
 
-async def bot_confirm(code: str, provider: str, uid: str, profile: dict, ok: bool) -> str | None:
-    """Вызывает бот, когда человек нажал «Да, это я» (ok) или «Нет». Возвращает текст ошибки или None."""
+class HandoffIn(BaseModel):
+    token: str = Field(max_length=100)
+
+
+@router.post("/bot/handoff", dependencies=[rate_limit("bot-handoff", 20, 300)])
+async def bot_handoff(body: HandoffIn, request: Request, db: DB, tenant: CurrentTenant, current: OptCustomer):
+    """Кнопка «Войти на этом устройстве» из бота: вход там, где её нажали (у владельца Telegram/MAX)."""
+    d = await bot_guard.handoff_take(body.token)
+    if not d or d.get("t") != tenant.id or d.get("kind") != "customer":
+        raise HTTPException(410, "Ссылка устарела или уже использована — начните вход заново")
+    link = d.get("link")
+    if link and (not current or current.id != link):
+        raise HTTPException(403, f"Откройте ссылку в браузере, где вы вошли в аккаунт «{d.get('name') or 'на сайте'}», "
+                                 "или начните привязку заново на этом устройстве")
+    await audit(db, tenant.id, None, "auth.bot_handoff", "customer", link, {"provider": d["p"]}, request)
+    return await _bot_login(db, request, tenant, d, current, bool(link))
+
+
+async def _audit_bot(tenant_id: int, action: str, st: dict, uid: str) -> None:
+    from app.core.db import SessionLocal
+
+    async with SessionLocal() as db:
+        await audit(db, tenant_id, None, action, "auth", None,
+                    {"provider": st.get("p"), "device": st.get("dev"), "uid": uid, "link": st.get("link")})
+        await db.commit()
+
+
+async def bot_confirm(code: str, provider: str, uid: str, profile: dict, ok: bool, pin=None) -> dict:
+    """Вызывает бот: нажали код (ok, pin) или «Это не я» (ok=False).
+    → {"error": текст} | {"denied": True} | {"handoff": ссылка для кнопки «Войти на этом устройстве»} | {}."""
+    from app.core.db import SessionLocal
+
     r = get_redis()
-    raw = await r.get(f"auth:bot:{code}")
-    if not raw:
-        return "Ссылка устарела — обновите страницу входа на сайте."
-    st = json.loads(raw)
-    if st["p"] != provider or st["s"] != "wait":
-        return "Ссылка уже использована."
-    st.update({"s": "ok" if ok else "no", "uid": uid, "profile": profile})
-    await r.set(f"auth:bot:{code}", json.dumps(st), xx=True, keepttl=True)
-    return None
+    key = f"auth:bot:{code[:64]}"
+    if not await r.set(f"{key}:lock", 1, nx=True, ex=10):  # двойное нажатие — обрабатываем одно
+        return {"error": "Подождите…"}
+    try:
+        raw = await r.get(key)
+        if not raw:
+            return {"error": "Ссылка устарела — обновите страницу входа на сайте."}
+        st = json.loads(raw)
+        if st["p"] != provider or st["s"] != "wait":
+            return {"error": "Ссылка уже использована."}
+        if not ok:
+            st.update({"s": "no", "why": "notme", "uid": uid})
+            await r.set(key, json.dumps(st), xx=True, keepttl=True)
+            await _audit_bot(st["t"], "auth.bot_login_denied", st, uid)
+            return {"denied": True}
+        if not bot_guard.pin_ok(st, pin):
+            st.update({"s": "no", "why": "pin", "uid": uid})
+            await r.set(key, json.dumps(st), xx=True, keepttl=True)
+            await _audit_bot(st["t"], "auth.bot_login_bad_pin", st, uid)
+            return {"error": "Код не совпал — вход отменён. Если входили вы, начните вход на сайте заново "
+                             "и нажмите код, который показан на экране."}
+        async with SessionLocal() as db:
+            away = await bot_guard.needs_handoff(db, st, uid)
+        if away:
+            tok = await bot_guard.handoff_create({"kind": "customer", "t": st["t"], "p": provider, "uid": uid,
+                                                  "profile": profile, "link": st.get("link"), "name": st.get("name")})
+            st.update({"s": "away", "uid": uid})
+            await r.set(key, json.dumps(st), xx=True, keepttl=True)
+            return {"handoff": bot_guard.site(f"/login?bh={tok}")}
+        st.update({"s": "ok", "uid": uid, "profile": profile})
+        await r.set(key, json.dumps(st), xx=True, keepttl=True)
+        return {}
+    finally:
+        await r.delete(f"{key}:lock")
 
 
 async def bot_describe(code: str, provider: str) -> dict | None:
-    """Что подтверждает человек в боте: вход или привязку (и к какому аккаунту)."""
-    raw = await get_redis().get(f"auth:bot:{code}")
+    """Что подтверждает человек в боте: вход или привязку (и к какому аккаунту), где и когда начат вход, код сверки."""
+    raw = await get_redis().get(f"auth:bot:{code[:64]}")
     if not raw:
         return None
     st = json.loads(raw)
     if st["p"] != provider or st["s"] != "wait":
         return None
-    # device — браузер и система, где начат вход: боту стоит показать его рядом с кнопкой «Да, это я»
-    return {"link": bool(st.get("link")), "name": st.get("name") or "", "device": st.get("dev") or ""}
+    return {"link": bool(st.get("link")), "name": st.get("name") or "", "device": st.get("dev") or "",
+            "pin": st.get("pin"), "ts": st.get("ts")}
 
 
 # ---------- VK ID (OAuth 2.1 + PKCE) ----------

@@ -19,6 +19,7 @@ const PermsMatrix = part(() => import('@/components/admin/PermsMatrix.vue'))
 const BackupsForm = part(() => import('@/components/admin/BackupsForm.vue'))
 const AuthMethodsForm = part(() => import('@/components/admin/AuthMethodsForm.vue'))
 import { openLink } from '@/composables/telegram'
+import { useStaffPush } from '@/composables/staffPush'
 
 interface Staff { id: number; email: string; name: string; role: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing' | 'storekeeper'; role_label: string; telegram_id: string | null; is_active: boolean; last_login_at: string | null; account: string | null; customer_id?: number | null; perms?: string[] }
 interface Integr {
@@ -65,6 +66,9 @@ const saveAccount = () => run('account', async () => {
 const setNotify = (on: boolean) => run('account', async () => {
   me.value = await adminApi<Staff>('/admin/auth/account', { method: 'PATCH', body: { notify: on } })
 }, on ? 'Новые заказы будут приходить вам в Telegram' : 'Уведомления в Telegram выключены')
+
+// ---------- уведомления управления на это устройство (push) — работают и без Telegram
+const sp = useStaffPush()
 
 // ---------- какие уведомления присылать мне
 const notify = ref<{ notify: Record<string, boolean>; events: Record<string, string> } | null>(null)
@@ -335,7 +339,7 @@ const initials = (s: Staff) => (s.account || s.name || s.email || '?').trim().sp
             </div>
             <button v-if="!me.telegram_id && me.customer_id" class="mt-3 text-sm font-medium text-wine-700 dark:text-wine-300" :disabled="busy === 'account'" @click="setNotify(true)">Использовать Telegram, с которым вы входите на сайт</button>
 
-            <div v-if="me.telegram_id && notify" class="mt-5 border-t border-wine-50 pt-4 dark:border-night-line">
+            <div v-if="(me.telegram_id || sp.state.value === 'on') && notify" class="mt-5 border-t border-wine-50 pt-4 dark:border-night-line">
               <p class="text-sm font-medium">Что присылать</p>
               <p class="text-xs muted">Только по вашим клиентам</p>
               <ul class="mt-2">
@@ -347,6 +351,23 @@ const initials = (s: Staff) => (s.account || s.name || s.email || '?').trim().sp
                 </li>
               </ul>
             </div>
+          </section>
+          <section class="card p-5">
+            <div class="flex flex-wrap items-center gap-4">
+              <span class="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"><Icon name="bell" /></span>
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold">Уведомления на это устройство</p>
+                <p v-if="sp.state.value === 'on'" class="flex items-center gap-1.5 text-sm text-emerald-700 dark:text-emerald-400"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500" />Включены<template v-if="sp.devices.value > 1"> · устройств: {{ sp.devices.value }}</template></p>
+                <p v-else-if="sp.state.value === 'denied'" class="text-sm muted">Запрещены в настройках браузера или телефона — разрешите уведомления для сайта</p>
+                <p v-else-if="sp.state.value === 'ios-install'" class="text-sm muted">На iPhone: «Поделиться» → «На экран „Домой“», откройте оттуда и включите</p>
+                <p v-else-if="sp.state.value === 'unsupported'" class="text-sm muted">Этот браузер не умеет push-уведомления</p>
+                <p v-else class="text-sm muted">Новые заказы и сообщения клиентов — на телефон или компьютер, даже без Telegram</p>
+              </div>
+              <button v-if="sp.state.value === 'on'" class="btn-ghost h-10 text-sm" :disabled="sp.busy.value" @click="sp.disable">Выключить</button>
+              <button v-else-if="sp.state.value === 'off'" class="btn-primary h-10 text-sm" :disabled="sp.busy.value" @click="sp.enable">Получать уведомления на это устройство</button>
+            </div>
+            <p v-if="sp.error.value" class="mt-2 text-sm text-red-700 dark:text-red-300">{{ sp.error.value }}</p>
+            <p v-if="sp.email.value" class="mt-3 text-xs muted">Если новый заказ или сообщение клиента не дойдёт ни в Telegram, ни на устройство, придёт письмо на почту (не чаще раза в 10 минут по одному заказу).</p>
           </section>
           <p v-if="msg.account.err" class="text-sm font-medium text-red-700 dark:text-red-300">{{ msg.account.err }}</p>
           <p v-if="msg.account.ok" class="text-sm font-medium text-emerald-700 dark:text-emerald-400">{{ msg.account.ok }}</p>
