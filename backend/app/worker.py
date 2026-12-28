@@ -18,7 +18,19 @@ from app.models import ImportProfile, PriceVersion
 from app.pricing import parser, service
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+# httpx на INFO пишет полный URL запроса, а в URL Bot API — токен бота (был инцидент). Глушим до любого запроса
+# и вешаем фильтр, который скрывает токен в любой строке лога.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+from app.notify.telegram import install_log_redaction  # noqa: E402
+
+install_log_redaction()
 log = logging.getLogger("worker")
+MAX_TRIES = 5  # arq по умолчанию: попытка 6 уже не запускается
+
+
+def _last_try(ctx) -> bool:
+    return ctx.get("job_try", 1) >= MAX_TRIES
 
 # Временные сбои (база/Redis перезапускаются, сеть) — задачу стоит повторить, а не терять
 TRANSIENT = (OSError, InterfaceError, OperationalError, RedisConnectionError, RedisTimeoutError)
@@ -74,11 +86,13 @@ async def save_profile(ctx, version_id: int, column_map: dict, name: str):
 @retry_transient
 async def notify_order(ctx, order_id: int, kind: str):
     """Уведомления о заказе в Telegram; временные сбои (сеть, 429, 5xx) — повтор с нарастающей паузой."""
+    from app.notify.service import LAST_TRY
     from app.notify.service import notify_order as run
 
     from sqlalchemy.exc import IntegrityError
     from sqlalchemy.orm.exc import StaleDataError
 
+    LAST_TRY.set(_last_try(ctx))  # на последней попытке — письмо клиенту, если мессенджеры так и не ответили
     async with SessionLocal() as db:
         try:
             retry = await run(db, order_id, kind)
@@ -86,7 +100,7 @@ async def notify_order(ctx, order_id: int, kind: str):
             # заказ (или организацию) удалили, пока уведомление ждало очереди — отправлять уже некому
             log.info("уведомление по заказу %s пропущено: заказ удалён", order_id)
             return
-    if retry and ctx.get("job_try", 1) < 6:
+    if retry and ctx.get("job_try", 1) < MAX_TRIES:
         raise Retry(defer=30 * ctx.get("job_try", 1))
 
 
@@ -97,18 +111,20 @@ async def notify_access(ctx, customer_id: int, event: str):
 
     async with SessionLocal() as db:
         retry = await run(db, customer_id, event)
-    if retry and ctx.get("job_try", 1) < 6:
+    if retry and ctx.get("job_try", 1) < MAX_TRIES:
         raise Retry(defer=30 * ctx.get("job_try", 1))
 
 
 @retry_transient
 async def notify_chat(ctx, message_id: int):
     """Сообщение общего чата без заказа — в Telegram менеджеру или клиенту."""
+    from app.notify.service import LAST_TRY
     from app.notify.service import notify_chat as run
 
+    LAST_TRY.set(_last_try(ctx))
     async with SessionLocal() as db:
         retry = await run(db, message_id)
-    if retry and ctx.get("job_try", 1) < 6:
+    if retry and ctx.get("job_try", 1) < MAX_TRIES:
         raise Retry(defer=30 * ctx.get("job_try", 1))
 
 
@@ -172,8 +188,9 @@ async def after_restore(ctx):
 
 
 class WorkerSettings:
-    functions = [fetch_avatar, process_price, save_profile, notify_order, notify_access, notify_chat, send_email, broadcast_price,
-                 func(send_mailing, timeout=8 * 3600)]
+    # рассылка прайса подписчикам бота: тысячи сообщений с паузами (и ожиданием 429) не укладываются в 5 минут
+    functions = [fetch_avatar, process_price, save_profile, notify_order, notify_access, notify_chat, send_email,
+                 func(broadcast_price, timeout=2 * 3600), func(send_mailing, timeout=8 * 3600)]
     cron_jobs = [cron(after_restore, second=15, run_at_startup=True)]
     on_startup = startup
     redis_settings = RedisSettings.from_dsn(settings.redis_url)

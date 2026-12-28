@@ -103,18 +103,30 @@ async def main(path):
         comp = olga.get("/admin/mailing/compose").json()
         check(comp["recipients"] == 4 and "Актуальный прайс" in comp["subject"], f"получателей 4 (один выключен) · «{comp['subject']}»")
         check(comp["test_to"] == "olga@flowers.ru", "тест — на почту менеджера")
-        prev = olga.post("/admin/mailing/preview", json={"text": "Привет!"}).json()["html"]
-        check("Открыть прайс" in prev and "Ольга" in prev and "Отписаться" in prev, "предпросмотр письма")
+        # два вида письма: «личное» (по умолчанию, ссылка «Не присылать прайс») и оформленное («Отписаться»)
+        prev = olga.post("/admin/mailing/preview", json={"text": "Привет!", "style": "personal"}).json()["html"]
+        check("Открыть прайс" in prev and "Ольга" in prev and "Не присылать прайс" in prev, "предпросмотр личного письма")
+        prev = olga.post("/admin/mailing/preview", json={"text": "Привет!", "style": "designed"}).json()["html"]
+        check("Открыть прайс" in prev and "Ольга" in prev and "Отписаться" in prev, "предпросмотр оформленного письма")
+        prev = olga.post("/admin/mailing/preview", json={"text": "<script>alert(1)</script>"}).json()["html"]
+        check("<script>" not in prev and "&lt;script&gt;" in prev, "текст письма экранируется (без HTML-инъекций)")
+
+        import aiosmtplib
 
         from app.auth import mailer
         from app.core import integrations
         from app.mailing import service as ms
         sent = []
+        flaky = {"roza@yandex.ru": 1}  # первый раз — обрыв связи с сервером, письмо повторяется
 
         async def fake_send(msg, **kw):
+            if flaky.get(msg["To"]):
+                flaky[msg["To"]] -= 1
+                raise aiosmtplib.SMTPServerDisconnected("Connection lost")
             sent.append(msg)
             if msg["To"] == "lilia@gmail.com":
-                raise RuntimeError("550 5.1.1 User unknown")
+                # так aiosmtplib сообщает об отказе сервера принять получателя (RCPT TO)
+                raise aiosmtplib.SMTPRecipientsRefused([aiosmtplib.SMTPRecipientRefused(550, "5.1.1 User unknown", msg["To"])])
             return {}, "OK"
         mailer.aiosmtplib.send = fake_send
         orig_get = integrations.get
@@ -125,6 +137,7 @@ async def main(path):
             return dataclasses.replace(c, smtp_host=c.smtp_host or "smtp.test")
         integrations.get = cfg_get
         ms.PAUSE_S = 0
+        ms.RETRY_PAUSES = (0, 0)
 
         print("3. Рассылка (в тесте — прямо здесь, без воркера)")
         from app.mailing import router as mr
@@ -152,6 +165,8 @@ async def main(path):
         h = olga.get(f"/admin/mailing/history/{mid}").json()
         check(h["status"] == "done" and h["sent"] == 3 and h["failed"] == 1, f"отправлено 3, ошибка 1 ({h['sent']}/{h['failed']})")
         check(len(sent) == 4 and "flora@mail.ru" not in [m["To"] for m in sent], "выключенному адресу не отправлено")
+        check(any(m["To"] == "roza@yandex.ru" for m in sent) and not flaky["roza@yandex.ru"],
+              "обрыв связи с почтой — письмо повторено, а не записано в ошибки")
         msg = next(m for m in sent if m["To"] == "ivan@shop.ru")
         check(msg["Reply-To"] == "olga@flowers.ru" and "List-Unsubscribe" in msg and msg["Message-ID"], "Reply-To менеджеру, заголовок отписки")
         body = msg.get_body(("plain",)).get_content()
@@ -180,6 +195,25 @@ async def main(path):
         r = guest.post("/mail/enter", json={"token": link_old})
         check(r.json()["customer"]["id"] == old_id, "существующий клиент входит в свой аккаунт")
         check(guest.post("/mail/enter", json={"token": "x" * 30}).status_code == 400, "чужая ссылка не работает")
+        # Обход: менеджер вписал СВОЮ почту в карточку клиента, который входит через Telegram, и шлёт себе письмо.
+        # По ссылке из письма в чужой аккаунт входить нельзя — только обычный выбор «создать / есть аккаунт».
+        async with SessionLocal() as db:
+            t = await db.get(Tenant, tid)
+            victim = Customer(tenant_id=tid, name="Клиент из Telegram", email="olga-own@flowers.ru")
+            db.add(victim)
+            await db.flush()
+            db.add(AuthIdentity(tenant_id=tid, customer_id=victim.id, provider="telegram", provider_uid="770077", data={}))
+            db.add(MailContact(tenant_id=tid, staff_id=olga_id, email="olga-own@flowers.ru", name=""))
+            hijack = (await ms.personal_link(db, t, "olga-own@flowers.ru")).rsplit("/", 1)[1]
+            await db.commit()
+            victim_id = victim.id
+        r = guest.post("/mail/enter", json={"token": hijack})
+        check(r.status_code == 200 and r.json().get("status") != "ok" and "token" not in r.json(),
+              f"почта, вписанная в карточку клиента с Telegram, не открывает его аккаунт ({r.json().get('status')})")
+        async with SessionLocal() as db:
+            n = (await db.execute(select(AuthIdentity).where(AuthIdentity.customer_id == victim_id,
+                                                             AuthIdentity.provider == "email"))).scalars().all()
+            check(not n, "к чужому аккаунту почта не привязана")
         lst = {c["email"]: c for c in olga.get("/admin/mailing/contacts").json()["items"]}
         check(lst["ivan@shop.ru"]["last_visit_at"] and lst["ivan@shop.ru"]["customer"], "в карточке видно, что клиент перешёл")
 

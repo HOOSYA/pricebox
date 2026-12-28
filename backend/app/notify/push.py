@@ -143,12 +143,19 @@ async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_htm
     subs = (await db.execute(select(PushSubscription).where(PushSubscription.customer_id == customer_id))).scalars().all()
     if not subs:
         return 0
-    if not await get_redis().set(f"push:{key}", 1, nx=True, ex=7 * 86400):
-        return 0
+    rkey = f"push:{key}"
+    r = get_redis()
+    if not await r.set(rkey, "-", nx=True, ex=7 * 86400):
+        prev = await r.get(rkey)  # повтор задачи: сколько устройств получили в прошлый раз
+        try:
+            return int(prev)
+        except (TypeError, ValueError):
+            return 0
     tenant = await db.get(Tenant, tenant_id)
     title, body = compose(text_html, push, tenant.title)
-    data = {"title": title, "body": body, "url": url or "/", "tag": key.split(":")[0] + ":" + str(customer_id)}
+    data = {"title": title, "body": body, "url": url or "/", "tag": thread_tag(key, customer_id)}
     sent = 0
+    errors = 0
     web = [s for s in subs if not s.endpoint.startswith((fcm.PREFIX, apns.PREFIX)) and push_host_ok(s.endpoint)]
     for mod in (fcm, apns):  # приложения Android (Firebase) и iPhone (Apple)
         native = [s for s in subs if s.endpoint.startswith(mod.PREFIX)]
@@ -161,7 +168,9 @@ async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_htm
                 await db.delete(s)
             for s in bad:
                 s.failed += 1
+            errors += len(bad)
         except Exception as e:  # noqa: BLE001
+            errors += 1
             log.info("%s: %s", mod.__name__, e)
     keys = vapid(tenant) if web else None
     if keys:
@@ -171,30 +180,52 @@ async def send_customer(db, tenant_id: int, customer_id: int, key: str, text_htm
                 try:
                     code = await _post(client, s, priv, pub, data)
                 except Exception as e:  # noqa: BLE001
-                    log.info("push не отправлен: %s", e)
+                    log.info("push не отправлен: %s", type(e).__name__)
                     s.failed += 1
+                    errors += 1
                     continue
                 if code in (404, 410):  # подписку отозвали — забываем устройство
                     await db.delete(s)
                 elif code >= 400:
                     s.failed += 1
+                    errors += code == 429 or code >= 500
                     log.info("push: ответ %s", code)
                 else:
                     sent += 1
                     s.failed = 0
     await db.commit()
+    if sent == 0 and errors:
+        await r.delete(rkey)  # временный сбой: при повторе задачи попробуем снова
+    else:
+        await r.set(rkey, str(sent), ex=7 * 86400)
     return sent
 
 
+def thread_tag(key: str, customer_id: int) -> str:
+    """Тег уведомления на телефоне: новое уведомление того же заказа (или чата) заменяет старое,
+    а разные заказы не затирают друг друга. key: t<магазин>:order:<id>:… | t<магазин>:chat:<id>:… | access:…"""
+    parts = key.split(":")
+    if parts and parts[0] == "staff":
+        parts = parts[1:]
+    for i, p in enumerate(parts[:-1]):
+        if p == "order" and parts[i + 1].isdigit():
+            return f"order:{parts[i + 1]}"
+    if "chat" in parts:
+        return f"chat:{customer_id}"
+    return f"{parts[0] if parts else 'n'}:{customer_id}"
+
+
 async def send_staff(db, telegram_id: str, key: str, text_html: str, url: str | None = None,
-                     push: tuple[str, str] | None = None) -> int:
+                     push: tuple[str, str] | None = None, tenant_id: int | None = None) -> int:
     """Push сотруднику (уведомление, которое ушло ему в Telegram): на устройства его аккаунта — приложение и сайт."""
     from app.models import StaffUser
 
     if not str(telegram_id).isdigit():
         return 0  # общий чат/группа из настроек — не сотрудник
-    st = (await db.execute(select(StaffUser).where(StaffUser.telegram_id == int(telegram_id),
-                                                   StaffUser.is_active.is_(True)))).scalars().first()
+    conds = [StaffUser.telegram_id == int(telegram_id), StaffUser.is_active.is_(True)]
+    if tenant_id:  # один и тот же Telegram может быть сотрудником в разных магазинах
+        conds.append(StaffUser.tenant_id == tenant_id)
+    st = (await db.execute(select(StaffUser).where(*conds))).scalars().first()
     if not st or not st.customer_id:
         return 0
     return await send_customer(db, st.tenant_id, st.customer_id, f"staff:{key}", text_html, url, push)

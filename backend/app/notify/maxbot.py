@@ -145,6 +145,8 @@ async def _login_prompt(user_id: int, code: str) -> None:
                 "После привязки вход через MAX откроет этот аккаунт, заказы и корзина будут общими.")
     else:
         text = "🔐 Войти на сайт через этот аккаунт MAX?"
+    if d.get("device"):  # где начат вход: чужое устройство — повод нажать «Нет» (защита от подсунутой ссылки)
+        text += f"\n\nВход начат на устройстве: <b>{_esc(d['device'])}</b>"
     text += "\n\n<i>Подтверждайте, только если это вы сейчас на сайте. Никому не пересылайте эту ссылку.</i>"
     await send(user_id, text, [[{"type": "callback", "text": "✅ Да, это я", "payload": f"in:{code}"},
                                 {"type": "callback", "text": "Нет", "payload": f"inno:{code}"}]])

@@ -93,11 +93,12 @@ async def send(subs: list, data: dict) -> tuple[int, list, list]:
                    "data": {"url": data.get("url") or "/"},
                    "android": {"priority": "high", "notification": {
                        "channel_id": "orders", "color": "#7A1230", "icon": "ic_stat_notify",
+                       **({"tag": data["tag"]} if data.get("tag") else {}),  # новое по тому же заказу заменяет старое
                        "default_sound": True, "default_vibrate_timings": True}}}
             try:
                 res = await client.post(url, json={"message": msg}, headers={"Authorization": f"Bearer {token}"})
             except Exception as e:  # noqa: BLE001
-                log.info("fcm не отправлен: %s", e)
+                log.info("fcm не отправлен: %s", type(e).__name__)
                 bad.append(s)
                 continue
             if res.status_code == 200:

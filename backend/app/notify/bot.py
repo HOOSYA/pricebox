@@ -832,14 +832,25 @@ async def broadcast_price(db: AsyncSession, version_id: int) -> dict:
     sent = failed = 0
     for prov, chat in subs:
         mx = prov == "max"
-        entry = await ns._claim(db, tenant.id, f"t{tenant.id}:price:{v.id}:{'mx' if mx else ''}{chat}", chat,
-                                "price_broadcast", v.id, channel=prov)
+        key = f"t{tenant.id}:price:{v.id}:{'mx' if mx else ''}{chat}"
+        entry = await ns._claim(db, tenant.id, key, chat, "price_broadcast", v.id, channel=prov)
         if not entry:
             continue
         try:
-            await ns._send(db, entry, text, kb, bot="max" if mx else "client")
-            sent += entry.status == "sent"
-            failed += entry.status != "sent"
+            for _ in range(3):
+                await ns._send(db, entry, text, kb, bot="max" if mx else "client")
+                wait = getattr(entry, "_retry_after", 0)
+                if entry.status == "sent" or not wait:
+                    break
+                # 429 Too Many Requests: Telegram сказал, сколько ждать, — ждём и шлём этому же подписчику снова,
+                # иначе все следующие сообщения рассылки тоже получили бы 429 и потерялись
+                log.info("рассылка прайса %s: Telegram просит паузу %s с", v.id, wait)
+                await asyncio.sleep(min(wait, 120) + 1)
+                entry = await ns._claim(db, tenant.id, key, chat, "price_broadcast", v.id, channel=prov)
+                if not entry:
+                    break
+            sent += bool(entry and entry.status == "sent")
+            failed += bool(entry and entry.status != "sent")
         except Exception:  # noqa: BLE001
             failed += 1
         await asyncio.sleep(0.05)  # ~20 сообщений в секунду — в пределах лимитов Telegram
@@ -974,6 +985,8 @@ async def client_login_prompt(chat_id: int, code: str):
                 "После привязки вход через Telegram откроет этот аккаунт, заказы и корзина будут общими.")
     else:
         text = "🔐 Войти на сайт через этот Telegram?"
+    if d.get("device"):  # где начат вход: чужое устройство — повод нажать «Нет» (защита от подсунутой ссылки)
+        text += f"\n\nВход начат на устройстве: <b>{esc(d['device'])}</b>"
     text += "\n\n<i>Подтверждайте, только если это вы сейчас на сайте. Никому не пересылайте эту ссылку.</i>"
     await tg.call("sendMessage", chat_id=chat_id, parse_mode="HTML", text=text, reply_markup={"inline_keyboard": [[
         {"text": "✅ Да, это я", "callback_data": f"c:in:{code}"}, {"text": "Нет", "callback_data": f"c:inno:{code}"}]]})

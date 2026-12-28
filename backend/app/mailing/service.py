@@ -251,9 +251,11 @@ async def send_one(db, tenant: Tenant, contact: MailContact, mailing: Mailing, s
 
 def sender_name(tenant: Tenant, staff: StaffUser | None) -> str:
     """«Татьяна · Цветомания» — имя отправителя в почте для личного письма."""
-    brand = tenant.name or tenant.title or ""
-    who = ((staff.name or "").strip().split(" ")[0] if staff else "")
-    return f"{who} · {brand}" if who and brand else (who or brand)
+    brand = " ".join((tenant.name or tenant.title or "").split())
+    who = " ".join((staff.name or "").split()).split(" ")[0] if staff else ""
+    # имя — в заголовок From: без переводов строк и управляющих символов (иначе письмо не соберётся)
+    name = f"{who} · {brand}" if who and brand else (who or brand)
+    return "".join(ch for ch in name if ch.isprintable())[:120]
 
 
 def _short_error(e: Exception) -> tuple[str, bool]:
@@ -278,6 +280,23 @@ def _short_error(e: Exception) -> tuple[str, bool]:
                       OSError, asyncio.TimeoutError)):
         return f"Нет связи с почтовым сервером: {msg}"[:300], False
     return msg[:300], False
+
+
+def is_transient(e: Exception) -> bool:
+    """Сбой, после которого письмо стоит повторить: нет связи с сервером, таймаут, ответ 4xx («попробуйте позже»,
+    лимит отправки reg.ru). Отказ 5xx и «адрес не существует» — окончательные."""
+    import aiosmtplib
+
+    if isinstance(e, aiosmtplib.SMTPRecipientsRefused):
+        errs = list(getattr(e, "recipients", []) or [])
+        return bool(errs) and all(is_transient(x) for x in errs)
+    if isinstance(e, aiosmtplib.SMTPResponseException):
+        return 400 <= (getattr(e, "code", 0) or 0) < 500
+    return isinstance(e, (aiosmtplib.SMTPConnectError, aiosmtplib.SMTPServerDisconnected, aiosmtplib.SMTPTimeoutError,
+                          OSError, asyncio.TimeoutError))
+
+
+RETRY_PAUSES = (30, 120, 300)  # почтовый сервер недоступен: ждём и повторяем то же письмо
 
 
 async def run_mailing(mailing_id: int) -> None:
@@ -307,7 +326,8 @@ async def run_mailing(mailing_id: int) -> None:
                 continue
             owner = await db.get(StaffUser, c.staff_id) if c.staff_id else staff
 
-            async def one(m=m, r=r, c=c, owner=owner) -> None:
+            async def one(m=m, r=r, c=c, owner=owner, last=False) -> bool:
+                """True — временный сбой, письмо осталось в очереди и будет повторено."""
                 try:
                     await send_one(db, tenant, c, m, summary, owner or staff)
                     r.status, r.sent_at = "sent", utcnow()
@@ -316,15 +336,30 @@ async def run_mailing(mailing_id: int) -> None:
                 except Exception as e:  # noqa: BLE001
                     err, gone = _short_error(e)
                     log.warning("рассылка %s: %s не отправлено: %s | %r", m.id, c.email, err, e)
+                    if not gone and not last and is_transient(e):
+                        return True  # получатель остаётся «в очереди» (изменений в сессии нет — токен ссылки уже сохранён)
                     r.status, r.error = "failed", err
                     c.error = err
                     if gone:
                         c.status = "bounced"
                     m.failed += 1
                 await db.commit()
+                return False
 
-            # перезапуск воркера посреди письма: письмо дойдёт и будет отмечено — после перезапуска второй раз не уйдёт
-            await uninterrupted(one())
+            # Сервер почты недоступен (сеть, лимит reg.ru) — не «сжигаем» весь список ошибками за минуту,
+            # а ждём и повторяем то же письмо; после нескольких неудач — ошибка у этого адреса, идём дальше.
+            for pause in (*RETRY_PAUSES, None):
+                # перезапуск воркера посреди письма: письмо дойдёт и будет отмечено — после перезапуска второй раз не уйдёт
+                if not await uninterrupted(one(last=pause is None)):
+                    break
+                await asyncio.sleep(pause)
+                m = await db.get(Mailing, mailing_id, populate_existing=True)
+                if m.status != "sending":  # остановили, пока ждали
+                    return
+                r = await db.get(MailingRecipient, r.id, populate_existing=True)
+                c = await db.get(MailContact, r.contact_id, populate_existing=True)
+                if not c or r.status != "queued":
+                    break
             await asyncio.sleep(PAUSE_S)
 
 
@@ -342,3 +377,36 @@ async def stale_sending(db, tenant_id: int) -> None:
 async def mark_visit(db, tenant_id: int, email: str) -> None:
     await db.execute(update(MailContact).where(MailContact.tenant_id == tenant_id, MailContact.email == email)
                      .values(last_visit_at=utcnow()))
+
+
+async def mail_login_target(db, tenant: Tenant, email: str) -> tuple[str, object]:
+    """Куда ведёт «Открыть прайс» для почты без своего способа входа «email».
+
+    ("login", клиент) — войти в существующий аккаунт; ("create", None) — аккаунтов с этой почтой нет, создаём;
+    ("choose", None) — обычный выбор «создать / у меня уже есть аккаунт».
+    Почту в карточку клиента может вписать менеджер — а письмо тогда придёт ему. Поэтому в чужой аккаунт по ней
+    входим, только если почте можно верить: у аккаунта нет ни одного способа входа (заведён в CRM/из рассылки)
+    и он не связан с сотрудником, или эту почту подтвердил сам провайдер входа аккаунта (то же правило, что
+    login_customer_by_email во входе по ссылке)."""
+    from sqlalchemy import or_
+
+    from app.auth.service import identities_of
+    from app.auth.staff_link import staff_for_customer
+    from app.models import Customer
+
+    rows = (await db.execute(select(Customer).where(
+        Customer.tenant_id == tenant.id,
+        or_(func.lower(Customer.email) == email, Customer.contacts.contains([{"kind": "email", "value": email}])),
+    ).order_by(Customer.id).limit(2))).scalars().all()
+    if not rows:
+        return "create", None
+    if len(rows) > 1:  # несколько аккаунтов — не угадываем
+        return "choose", None
+    c = rows[0]
+    ids = await identities_of(db, c)
+    if any(str((i.data or {}).get("email") or "").lower() == email for i in ids):
+        return "login", c
+    if not ids and not await staff_for_customer(db, c, link=False):
+        return "login", c
+    return "choose", None
+

@@ -77,15 +77,21 @@ async def fetch(db, customer_id: int) -> str | None:
         return None
     src = _src(i)
     url = None
-    try:
-        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as c:
-            r = await c.get(src)
+    from app.notify.telegram import get_limited
+
+    content = b""
+    try:  # потоком и не больше 5 МБ: огромный «аватар» не займёт память воркера
+        content = await get_limited(src, limit=5 * 1024 * 1024, timeout=15, follow_redirects=True)
+    except httpx.HTTPStatusError:
+        pass  # ссылка устарела — запомним, чтобы не ходить снова
     except httpx.HTTPError as e:  # сеть: попробуем снова в следующий раз (через 6 ч)
         log.info("аватарка клиента %s: нет связи (%s)", customer_id, type(e).__name__)
         return None
+    except ValueError:
+        log.info("аватарка клиента %s: файл слишком большой", customer_id)
     try:
-        if r.status_code == 200 and len(r.content) < 10 * 1024 * 1024:
-            im = Image.open(io.BytesIO(r.content))  # SVG (заглушка Telegram «нет фото») сюда не пройдёт
+        if content:
+            im = Image.open(io.BytesIO(content))  # SVG (заглушка Telegram «нет фото») сюда не пройдёт
             im.load()
             im = ImageOps.fit(ImageOps.exif_transpose(im).convert("RGB"), (SIDE, SIDE), Image.LANCZOS)
             rel = f"t{i.tenant_id}/av"

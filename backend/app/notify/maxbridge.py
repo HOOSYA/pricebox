@@ -132,15 +132,14 @@ async def download(url: str) -> bytes:
 
     if not url.startswith("https://"):
         raise TelegramError("MAX: неожиданная ссылка на файл")
-    try:
-        async with httpx.AsyncClient(timeout=60, follow_redirects=True) as http:
-            r = await http.get(url)
-            r.raise_for_status()
+    from app.notify.telegram import MAX_FILE, get_limited
+
+    try:  # потоком и с лимитом: большой файл не займёт память воркера целиком
+        return await get_limited(url, limit=MAX_FILE, follow_redirects=True)
     except httpx.HTTPError as e:
         raise TelegramError(f"MAX: не удалось скачать файл ({type(e).__name__})", retry=True) from None
-    if len(r.content) > 20 * 1024 * 1024:
-        raise TelegramError("MAX: файл больше 20 МБ")
-    return r.content
+    except ValueError:
+        raise TelegramError("MAX: файл больше 20 МБ") from None
 
 
 async def upload(method: str, data: bytes, filename: str, **p) -> dict:
