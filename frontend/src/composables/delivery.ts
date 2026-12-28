@@ -8,19 +8,20 @@ export const DELIVERY_TYPES: { id: DeliveryType; label: string; hint: string; ic
 export const deliveryIcon = (t?: string | null) => DELIVERY_TYPES.find((x) => x.id === t)?.icon ?? 'truck'
 
 /** Можно ли отправлять: самовывоз — всегда, доставка — с точкой или адресом */
-export function deliveryValid(d: DeliveryInput | null): boolean {
+export function deliveryValid(d: DeliveryInput | null, org = false): boolean {
   if (!d?.type) return false
+  if (org && d.type === 'pickup') return !!d.point_id  // ИП: заказ всегда для одного из адресов организации
   if (d.type === 'pickup') return true
   return !!d.point_id || (d.address ?? '').trim().length >= 3
 }
 
 /** Только нужные серверу поля */
-export function deliveryBody(d: DeliveryInput): DeliveryInput {
-  if (d.type === 'pickup') return { type: 'pickup' }
+export function deliveryBody(d: DeliveryInput, org = false): DeliveryInput {
+  if (d.type === 'pickup') return org && d.point_id ? { type: 'pickup', point_id: d.point_id } : { type: 'pickup' }
   if (d.point_id) return { type: d.type, point_id: d.point_id }
   return {
     type: d.type, address: (d.address ?? '').trim(), title: (d.title ?? '').trim(),
-    contact_name: (d.contact_name ?? '').trim(), contact_phone: (d.contact_phone ?? '').trim(), save: !!d.save,
+    contact_name: (d.contact_name ?? '').trim(), contact_phone: (d.contact_phone ?? '').trim(), save: org || !!d.save,
   }
 }
 

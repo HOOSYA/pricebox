@@ -226,8 +226,12 @@ async def _cust(db, tenant, cid: int, staff) -> Customer:
 
 @admin_router.get("/customers/{cid}/points")
 async def customer_points(cid: int, db: DB, tenant: CurrentTenant, staff: SalesStaff):
+    from app.customers import orgs
+
     c = await _cust(db, tenant, cid, staff)
-    return {"items": [point_out(p) for p in await _points(db, c)], "types": TYPES}
+    ctx = await orgs.ctx_of(db, c.id)  # человек ИП: менеджеру — все адреса организации (для доставки заказа)
+    pts = await orgs.org_points(db, ctx.org.id) if ctx else await _points(db, c)
+    return {"items": [point_out(p) for p in pts], "types": TYPES}
 
 
 @admin_router.post("/customers/{cid}/points", status_code=201)

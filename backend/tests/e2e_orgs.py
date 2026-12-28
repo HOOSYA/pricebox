@@ -210,6 +210,12 @@ async def main(path):
         check(d.get("manager_id") == mgr_id and d["org"]["name"] == "ИП Петров" and d["org"]["point"]["id"] == P1["id"]
               and d["org"]["person"]["id"] == ids["a"], "менеджер ИП видит заказ: ИП, адрес, человек")
         check(mgr2.get(f"/admin/orders/{oA['id']}").status_code == 404, "чужой менеджер заказ ИП не видит")
+        check(len(mgr.get(f"/admin/customers/{ids['a']}/points").json()["items"]) == 2, "менеджеру в карточке человека — все адреса ИП")
+        r = mgr.put(f"/admin/orders/{oV['id']}/delivery", json={"type": "internal", "point_id": P2["id"]})
+        check(r.status_code == 200 and r.json()["org"]["point"]["id"] == P2["id"], "менеджер перенёс заказ Веры на адрес Ленина")
+        r = mgr.put(f"/admin/orders/{oV['id']}/delivery", json={"type": "internal", "point_id": RP["id"]})
+        check(r.status_code == 404, "адрес не из ИП в заказ ИП не поставить")
+        mgr.put(f"/admin/orders/{oV['id']}/delivery", json={"type": "internal", "point_id": P1["id"]})
 
         print("5. Видимость и IDOR")
         seen = lambda c: sorted(o["id"] for o in c.get("/orders").json()["items"])  # noqa: E731

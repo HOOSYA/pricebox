@@ -18,6 +18,9 @@ const props = defineProps<{
   placeholder?: string
   /** Имя клиента — для подстановки в быстрые ответы ({имя}) */
   clientName?: string | null
+  /** Чаты ИП: thread задан — 0 общий чат организации, иначе id заказа (ветка). orgId — для фильтра событий,
+   *  meId — свой аккаунт клиента (в ИП пишут несколько людей: «моё» — только своё). */
+  thread?: number | null; orgId?: number | null; meId?: number | null
 }>()
 const emit = defineEmits<{ openOrder: [id: number]; read: []; sent: [] }>()
 const MAX_PHOTOS = 6
@@ -41,17 +44,20 @@ const touch = () => matchMedia('(pointer: coarse)').matches
 
 const base = () => (props.staff ? `/admin/chats/${props.customerId}` : '/me/chat')
 const msgPath = () => (props.staff ? `${base()}/messages` : base())
-const mine = (m: ChatMessage) => (props.staff ? m.author === 'staff' : m.author === 'customer')
-const orderList = computed(() => props.orders ?? [])
+const isOrg = computed(() => props.thread !== undefined && props.thread !== null)
+const mine = (m: ChatMessage) => (props.staff ? m.author === 'staff'
+  : m.author === 'customer' && (!isOrg.value || !m.customer_id || !props.meId || m.customer_id === props.meId))
+const orderList = computed(() => (isOrg.value ? [] : props.orders ?? []))
+const q = (extra: Record<string, number> = {}) => (isOrg.value ? { thread: props.thread ?? 0, ...extra } : extra)
 const canSend = computed(() => !busy.value && !uploading.value && (!!text.value.trim() || pending.value.length > 0))
-useDraft(() => msgPath(), text)
+useDraft(() => msgPath() + (isOrg.value ? `#${props.thread}` : ''), text)
 const sendKey = useSendKey(() => [text.value.trim(), pending.value.map((p) => p.url)])
 const numberOf = (id: number | null | undefined) => orderList.value.find((o) => o.id === id)?.number
 
 watch(() => [props.defaultOrder, props.focusOrder, props.customerId], () => {
   if (!ctxTouched.value) ctx.value = props.focusOrder ?? props.defaultOrder ?? null
 }, { immediate: true })
-watch(() => props.customerId, () => { ctxTouched.value = false; ctx.value = props.focusOrder ?? props.defaultOrder ?? null; items.value = []; load() })
+watch(() => [props.customerId, props.thread], () => { ctxTouched.value = false; ctx.value = props.focusOrder ?? props.defaultOrder ?? null; items.value = []; more.value = false; load() })
 
 // ---- лента: дни и «отрезки» одного заказа ----
 const DAY = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' })
@@ -88,7 +94,7 @@ const toBottom = async (smooth = false) => { await nextTick(); box.value?.scroll
 async function load() {
   if (props.staff && !props.customerId) return
   try {
-    const r = await api<{ items: ChatMessage[]; more: boolean }>(msgPath(), { staff: props.staff })
+    const r = await api<{ items: ChatMessage[]; more: boolean }>(msgPath(), { staff: props.staff, query: q() })
     const stick = nearBottom() || !items.value.length
     const prevLast = items.value[items.value.length - 1]?.id ?? 0
     const grew = r.items.length && r.items[r.items.length - 1]?.id !== items.value[items.value.length - 1]?.id
@@ -106,7 +112,7 @@ async function loadOlder() {
   loadingOld.value = true
   const h = box.value?.scrollHeight ?? 0
   try {
-    const r = await api<{ items: ChatMessage[]; more: boolean }>(msgPath(), { staff: props.staff, query: { before: items.value[0].id } })
+    const r = await api<{ items: ChatMessage[]; more: boolean }>(msgPath(), { staff: props.staff, query: q({ before: items.value[0].id }) })
     items.value = [...r.items, ...items.value]; more.value = r.more
     await nextTick()
     if (box.value) box.value.scrollTop += box.value.scrollHeight - h
@@ -126,7 +132,7 @@ async function send() {
   try {
     const attachments = pending.value.map(({ url, thumb, w, h }) => ({ url, thumb, w, h }))
     const m = await api<ChatMessage>(msgPath(), { method: 'POST', staff: props.staff, idem: sendKey.get(),
-      body: { text: text.value.trim(), attachments, order_id: ctx.value, auto: false } })
+      body: { text: text.value.trim(), attachments, order_id: isOrg.value ? (props.thread || null) : ctx.value, auto: false } })
     sendKey.done()
     items.value = [...items.value.filter((x) => x.id !== m.id), m]
     text.value = ''; pending.value = []
@@ -177,8 +183,8 @@ function choose(id: number | null) { ctx.value = id; ctxTouched.value = true; in
 // новые сообщения — сразу (поток событий), плюс страховочный опрос
 let lt: number | undefined
 useLive(props.staff ? '/admin/events' : '/me/events', !!props.staff, (e) => {
-  const cid = (e as unknown as { cid?: number }).cid
-  if (props.staff && cid && cid !== props.customerId) return
+  const { cid, org } = e as unknown as { cid?: number; org?: number }
+  if (props.staff && cid && cid !== props.customerId && !(org && org === props.orgId)) return
   if (['message', 'read', 'items', 'reconnect'].includes(e.kind)) { clearTimeout(lt); lt = window.setTimeout(load, 250) }
 })
 let poll: number | undefined
@@ -224,6 +230,7 @@ defineExpose({ focus: () => input.value?.focus(), reload: load })
                        r.tail ? (mine(r.m) ? 'rounded-br-md' : 'rounded-bl-md') : '',
                        r.m.kind === 'claim' ? 'ring-2 ring-amber-400' : '']">
               <p v-if="!mine(r.m) && r.m.author === 'staff'" class="text-[11px] font-semibold text-wine-600 dark:text-wine-300">{{ r.m.by || 'Менеджер' }}</p>
+              <p v-else-if="!mine(r.m) && r.m.who" class="text-[11px] font-semibold text-wine-600 dark:text-wine-300">{{ r.m.who }}</p>
               <div v-if="r.m.attachments?.length" class="my-1 grid gap-1" :class="r.m.attachments.length > 1 ? 'grid-cols-2' : 'grid-cols-1'">
                 <button v-for="a in r.m.attachments" :key="a.url" type="button" class="overflow-hidden rounded-xl" @click="viewer = a.url">
                   <img :src="a.thumb" alt="Фото" class="aspect-square w-full max-w-[240px] object-cover" loading="lazy" />

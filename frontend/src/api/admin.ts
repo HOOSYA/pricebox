@@ -44,6 +44,9 @@ export const DECISION_LABEL: Record<PriceRowT['decision'], string> = {
 
 export interface AdminOrder extends Order {
   manager?: string | null; manager_id?: number | null
+  /** Заказ ИП: организация, адрес, человек на адресе, ветка чата в общем чате или отдельно */
+  org?: { id: number; name: string; owner_id: number; point: { id: number; title: string; address: string } | null
+    person: { id: number; name: string; phone: string | null } | null; chat_in_common: boolean } | null
   max?: { id: string; username: string | null } | null
   customer?: { id: number; name: string; phone: string | null; email: string | null; company: string | null; orders: number; spent: number; avatar?: string | null } | null
   history?: { from: OrderStatus | null; to: OrderStatus; at: string; source: string; comment: string | null; by: string | null }[]
@@ -70,6 +73,8 @@ export interface CustomerRow {
 export const ACCESS_LABEL: Record<string, string> = { approved: 'Одобрен', pending: 'Ждёт одобрения', rejected: 'Отклонён' }
 export interface CustomerFull {
   id: number; name: string; phone: string | null; email: string | null; company: string | null; notes: string | null; avatar?: string | null
+  /** ИП, в которой состоит клиент: состав и адреса — только просмотр */
+  org?: (import('./types').OrgInfo & { role: 'owner' | 'member'; all_points: boolean; point_ids: number[] }) | null
   discount_pct?: number; max_discount?: number
   created_at: string; last_seen_at: string | null; identities: Record<string, Identity>
   contacts?: { kind: 'email' | 'phone'; value: string; source: string; verified: boolean }[]

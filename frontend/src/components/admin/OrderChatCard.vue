@@ -9,7 +9,9 @@ import ChatThread from '@/components/ChatThread.vue'
 import SlideOver from '@/components/SlideOver.vue'
 import OrderDrawer from '@/components/admin/OrderDrawer.vue'
 
-const props = defineProps<{ orderId: number; number: number; status: OrderStatus; customerId: number; customerName?: string; tick?: number; unread?: number }>()
+const props = defineProps<{ orderId: number; number: number; status: OrderStatus; customerId: number; customerName?: string; tick?: number; unread?: number
+  /** Заказ ИП: у него своя ветка чата — открываем её, а не весь диалог */
+  orgId?: number | null; orgOwnerId?: number | null }>()
 const emit = defineEmits<{ read: [] }>()
 const items = ref<ChatMessage[]>([])
 const open = ref(false)
@@ -45,21 +47,22 @@ defineExpose({ open: show })
       <li v-for="m in last" :key="m.id" class="text-sm">
         <p v-if="m.author === 'system'" class="rounded-xl bg-wine-50/80 px-3 py-1.5 text-xs muted dark:bg-night-line">{{ m.text }}</p>
         <div v-else class="rounded-2xl px-3 py-2" :class="m.author === 'staff' ? 'ml-6 bg-wine-50 dark:bg-night-line' : 'mr-6 bg-white ring-1 ring-wine-100 dark:bg-night-card dark:ring-night-line'">
-          <p class="flex justify-between gap-2 text-[11px] font-semibold muted"><span>{{ m.author === 'staff' ? (m.by || 'Менеджер') : (customerName || 'Клиент') }}</span><span class="font-normal">{{ TIME.format(new Date(m.at)) }}</span></p>
+          <p class="flex justify-between gap-2 text-[11px] font-semibold muted"><span>{{ m.author === 'staff' ? (m.by || 'Менеджер') : (m.who || customerName || 'Клиент') }}</span><span class="font-normal">{{ TIME.format(new Date(m.at)) }}</span></p>
           <p class="line-clamp-2 break-words">{{ m.text || 'Фото' }}</p>
         </div>
       </li>
     </ul>
     <p v-else class="mt-2 text-sm muted">По этому заказу пока не переписывались.</p>
     <button type="button" class="btn-primary mt-4 h-11 w-full text-sm" @click="show"><Icon name="chat" :size="18" />Открыть чат с клиентом</button>
-    <RouterLink :to="`/admin/chats/${customerId}`" class="mt-2 flex items-center justify-center gap-1 text-xs font-medium muted hover:text-wine-700">В разделе «Чаты»<Icon name="chevron" :size="12" /></RouterLink>
+    <RouterLink :to="orgId ? `/admin/chats/${orgOwnerId || customerId}?thread=${orderId}` : `/admin/chats/${customerId}`" class="mt-2 flex items-center justify-center gap-1 text-xs font-medium muted hover:text-wine-700">В разделе «Чаты»<Icon name="chevron" :size="12" /></RouterLink>
 
     <SlideOver :open="open" width="600px" @close="close">
       <template #title>
         <p class="truncate font-semibold">{{ customerName || 'Клиент' }}</p>
-        <p class="truncate text-xs muted">Весь диалог · сообщения по заказу №{{ number }} выделены</p>
+        <p class="truncate text-xs muted">{{ orgId ? `Ветка заказа №${number} в чатах ИП` : `Весь диалог · сообщения по заказу №${number} выделены` }}</p>
       </template>
-      <ChatThread v-if="open" staff :customer-id="customerId" :orders="orders" :focus-order="orderId" @open-order="(id) => (drawer = id === orderId ? null : id)" />
+      <ChatThread v-if="open" staff :customer-id="customerId" :orders="orders" :focus-order="orgId ? null : orderId" :thread="orgId ? orderId : undefined" :org-id="orgId"
+        @open-order="(id) => (drawer = id === orderId ? null : id)" />
     </SlideOver>
     <OrderDrawer :order-id="drawer" @close="drawer = null" />
   </section>

@@ -6,7 +6,9 @@ import type { CustomerPoint } from '@/api/types'
 import Icon from './Icon.vue'
 import BottomSheet from './BottomSheet.vue'
 
-const props = withDefaults(defineProps<{ base: string; staff?: boolean; title?: string; hint?: string; bare?: boolean }>(),
+const props = withDefaults(defineProps<{ base: string; staff?: boolean; title?: string; hint?: string; bare?: boolean
+  /** Только просмотр: человек на адресе ИП (адреса меняет владелец) */
+  readonly?: boolean }>(),
   { staff: false, title: 'Мои адреса', hint: 'Магазины и точки, куда возить заказы. Выбираются при оформлении.' })
 const emit = defineEmits<{ changed: [points: CustomerPoint[]] }>()
 const points = ref<CustomerPoint[]>([])
@@ -26,6 +28,7 @@ onMounted(load)
 defineExpose({ load })
 
 function edit(p: CustomerPoint | null) {
+  if (props.readonly) return
   editId.value = p?.id ?? null; err.value = ''
   Object.assign(form, { title: p?.title ?? '', address: p?.address ?? '', contact_name: p?.contact_name ?? '', contact_phone: p?.contact_phone ?? '', note: p?.note ?? '' })
   open.value = true
@@ -50,7 +53,7 @@ async function remove() {
   <section :class="bare ? '' : 'card p-5'">
     <div class="flex items-center justify-between gap-2">
       <p class="text-sm font-semibold">{{ title }}<span v-if="points.length" class="ml-1 font-normal muted">· {{ points.length }}</span></p>
-      <button type="button" class="flex h-9 items-center gap-1 rounded-full px-3 text-sm font-semibold text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" @click="edit(null)">
+      <button v-if="!readonly" type="button" class="flex h-9 items-center gap-1 rounded-full px-3 text-sm font-semibold text-wine-700 hover:bg-wine-50 dark:text-wine-300 dark:hover:bg-night-line" @click="edit(null)">
         <Icon name="plus" :size="18" />Добавить</button>
     </div>
     <p v-if="loaded && !points.length" class="mt-1 text-xs muted">{{ hint }}</p>
@@ -64,7 +67,7 @@ async function remove() {
             <span v-if="p.contact_name || p.contact_phone" class="mt-0.5 block text-xs muted">Принимает: {{ [p.contact_name, p.contact_phone].filter(Boolean).join(' · ') }}</span>
             <span v-if="p.note" class="mt-0.5 block text-xs muted">{{ p.note }}</span>
           </span>
-          <Icon name="edit" :size="18" class="mt-0.5 shrink-0 muted" />
+          <Icon v-if="!readonly" name="edit" :size="18" class="mt-0.5 shrink-0 muted" />
         </button>
       </li>
     </ul>

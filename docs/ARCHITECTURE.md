@@ -76,9 +76,28 @@ order_status_history(id, order_id, from_status, to_status, staff_user_id, commen
 order_notes(id, order_id, staff_user_id, text, created_at)
 customer_notes(id, customer_id, staff_user_id, text, created_at)
 
+customer_points(id, tenant_id, customer_id, org_id NULL, title, address, contact_name, contact_phone, note, archived)
+orders.org_id / point_id / chat_in_common      -- заказ ИП: для какого адреса и видна ли его ветка в общем чате
+order_messages(id, customer_id, order_id NULL, org_id NULL, author, text, read_at, ...)
+
+-- ИП (app/customers/orgs.py): одна организация клиента с несколькими адресами и людьми на адресах
+customer_orgs(id, tenant_id, name, inn, owner_customer_id UNIQUE, manager_id)
+customer_org_members(id, org_id, customer_id UNIQUE, role[owner|member], all_points, reads JSONB)
+customer_org_member_points(member_id, point_id)            -- какие адреса раздал владелец
+customer_org_invites(id, org_id, token_hash UNIQUE, point_ids JSONB, all_points, expires_at, used_at, revoked_at)
+
 notification_log(id, tenant_id, dedup_key UNIQUE, channel, recipient, kind, ref_id, status, payload, error, sent_at)
 audit_log(id, tenant_id, staff_user_id, action, entity, entity_id, data JSONB, ip, created_at)
 ```
+
+### ИП с несколькими адресами
+Людей в ИП добавляет только владелец — одноразовой ссылкой `/org-invite#<токен>` (токен во фрагменте, в БД — хеш,
+7 дней) и сам раздаёт адреса или «все адреса». Видимость проверяет только `orgs.py`: человек на адресе видит заказы
+и ветки своих адресов и свои заказы; владелец и «все адреса» — всё по ИП. Чаты: без заказа — общий чат ИП
+(видят все), с заказом — ветка заказа (видят те, кто видит заказ); `chat_in_common` показывает ветку и в общем чате.
+У менеджера ИП — одна запись в «Чатах» (на владельце) с суммарным непрочитанным, внутри — общий чат и ветки.
+Непрочитанное у клиента — у каждого своё (`reads`: последний прочитанный id по ветке). Скидка ИП — скидка владельца,
+менеджер ИП — менеджер владельца (переносится на людей и их открытые заказы). Обычные клиенты — без изменений.
 
 ### Атомарная публикация прайса
 

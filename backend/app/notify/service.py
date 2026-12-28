@@ -532,6 +532,10 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
             return False
         photos = len(m.attachments or [])
         body = esc(m.text) + (f"\n📷 Фото: {photos}" if photos else "")
+        if m.org_id and m.author == "customer" and m.customer_id != o.customer_id:  # в ветку написал другой человек ИП
+            writer = await db.get(Customer, m.customer_id)
+            who = esc((writer.name if writer else "") or "клиент")
+            name_raw = (writer.name if writer else "") or name_raw
         if kind.startswith("claim:"):
             # Претензия — закреплённому менеджеру и старшим: её нельзя пропустить
             chats = set(order_recipients(tenant, staff, o.manager_id, "order_chat"))

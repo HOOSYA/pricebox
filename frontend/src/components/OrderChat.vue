@@ -12,7 +12,9 @@ import AttachButton from '@/components/AttachButton.vue'
 // Чат клиента и менеджера по заказу. staff — открыт из админки (свои сообщения справа у менеджера).
 // На телефоне при вводе чат разворачивается на весь экран, а поле ввода стоит прямо над клавиатурой
 // (высота — по видимой области, --vvh). Можно прикладывать фото (претензии по качеству и т. п.).
-const props = defineProps<{ orderId: number | string; staff?: boolean; tick?: number; disabled?: boolean; title?: string; unread?: number }>()
+const props = defineProps<{ orderId: number | string; staff?: boolean; tick?: number; disabled?: boolean; title?: string; unread?: number
+  /** ИП: в ветке пишут несколько людей — «моё» только своё */
+  meId?: number | null }>()
 const emit = defineEmits<{ read: [] }>()
 const MAX_PHOTOS = 6
 const items = ref<ChatMessage[]>([])
@@ -27,11 +29,12 @@ const viewer = ref<string | null>(null)
 const full = ref(false)
 const mobile = () => matchMedia('(pointer: coarse) and (max-width: 1023px)').matches
 const base = () => (props.staff ? '/admin' : '') + `/orders/${props.orderId}`
-const mine = (m: ChatMessage) => (props.staff ? m.author === 'staff' : m.author === 'customer')
+const mine = (m: ChatMessage) => (props.staff ? m.author === 'staff'
+  : m.author === 'customer' && (!m.customer_id || !props.meId || m.customer_id === props.meId))
 // Телефон: в карточке только превью последнего сообщения — сам чат открывается на весь экран
 const seen = ref(false)
 const last = computed(() => [...items.value].reverse().find((m) => m.author !== 'system') ?? items.value[items.value.length - 1])
-const lastWho = (m: ChatMessage) => m.author === 'system' ? '' : mine(m) ? 'Вы: ' : m.author === 'staff' ? `${m.by || 'Менеджер'}: ` : 'Клиент: '
+const lastWho = (m: ChatMessage) => m.author === 'system' ? '' : mine(m) ? 'Вы: ' : m.author === 'staff' ? `${m.by || 'Менеджер'}: ` : `${m.who || 'Клиент'}: `
 const canSend = computed(() => !busy.value && !uploading.value && (!!text.value.trim() || pending.value.length > 0))
 useDraft(() => base(), text)
 const sendKey = useSendKey(() => [text.value.trim(), pending.value.map((p) => p.url)])
@@ -147,7 +150,7 @@ defineExpose({ open })
           <div class="max-w-[78%] rounded-2xl px-3.5 py-2 text-sm"
             :class="[mine(m) ? 'rounded-br-md bg-wine-700 text-white' : 'rounded-bl-md bg-wine-50 dark:bg-night-line',
                      m.kind === 'claim' ? 'ring-2 ring-amber-400' : '']">
-            <p v-if="!mine(m)" class="text-[11px] font-semibold opacity-70">{{ m.author === 'staff' ? (m.by || 'Менеджер') : 'Клиент' }}</p>
+            <p v-if="!mine(m)" class="text-[11px] font-semibold opacity-70">{{ m.author === 'staff' ? (m.by || 'Менеджер') : (m.who || 'Клиент') }}</p>
             <div v-if="m.attachments?.length" class="my-1 grid gap-1" :class="m.attachments.length > 1 ? 'grid-cols-2' : 'grid-cols-1'">
               <button v-for="a in m.attachments" :key="a.url" type="button" class="overflow-hidden rounded-xl" @click="viewer = a.url">
                 <img :src="a.thumb" alt="Фото" class="aspect-square w-full max-w-[220px] object-cover" loading="lazy" />
