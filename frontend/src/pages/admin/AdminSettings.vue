@@ -1,19 +1,23 @@
 <script setup lang="ts">
-import CompanyForm from '@/components/admin/CompanyForm.vue'
-import ModulesForm from '@/components/admin/ModulesForm.vue'
-import BotTextsForm from '@/components/admin/BotTextsForm.vue'
-import SiteForm from '@/components/admin/SiteForm.vue'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { lazy } from '@/router/lazy'
 import { useRoute, useRouter } from 'vue-router'
 import { adminApi, can as hasPerm } from '@/api/admin'
 import { dateTime } from '@/api/format'
 import Icon from '@/components/Icon.vue'
 import OrderingWindow, { type Window } from '@/components/admin/OrderingWindow.vue'
 import BotCard, { type BotStatus } from '@/components/admin/BotCard.vue'
-import SmtpForm from '@/components/admin/SmtpForm.vue'
-import PermsMatrix from '@/components/admin/PermsMatrix.vue'
-import BackupsForm from '@/components/admin/BackupsForm.vue'
-import AuthMethodsForm from '@/components/admin/AuthMethodsForm.vue'
+// Большие разделы — отдельными файлами, грузятся при открытии (страница настроек была самой тяжёлой в управлении,
+// а открывают чаще всего «Профиль» и «Приём заказов»)
+const part = (load: () => Promise<any>) => defineAsyncComponent({ loader: lazy(load), delay: 150 })
+const CompanyForm = part(() => import('@/components/admin/CompanyForm.vue'))
+const SiteForm = part(() => import('@/components/admin/SiteForm.vue'))
+const ModulesForm = part(() => import('@/components/admin/ModulesForm.vue'))
+const BotTextsForm = part(() => import('@/components/admin/BotTextsForm.vue'))
+const SmtpForm = part(() => import('@/components/admin/SmtpForm.vue'))
+const PermsMatrix = part(() => import('@/components/admin/PermsMatrix.vue'))
+const BackupsForm = part(() => import('@/components/admin/BackupsForm.vue'))
+const AuthMethodsForm = part(() => import('@/components/admin/AuthMethodsForm.vue'))
 import { openLink } from '@/composables/telegram'
 
 interface Staff { id: number; email: string; name: string; role: 'developer' | 'owner' | 'admin' | 'manager' | 'purchasing' | 'storekeeper'; role_label: string; telegram_id: string | null; is_active: boolean; last_login_at: string | null; account: string | null; customer_id?: number | null; perms?: string[] }
@@ -175,11 +179,14 @@ const toggleStaff = (s: Staff) => {
   run('staff', async () => { await adminApi(`/admin/staff/${s.id}`, { method: 'PATCH', body: { is_active: !s.is_active } }); await loadStaff() })
 }
 
-onMounted(async () => {
-  await loadMe()
+const loadErr = ref('')
+async function loadAll() {
+  loadErr.value = ''
+  try { await loadMe() } catch (e) { loadErr.value = (e as Error).message; return }
   await Promise.all([isDev.value ? loadInteg().catch(() => {}) : null, isDev.value ? loadAccess().catch(() => {}) : null, loadRecips().catch(() => {}), loadStaff().catch(() => {}),
     loadNotify().catch(() => {}), loadOrdering().catch(() => {})])
-})
+}
+onMounted(loadAll)
 interface Item { k: Sec; l: string; d: string; icon: string; dot?: string; to?: string }
 /** точка у «Подключений»: красная — не работает, жёлтая — работает не идеально */
 const dotIntegr = computed(() => {
@@ -289,6 +296,10 @@ const initials = (s: Staff) => (s.account || s.name || s.email || '?').trim().sp
         <PermsMatrix v-if="tab === 'perms' && isDev" />
         <BackupsForm v-if="tab === 'backups' && isOwner" />
 
+        <div v-if="loadErr && !me" class="card flex flex-wrap items-center gap-3 p-5 text-sm" role="alert">
+          <span class="min-w-0 flex-1">{{ loadErr }}</span>
+          <button class="btn-ghost h-10 px-4 text-sm" @click="loadAll">Повторить</button>
+        </div>
         <!-- ===== Профиль ===== -->
         <div v-if="tab === 'account' && me" class="grid gap-4">
           <section class="card p-5">

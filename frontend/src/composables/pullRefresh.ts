@@ -2,6 +2,8 @@
 // а на плохой связи страница иногда застревает — свайп вниз от самого верха перезагружает её.
 // Не мешает: горизонтальным лентам, прокрутке внутри шторок и чата, полям ввода.
 
+import { hasUnsavedInput } from './unsaved'
+
 const THRESHOLD = 80 // px протяжки (с учётом сопротивления), после которых отпускание обновляет страницу
 
 function scrolledInside(el: Element | null): boolean {
@@ -64,6 +66,8 @@ export function installPullRefresh() {
 
   const end = () => {
     if (y0 === null) return
+    // Случайная протяжка на заполненной форме (комментарий к заказу, карточка товара) стирала ввод — спрашиваем
+    if (pull >= THRESHOLD && hasUnsavedInput() && !confirm('Обновить страницу? Введённое на ней пропадёт.')) { reset(); return }
     if (pull >= THRESHOLD) {
       busy = true
       ind.style.transition = 'transform .2s'

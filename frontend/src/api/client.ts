@@ -63,6 +63,30 @@ async function fetchT(url: string, init: RequestInit, ms: number, outer?: AbortS
   }
 }
 
+/** Сессия управления истекла: если на сайте выполнен вход, тихо получаем новую (как кнопка «Управление»).
+ *  Один запрос на все одновременно упавшие. */
+let reSwitching: Promise<boolean> | null = null
+function reSwitchStaff(): Promise<boolean> {
+  const customer = tokens.customer
+  if (!customer) return Promise.resolve(false)
+  reSwitching ??= fetchT('/api/admin/auth/switch', {
+    method: 'POST', headers: { Accept: 'application/json', Authorization: `Bearer ${customer}` },
+  }, 15_000)
+    .then(async (r) => {
+      if (!r.ok) return false
+      const j = await r.json().catch(() => null)
+      if (!j?.token) return false
+      tokens.staff = j.token
+      return true
+    })
+    .catch(() => false)
+    .finally(() => { setTimeout(() => { reSwitching = null }, 0) })
+  return reSwitching
+}
+
+/** Запрос управления, на который 401 значит «сессия сотрудника недействительна» (а не «неверный пароль») */
+const staffSession = (path: string) => path.startsWith('/admin/') && !path.startsWith('/admin/auth/login')
+
 export async function api<T>(
   path: string,
   opts: {
@@ -71,6 +95,8 @@ export async function api<T>(
     idem?: string
     /** Повторить изменение один раз при обрыве — только если повтор не создаст дубль (статус, ключ в теле) */
     retry?: boolean
+    /** внутреннее: повтор после обновления сессии управления */
+    again?: boolean
   } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
@@ -109,6 +135,12 @@ export async function api<T>(
       await new Promise((r) => setTimeout(r, 1500))
       res = await fetchT(url, init, ms, opts.signal)
     }
+  }
+  if (res.status === 401 && opts.staff && token && !opts.again && staffSession(path)) {
+    // Запрос отклонён до выполнения — повтор с новой сессией безопасен и для изменений
+    if ((tokens.staff && tokens.staff !== token) || await reSwitchStaff()) return api<T>(path, { ...opts, again: true })
+    if (tokens.staff === token) tokens.staff = null
+    window.dispatchEvent(new Event('staff-expired'))
   }
   if (!res.ok) {
     let msg = `Ошибка ${res.status}`

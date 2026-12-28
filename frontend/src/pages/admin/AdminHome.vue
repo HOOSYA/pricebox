@@ -61,7 +61,7 @@ useLive('/admin/events', true, () => { clearTimeout(lt); lt = window.setTimeout(
 const now = ref(Date.now())
 let tick = 0
 onMounted(() => { tick = window.setInterval(() => (now.value = Date.now()), 60_000) })
-onUnmounted(() => clearInterval(tick))
+onUnmounted(() => { clearInterval(tick); clearTimeout(lt) })
 function ago(iso: string) {
   const m = Math.max(0, Math.round((now.value - new Date(iso).getTime()) / 60_000))
   if (m < 1) return 'только что'
@@ -96,7 +96,14 @@ const cnt14 = computed(() => d.value?.daily.reduce((a, x) => a + x.orders, 0) ??
 
 <template>
   <h1 class="h-serif text-2xl sm:text-3xl">Панель управления</h1>
-  <p v-if="error" class="card mt-6 p-5 text-sm">{{ error }}</p>
+  <div v-if="error && !d" class="card mt-6 flex flex-wrap items-center gap-3 p-5 text-sm" role="alert">
+    <span class="min-w-0 flex-1">{{ error }}</span>
+    <button class="btn-ghost h-10 px-4 text-sm" @click="load">Повторить</button>
+  </div>
+  <div v-else-if="!d" class="mt-6 grid gap-3" aria-busy="true" aria-label="Загрузка">
+    <div class="grid grid-cols-3 gap-2 sm:gap-3"><div v-for="i in 3" :key="i" class="card h-20 animate-pulse" /></div>
+    <div class="card h-40 animate-pulse" />
+  </div>
 
   <!-- Коротко о сегодняшнем дне: одна строка вместо шести карточек -->
   <section v-if="d" class="mt-4 grid grid-cols-3 gap-2 sm:gap-3">

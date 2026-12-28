@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { adminApi } from '@/api/admin'
-import { api, tokens } from '@/api/client'
+import { api, ApiError, tokens } from '@/api/client'
 import { useTheme } from '@/composables/theme'
 import Icon from '@/components/Icon.vue'
 import BottomSheet from '@/components/BottomSheet.vue'
@@ -47,31 +47,48 @@ const restActive = computed(() => rest.value.some((n) => router.currentRoute.val
 const badgeOf = (n: (typeof NAV)[number]) => (n.badge ? newOrders.value : n.chats ? chats.value : n.pending ? pending.value : 0)
 const isOn = (n: (typeof NAV)[number]) => { const p = router.currentRoute.value.path; return n.exact ? p === n.to : p.startsWith(n.to) }
 const menuBadges = computed(() => rest.value.reduce((a, n) => a + badgeOf(n), 0))
-router.afterEach(() => { more.value = false })
 const newOrders = ref(0)
 const chats = ref(0)
 /** Регистрации, ждущие одобрения (для тех, кто может одобрять) */
 const pending = ref(0)
 let timer: number | undefined
+let polledAt = 0
 // Счётчик новых заказов в меню обновляется раз в минуту
 async function poll() {
+  polledAt = Date.now()
+  if (!me.value && !(await loadMe())) return
   if (can('approve') && can('orders')) adminApi<{ pending?: number }>('/admin/customers', { query: { limit: 1 } }).then((r) => (pending.value = r.pending ?? 0)).catch(() => {})
   if (!isSales.value) return
   try { newOrders.value = (await adminApi<{ counts: Record<string, number> }>('/admin/orders', { query: { limit: 1 } })).counts.new ?? 0 } catch { /* офлайн */ }
   adminApi<{ unread: number }>('/admin/chats/unread').then((r) => (chats.value = r.unread)).catch(() => {})
 }
+/** Кто вошёл. Нет связи — не выкидываем на вход (раньше любой сбой сети при открытии стирал сессию):
+ *  меню без прав-зависимых пунктов, повторим при следующей проверке. Выкидываем только при отказе сервера. */
+async function loadMe(): Promise<boolean> {
+  try {
+    me.value = await adminApi('/admin/auth/account')
+    if (isKeeper.value && route.path === '/admin') router.replace('/admin/warehouse')
+    return true
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 401 || e.status === 403)) { tokens.staff = null; router.replace({ path: '/admin/login', query: { next: route.fullPath } }) }
+    return false
+  }
+}
 onMounted(async () => {
-  try { me.value = await adminApi('/admin/auth/account') } catch { tokens.staff = null; router.replace('/admin/login'); return }
-  if (isKeeper.value && route.path === '/admin') router.replace('/admin/warehouse')
   poll()
   timer = window.setInterval(poll, 60_000)
   restorePhotoJobs()  // фото, не дошедшие до сервера в прошлый раз, уходят снова
 })
-onUnmounted(() => clearInterval(timer))
+// Хуки роутера живут дольше страницы — снимаем их при выходе из управления (иначе с каждым входом
+// их становилось больше, и каждый переход дёргал счётчики по нескольку раз)
+const offNav = router.afterEach(() => {
+  more.value = false
+  if (tokens.staff && Date.now() - polledAt > 10_000) poll()  // при переходах — не чаще раза в 10 с
+})
+onUnmounted(() => { clearInterval(timer); clearTimeout(lt); offNav() })
 // Новое сообщение клиента — счётчик «Чаты» сразу
 let lt: number | undefined
 useLive('/admin/events', true, (e) => { if (e.kind === 'message' || e.kind === 'read' || e.kind === 'reconnect') { clearTimeout(lt); lt = window.setTimeout(() => { if (isSales.value) adminApi<{ unread: number }>('/admin/chats/unread').then((r) => (chats.value = r.unread)).catch(() => {}) }, 400) } })
-router.afterEach(() => { if (tokens.staff) poll() })
 // «В магазин» — обычный интерфейс покупателя; вход в управление сохраняется, вернуться можно кнопкой «Управление»
 const toShop = () => router.push('/')
 // «Выйти из управления» — закрывает только сессию управления; на сайте вы остаётесь в своём аккаунте
