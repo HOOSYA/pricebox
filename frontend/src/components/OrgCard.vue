@@ -70,6 +70,20 @@ const dropMember = () => {
   })
 }
 const leave = () => { if (confirm('Выйти из организации? Ваши заказы останутся у вас и у владельца ИП.')) run(() => api('/me/org/leave', { method: 'POST' })) }
+const makeOwner = (m: OrgMember) => {
+  if (!confirm(`Передать владение «${m.name}»? Вы останетесь в организации и будете видеть все адреса.`)) return
+  return run(() => api<{ org: OrgInfo }>('/me/org/transfer', { method: 'POST', body: { member_id: m.id } }))
+}
+const dissolveForm = reactive({ open: false, name: '' })
+const dissolve = () => {
+  if (dissolveForm.name.trim() !== org.value?.name) { err.value = 'Введите название организации'; return }
+  return run(async () => {
+    const r = await api<{ org: OrgInfo | null }>('/me/org', { method: 'DELETE', body: { confirm_name: dissolveForm.name.trim() } })
+    dissolveForm.open = false
+    dissolveForm.name = ''
+    return r
+  })
+}
 const rename = () => {
   const name = prompt('Название организации', org.value?.name || '')
   if (name && name.trim().length >= 2) run(() => api('/me/org', { method: 'PATCH', body: { name: name.trim(), inn: org.value?.inn } }))
@@ -108,8 +122,8 @@ const DAY = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' })
       <template v-if="org.members">
         <p class="mb-1 mt-4 text-xs font-semibold uppercase tracking-wide muted">Люди</p>
         <ul class="divide-y divide-wine-50 dark:divide-night-line">
-          <li v-for="m in org.members" :key="m.id">
-            <button type="button" class="flex w-full items-center gap-3 py-2.5 text-left" :disabled="!owner || m.role === 'owner'" @click="openMember(m)">
+          <li v-for="m in org.members" :key="m.id" class="flex items-center gap-2">
+            <button type="button" class="flex min-w-0 flex-1 items-center gap-3 py-2.5 text-left" :disabled="!owner || m.role === 'owner'" @click="openMember(m)">
               <Icon name="user" :size="18" class="shrink-0 text-wine-600 dark:text-wine-300" />
               <span class="min-w-0 flex-1">
                 <span class="block text-sm font-semibold">{{ m.name }}<span v-if="m.role === 'owner'" class="font-normal muted"> · владелец</span></span>
@@ -117,6 +131,7 @@ const DAY = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' })
               </span>
               <Icon v-if="owner && m.role !== 'owner'" name="edit" :size="16" class="shrink-0 muted" />
             </button>
+            <button v-if="owner && m.role !== 'owner'" type="button" class="shrink-0 text-xs font-semibold text-wine-700 hover:underline dark:text-wine-200" :disabled="busy" @click="makeOwner(m)">Сделать владельцем</button>
           </li>
         </ul>
       </template>
@@ -131,6 +146,7 @@ const DAY = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' })
             <button type="button" class="font-semibold text-wine-700 hover:underline dark:text-wine-200" :disabled="busy" @click="revoke(i.id)">Отозвать</button>
           </li>
         </ul>
+        <button type="button" class="btn-ghost mt-4 h-10 w-full text-sm text-wine-700 dark:text-wine-300" :disabled="busy" @click="dissolveForm.open = true"><Icon name="trash" :size="18" />Распустить ИП</button>
       </template>
       <button v-else type="button" class="btn-ghost mt-4 h-10 w-full text-sm" :disabled="busy" @click="leave">Выйти из организации</button>
     </template>
@@ -170,6 +186,15 @@ const DAY = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' })
         </div>
         <button class="btn-primary h-12 w-full" :disabled="busy" @click="saveMember">Сохранить</button>
         <button type="button" class="btn-ghost h-12 w-full text-wine-700 dark:text-wine-300" :disabled="busy" @click="dropMember"><Icon name="trash" :size="18" />Убрать из организации</button>
+        <p v-if="err" class="text-sm text-wine-600 dark:text-wine-300">{{ err }}</p>
+      </div>
+    </BottomSheet>
+
+    <BottomSheet :open="dissolveForm.open" title="Распустить ИП" @close="dissolveForm.open = false">
+      <div class="space-y-3 p-4">
+        <p class="text-sm muted">Все участники станут обычными клиентами, заказы и переписка у них сохранятся, адреса останутся у владельца. Это действие нельзя отменить.</p>
+        <input v-model="dissolveForm.name" class="input" maxlength="200" :placeholder="`Введите название: ${org?.name}`" />
+        <button class="btn-primary h-12 w-full" :disabled="busy || !dissolveForm.name.trim()" @click="dissolve">Распустить</button>
         <p v-if="err" class="text-sm text-wine-600 dark:text-wine-300">{{ err }}</p>
       </div>
     </BottomSheet>

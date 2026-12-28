@@ -59,6 +59,27 @@ async function makeOrg() {
     c.value = await adminApi<CustomerFull>(`/admin/customers/${c.value.id}`)
   } catch (e) { alert((e as Error).message) }
 }
+/** Передать владение ИП другому участнику — в карточке любого человека этой ИП. */
+async function makeOwner(m: { id: number; name: string }) {
+  if (!c.value || !confirm(`Передать владение «${m.name}»?`)) return
+  busy.value = true; error.value = ''
+  try {
+    await adminApi(`/admin/customers/${c.value.id}/org/transfer`, { method: 'POST', body: { member_id: m.id } })
+    await load()
+  } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
+}
+/** Распустить ИП: участники становятся обычными клиентами, заказы и переписка остаются у них. */
+async function dissolveOrg() {
+  if (!c.value?.org) return
+  const name = prompt('Введите название организации, чтобы распустить её:', '')
+  if (!name) return
+  if (name.trim() !== c.value.org.name) { alert('Название не совпадает'); return }
+  busy.value = true; error.value = ''
+  try {
+    await adminApi(`/admin/customers/${c.value.id}/org`, { method: 'DELETE', body: { confirm_name: name.trim() } })
+    await load()
+  } catch (e) { error.value = (e as Error).message } finally { busy.value = false }
+}
 const error = ref('')
 const busy = ref(false)
 const editing = ref(false)
@@ -219,10 +240,14 @@ const vkUrl = (x: CustomerFull) => x.identities.vk ? `https://vk.com/id${x.ident
           <p class="mt-1 text-xs muted">{{ c.org.role === 'owner' ? 'Владелец организации' : c.org.all_points ? 'Отвечает за все адреса' : 'Отвечает за адреса: ' + (c.org.point_ids.map(orgPoint).join(', ') || 'не назначены') }}<template v-if="c.org.inn"> · ИНН {{ c.org.inn }}</template></p>
           <p class="mb-1 mt-3 text-xs font-semibold uppercase tracking-wide muted">Люди</p>
           <ul class="space-y-1 text-sm">
-            <li v-for="m in c.org.members" :key="m.id"><RouterLink :to="`/admin/customers/${m.customer_id}`" class="font-semibold hover:underline">{{ m.name }}</RouterLink>
-              <span class="text-xs muted"> · {{ m.role === 'owner' ? 'владелец' : m.all_points ? 'все адреса' : m.point_ids.map(orgPoint).join(', ') || 'без адресов' }}</span></li>
+            <li v-for="m in c.org.members" :key="m.id" class="flex items-center justify-between gap-2">
+              <span><RouterLink :to="`/admin/customers/${m.customer_id}`" class="font-semibold hover:underline">{{ m.name }}</RouterLink>
+              <span class="text-xs muted"> · {{ m.role === 'owner' ? 'владелец' : m.all_points ? 'все адреса' : m.point_ids.map(orgPoint).join(', ') || 'без адресов' }}</span></span>
+              <button v-if="m.role !== 'owner'" type="button" class="shrink-0 text-xs font-semibold text-wine-700 hover:underline dark:text-wine-200" :disabled="busy" @click="makeOwner(m)">Сделать владельцем</button>
+            </li>
           </ul>
           <p class="mt-2 text-[11px] muted">Людей приглашает и раздаёт им адреса владелец ИП в своём профиле. Скидка ИП — скидка владельца.</p>
+          <button type="button" class="btn-ghost mt-3 h-9 w-full text-sm text-wine-700 dark:text-wine-300" :disabled="busy" @click="dissolveOrg">Распустить ИП</button>
         </section>
         <section v-else class="card flex items-center gap-3 p-4">
           <p class="min-w-0 flex-1 text-xs muted">Несколько магазинов с разными людьми? Сделайте клиента владельцем ИП — он сам пригласит людей на адреса.</p>
