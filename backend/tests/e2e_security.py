@@ -1,5 +1,6 @@
 """Регрессия по аудиту безопасности: захват аккаунта через неподтверждённую почту, аккаунт сотрудника в CRM,
-адрес push-подписки.
+адрес push-подписки; аудит 27.12 — привязка к аккаунту сотрудника, вход по почте из CRM, адрес сайта, сессии
+после смены пароля, лимиты по email.
 
 Всё в процессе (ASGI), очередь задач подменена — письма никуда не уходят. Отдельный тестовый магазин, удаляется в конце.
 
@@ -146,6 +147,118 @@ async def main():
             sub = {"p256dh": "B" + "A" * 86, "auth": "A" * 22}
             res = await h.post("/push/subscribe", json={"endpoint": "https://192.168.1.1/admin", **sub}, headers=A(vic_tok))
             check(res.status_code == 422, "адрес внутренней сети отклонён")
+
+            print("5. Привязка (бот/VK/письмо) не сливает с аккаунтом сотрудника")
+            from fastapi import HTTPException
+
+            from app.auth.service import complete
+            async with SessionLocal() as db:
+                db.add(AuthIdentity(tenant_id=tid, customer_id=own_cid, provider="telegram", provider_uid="990001",
+                                    data={}, verified_at=func.now()))
+                await db.commit()
+            ph_id, _ = await customer(tid, "Фишер")
+            async with SessionLocal() as db:
+                t = await db.get(Tenant, tid)
+                try:
+                    await complete(db, t, "telegram", "990001", {"name": "Владелец"}, await db.get(Customer, ph_id), link=True)
+                    code = 200
+                except HTTPException as e:
+                    code = e.status_code
+                await db.rollback()
+            check(code == 409, "подтверждённый в боте Telegram владельца не объединяет его аккаунт с чужим")
+            async with SessionLocal() as db:
+                check(await db.get(Customer, own_cid) is not None and await db.get(Customer, ph_id) is not None,
+                      "оба аккаунта на месте")
+            # обычный клиент по-прежнему объединяется
+            tgc_id, _ = await customer(tid, "Клиент из бота")
+            async with SessionLocal() as db:
+                db.add(AuthIdentity(tenant_id=tid, customer_id=tgc_id, provider="telegram", provider_uid="990002",
+                                    data={}, verified_at=func.now()))
+                await db.commit()
+            web_id, _ = await customer(tid, "Тот же клиент на сайте")
+            async with SessionLocal() as db:
+                t = await db.get(Tenant, tid)
+                status, c = await complete(db, t, "telegram", "990002", {}, await db.get(Customer, web_id), link=True)
+                await db.commit()
+            check(status == "linked", "аккаунт обычного клиента из бота объединяется, как раньше")
+
+            print("6. Ссылка из письма не открывает аккаунт по почте, вписанной в CRM")
+            crm_id, crm_tok = await customer(tid, "Клиент с Telegram")
+            async with SessionLocal() as db:
+                c = await db.get(Customer, crm_id)
+                c.email = "manager-box@ex.ru"  # так её мог вписать менеджер в карточке
+                db.add(AuthIdentity(tenant_id=tid, customer_id=crm_id, provider="telegram", provider_uid="990003",
+                                    data={}, verified_at=func.now()))
+                await db.commit()
+            magic = await email_token(tid, "manager-box@ex.ru", "magic")
+            res = (await h.post("/auth/email/magic/consume", json={"token": magic})).json()
+            check(res.get("status") == "new", "вместо входа — выбор «создать / есть аккаунт»")
+            vk_id, _ = await customer(tid, "Клиент из VK")
+            async with SessionLocal() as db:
+                c = await db.get(Customer, vk_id)
+                c.email = "vkmail@ex.ru"
+                db.add(AuthIdentity(tenant_id=tid, customer_id=vk_id, provider="vk", provider_uid="vk-77",
+                                    data={"email": "vkmail@ex.ru"}, verified_at=func.now()))
+                await db.commit()
+            magic = await email_token(tid, "vkmail@ex.ru", "magic")
+            res = (await h.post("/auth/email/magic/consume", json={"token": magic})).json()
+            check(res.get("status") == "ok" and res["customer"]["id"] == vk_id, "почта, подтверждённая VK, входит в свой аккаунт")
+            crm2_id, _ = await customer(tid, "Заведён в CRM")
+            async with SessionLocal() as db:
+                (await db.get(Customer, crm2_id)).email = "fromcrm@ex.ru"
+                await db.commit()
+            magic = await email_token(tid, "fromcrm@ex.ru", "magic")
+            res = (await h.post("/auth/email/magic/consume", json={"token": magic})).json()
+            check(res.get("status") == "ok" and res["customer"]["id"] == crm2_id, "карточка из CRM без входов открывается по ссылке")
+
+            print("7. Адрес сайта — только владелец")
+            async with SessionLocal() as db:
+                t = await db.get(Tenant, tid)
+                t.settings = {**(t.settings or {}), "permissions": {"manager": {"company": True}}}
+                db.add(StaffUser(tenant_id=tid, email="mgr@sec", password_hash=hash_password(uuid.uuid4().hex),
+                                 role="manager", name="mgr", is_active=True))
+                await db.commit()
+            mgr = A(await staff_token(SLUG, "mgr@sec"))
+            check((await h.get("/admin/company", headers=mgr)).status_code == 200, "менеджер с правом «Компания» видит оформление")
+            check((await h.put("/admin/site", json={"domain": "evil.example.com"}, headers=mgr)).status_code == 403,
+                  "но домен и HTTPS не меняет")
+            check((await h.get("/admin/site", headers=own)).status_code == 200, "владелец видит адрес сайта")
+
+            print("8. Смена пароля закрывает другие сессии")
+            pw_id, s1 = await customer(tid, "Пароль", "pw@ex.ru", "old-pass-123")
+            s2 = new_token()
+            async with SessionLocal() as db:
+                db.add(Session(token_hash=token_hash(s2), tenant_id=tid, subject_type="customer", subject_id=pw_id,
+                               expires_at=expires_in(days=1)))
+                await db.commit()
+            r8 = await h.post("/me/password", json={"password": "new-pass-456", "current_password": "old-pass-123"}, headers=A(s1))
+            check(r8.status_code == 200, "пароль сменён")
+            check((await h.get("/me", headers=A(s1))).status_code == 200, "текущее устройство осталось в аккаунте")
+            check((await h.get("/me", headers=A(s2))).status_code == 401, "другое устройство вышло")
+            async with SessionLocal() as db:
+                db.add(StaffUser(tenant_id=tid, email="pw@sec", password_hash=hash_password("staff-old-pass-1"),
+                                 role="manager", name="pw", is_active=True))
+                await db.commit()
+            st1, st2 = await staff_token(SLUG, "pw@sec"), await staff_token(SLUG, "pw@sec")
+            r8 = await h.patch("/admin/auth/account", json={"current_password": "staff-old-pass-1",
+                                                           "new_password": "staff-new-pass-2"}, headers=A(st1))
+            check(r8.status_code == 200 and (await h.get("/admin/auth/me", headers=A(st1))).status_code == 200,
+                  "сотрудник сменил пароль и остался в админке")
+            check((await h.get("/admin/auth/me", headers=A(st2))).status_code == 401, "другая сессия сотрудника закрыта")
+
+            print("9. Перебор пароля с разных IP и засыпание письмами")
+            for i in range(20):
+                await h.post("/auth/email/login", json={"email": "pw@ex.ru", "password": f"wrong-{i}"},
+                             headers={"X-Real-IP": f"10.9.{i}.1"})
+            r9 = await h.post("/auth/email/login", json={"email": "pw@ex.ru", "password": "new-pass-456"},
+                              headers={"X-Real-IP": "10.9.99.1"})
+            check(r9.status_code == 429, "после 20 неверных паролей к почте — пауза даже с нового IP")
+            settings.smtp_host = settings.smtp_host or "smtp.e2e.invalid"  # письма уходят в подменённую очередь
+            from app.core import integrations
+            integrations.invalidate()
+            codes = [(await h.post("/auth/email/magic", json={"email": "target@ex.ru"},
+                                   headers={"X-Real-IP": f"10.8.{i}.1"})).status_code for i in range(6)]
+            check(codes[:5] == [200] * 5 and codes[5] == 429, f"на один адрес — не больше 5 писем в час ({codes})")
     finally:
         await teardown()
         settings.default_tenant = real_default
