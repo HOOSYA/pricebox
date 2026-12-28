@@ -328,6 +328,34 @@ async def main(path):
             await ns.notify_chat(db, m2id)
         to = sorted(p["chat_id"] for m, p in sent if m == "sendMessage")
         check(to == ["7001", "7002", "7003"], f"общий чат: всем людям ИП, кроме выключивших ({to})")
+
+        # Смена статуса по заказу Анны (адрес Мира) — автору, владельцу и «всем адресам»; Борису (Ленина) — нет
+        from app.models import OrderStatusHistory
+
+        sent.clear()
+        async with SessionLocal() as db:
+            db.add(OrderStatusHistory(order_id=oA["id"], from_status="new", to_status="accepted",
+                                      staff_user_id=mgr_row.id, source="admin"))
+            await db.commit()
+            await ns.notify_order(db, oA["id"], "status")
+        async with SessionLocal() as db:
+            await ns.notify_order(db, oA["id"], "status")  # повтор задачи
+        to = sorted(p["chat_id"] for m, p in sent if m == "sendMessage")
+        check(to == ["7001", "7002", "7004"], f"статус: автор, владелец, «все адреса»; Борису нет, без дублей ({to})")
+
+        # Претензия по заказу Анны — тем же получателям, Борису (другой адрес) — нет
+        sent.clear()
+        async with SessionLocal() as db:
+            m3 = OrderMessage(tenant_id=tid, customer_id=ids["a"], order_id=oA["id"], org_id=org["id"],
+                              author="customer", text="⚠️ Претензия: цветы", kind="claim")
+            db.add(m3)
+            await db.commit()
+            await ns.notify_order(db, oA["id"], f"claim:{m3.id}")
+        async with SessionLocal() as db:
+            await ns.notify_order(db, oA["id"], f"claim:{m3.id}")  # повтор задачи
+        to = sorted(p["chat_id"] for m, p in sent if m == "sendMessage")
+        check(to == ["7001", "7002", "7004"], f"претензия: автор, владелец, «все адреса»; Борису нет, без дублей ({to})")
+
         settings.telegram_bot_token = ""
         integrations.invalidate()
 

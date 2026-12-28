@@ -443,16 +443,26 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
                                    f"t{tenant.id}:order:{o.id}:{kind}", log_kind, o.id, text, order_buttons(o),
                                    (p_title, p_body), email=kind == "new", throttle=f"order:{o.id}")
         if kind == "new":
-            targets = await client_targets(db, o.customer_id, "orders")
             what = "Предзаказ" if o.kind == "preorder" else "Заказ"
-            msg = (f"Спасибо! {what} <b>№{o.number}</b> на {money(o.total)} отправлен менеджеру.\n"
-                   "Менеджер проверит наличие и свяжется с вами для подтверждения.")
-            retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:new", "order_client", o.id, msg,
-                                       {"inline_keyboard": [[{"text": "Мои заказы",
-                                                              "web_app": {"url": f"{settings.public_url.rstrip('/')}/orders/{o.id}"}}]]},
-                                       customer_id=o.customer_id,
-                                       push_text=(f"{what} №{o.number} отправлен", f"{money(o.total)}. Менеджер проверит наличие "
-                                                  "и свяжется с вами для подтверждения."))
+            author = (o.contact or {}).get("name") or "Клиент"
+            place = ", ".join(x for x in ((o.delivery or {}).get("title"), (o.delivery or {}).get("address")) if x)
+            kb = {"inline_keyboard": [[{"text": "Мои заказы",
+                                        "web_app": {"url": f"{settings.public_url.rstrip('/')}/orders/{o.id}"}}]]}
+            for cid in await client_audience(db, o):
+                key = f"t{tenant.id}:order:{o.id}:new" + ("" if cid == o.customer_id else f":c{cid}")
+                if cid == o.customer_id:
+                    msg = (f"Спасибо! {what} <b>№{o.number}</b> на {money(o.total)} отправлен менеджеру.\n"
+                           "Менеджер проверит наличие и свяжется с вами для подтверждения.")
+                    push_text = (f"{what} №{o.number} отправлен", f"{money(o.total)}. Менеджер проверит наличие "
+                                 "и свяжется с вами для подтверждения.")
+                else:  # ИП: владелец и «все адреса» — заказ оформил другой человек на адресе
+                    msg = (f"{esc(author)} оформил(а) {what.lower()} <b>№{o.number}</b>"
+                           + (f" на {esc(place)}" if place else "") + ".")
+                    push_text = (f"{author} оформил(а) {what.lower()} №{o.number}",
+                                 f"на {place}" if place else "")
+                targets = await client_targets(db, cid, "orders")
+                retry |= await send_client(db, tenant.id, targets, key, "order_client", o.id, msg, kb,
+                                           customer_id=cid, push_text=push_text)
         return retry
 
     if kind == "status":
@@ -479,25 +489,27 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
                 retry |= await _send(db, entry, text, markup, bot="staff", push_text=p_staff)
         retry |= await _staff_more(db, tenant, staff, o.manager_id, "order_status", managers,
                                    f"t{tenant.id}:order:{o.id}:status:{h.id}", "order_status", o.id, text, markup, p_staff)
-        # Клиенту — только значимые для него статусы
+        # Клиенту — только значимые для него статусы; в ИП — всем, кто видит адрес заказа
         relevant = h.source != "customer" and h.to_status in ("accepted", "assembled", "done", "cancelled", "awaiting")
-        targets = await client_targets(db, o.customer_id, "orders") if relevant else []
         if relevant:
-            if True:
-                kb = None
-                if h.to_status == "done" and not o.rating and modules.enabled(tenant, "feedback"):  # сразу просим оценку — одним нажатием в боте
-                    kb = {"inline_keyboard": [[{"text": "★" * n, "callback_data": f"c:rate:{o.id}:{n}"} for n in (1, 2, 3)],
-                                              [{"text": "★" * n, "callback_data": f"c:rate:{o.id}:{n}"} for n in (4, 5)]]}
-                mgr = await db.get(StaffUser, o.manager_id) if o.manager_id else None
-                ov = {"number": o.number, "total": esc(money(o.total)), "manager": esc((mgr.name or "").strip() if mgr else "")}
-                if kb:
-                    text_c = texts.render(tenant, "order.done_rate", **ov)
-                else:
-                    text_c = texts.render(tenant, f"order.{h.to_status}", **ov)
-                retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:status:{h.id}", "order_client",
-                                           o.id, text_c, kb or {"inline_keyboard": [[{"text": "Открыть заказ", "web_app": {
-                                               "url": f"{settings.public_url.rstrip('/')}/orders/{o.id}"}}]]},
-                                           customer_id=o.customer_id, push_text=status_push(o, h.to_status, bool(kb), mgr))
+            kb = None
+            if h.to_status == "done" and not o.rating and modules.enabled(tenant, "feedback"):  # сразу просим оценку — одним нажатием в боте
+                kb = {"inline_keyboard": [[{"text": "★" * n, "callback_data": f"c:rate:{o.id}:{n}"} for n in (1, 2, 3)],
+                                          [{"text": "★" * n, "callback_data": f"c:rate:{o.id}:{n}"} for n in (4, 5)]]}
+            mgr = await db.get(StaffUser, o.manager_id) if o.manager_id else None
+            ov = {"number": o.number, "total": esc(money(o.total)), "manager": esc((mgr.name or "").strip() if mgr else "")}
+            if kb:
+                text_c = texts.render(tenant, "order.done_rate", **ov)
+            else:
+                text_c = texts.render(tenant, f"order.{h.to_status}", **ov)
+            kb_c = kb or {"inline_keyboard": [[{"text": "Открыть заказ", "web_app": {
+                "url": f"{settings.public_url.rstrip('/')}/orders/{o.id}"}}]]}
+            push = status_push(o, h.to_status, bool(kb), mgr)
+            for cid in await client_audience(db, o):
+                key = f"t{tenant.id}:order:{o.id}:status:{h.id}" + ("" if cid == o.customer_id else f":c{cid}")
+                targets = await client_targets(db, cid, "orders")
+                retry |= await send_client(db, tenant.id, targets, key, "order_client", o.id, text_c, kb_c,
+                                           customer_id=cid, push_text=push)
         return retry
     return False
 
@@ -573,7 +585,8 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
                        (f"Претензия по заказу №{o.number}", f"{name_raw}: {msg_body(m)}"), email=True,
                        people=list(people.values()))
             await to_client(f"Претензия по заказу <b>№{o.number}</b> передана менеджеру. Ответ придёт в чат заказа.",
-                            push_text=(f"Претензия по заказу №{o.number} передана", "Ответ менеджера придёт в чат заказа."))
+                            push_text=(f"Претензия по заказу №{o.number} передана", "Ответ менеджера придёт в чат заказа."),
+                            audience=True)
         elif m.author == "customer":
             await send(order_recipients(tenant, staff, o.manager_id, "order_chat"),
                        f"💬 <b>Заказ №{o.number}</b> · {who}\n\n{body}", staff_kb, "chat",
@@ -589,7 +602,8 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
         if o.claim_status != "resolved":
             return False
         await to_client(f"Претензия по заказу <b>№{o.number}</b> рассмотрена. Подробности — в чате заказа.",
-                        push_text=(f"Претензия по заказу №{o.number} рассмотрена", "Ответ менеджера — в чате заказа."))
+                        push_text=(f"Претензия по заказу №{o.number} рассмотрена", "Ответ менеджера — в чате заказа."),
+                        audience=True)
         return retry
 
     if kind.startswith("wh:"):

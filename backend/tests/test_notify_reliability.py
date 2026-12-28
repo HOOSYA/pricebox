@@ -239,10 +239,38 @@ def test_client_notified_when_telegram_off(monkeypatch):
     monkeypatch.setattr(tg, "enabled", off)
     monkeypatch.setattr(ns, "client_targets", targets)
     monkeypatch.setattr(ns, "send_client", send_client)
-    o = SimpleNamespace(id=5, number=12, customer_id=7, contact={}, claim_status="resolved", items=[], manager_id=None)
+    o = SimpleNamespace(id=5, number=12, customer_id=7, contact={}, claim_status="resolved", items=[], manager_id=None,
+                        org_id=None, point_id=None)
     tenant = SimpleNamespace(id=1, settings={})
     asyncio.run(ns.notify_work(None, (o, tenant, [], None), "claimres:123"))
     assert got and got[0][0] == "t1:order:5:claimres:123" and "рассмотрена" in got[0][1][0]
+
+
+def test_claim_resolved_goes_to_order_audience(monkeypatch):
+    """ИП: «претензия рассмотрена» — не только автору, но и владельцу/«всем адресам», у каждого свой ключ."""
+    from types import SimpleNamespace
+
+    got = []
+
+    async def targets(db, cid, event):
+        return [{"bot": "client", "id": str(cid), "prov": "telegram", "key": "client"}]
+
+    async def send_client(db, tenant_id, targets, key, kind, ref_id, text, markup, customer_id=None, push_text=None,
+                          event="orders"):
+        got.append((key, customer_id))
+        return False
+
+    async def audience(db, o):
+        return [o.customer_id, 99]  # автор + владелец/«все адреса» (client_audience уже без дублей)
+
+    monkeypatch.setattr(ns, "client_targets", targets)
+    monkeypatch.setattr(ns, "send_client", send_client)
+    monkeypatch.setattr(ns, "client_audience", audience)
+    o = SimpleNamespace(id=5, number=12, customer_id=7, contact={}, claim_status="resolved", items=[], manager_id=None,
+                        org_id=1, point_id=2)
+    tenant = SimpleNamespace(id=1, settings={})
+    asyncio.run(ns.notify_work(None, (o, tenant, [], None), "claimres:123"))
+    assert sorted(got) == [("t1:order:5:claimres:123", 7), ("t1:order:5:claimres:123:c99", 99)]
 
 
 def test_login_prompt_shows_device(monkeypatch):
