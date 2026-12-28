@@ -51,6 +51,7 @@ async def mark_item(oid: int, iid: int, body: MarkIn, request: Request, db: DB, 
 
 class WhMarkIn(BaseModel):
     action: str = Field(pattern="^(publish|dismiss)$")
+    reduce: bool = False  # для «взял меньше»: уменьшить количество до wh_qty (иначе — как раньше: «не приехал» с полным количеством)
 
 
 @router.post("/orders/{oid}/items/{iid}/wh-mark")
@@ -65,8 +66,12 @@ async def confirm_wh_mark(oid: int, iid: int, body: WhMarkIn, request: Request, 
         note = it.wh_note or ""
         if it.wh_mark == "short":
             note = f"в наличии {it.wh_qty or 0} из {it.qty} уп." + (f" — {note}" if note else "")
+            if body.reduce:
+                # «уменьшить до N»: сумма пересчитается ниже в items.mark (0 — как «не приехал», позиция выпадает из суммы)
+                it.qty = it.wh_qty or 0
         items.mark(db, o, it, status, note or None, staff, tenant)
-        await audit(db, tenant.id, staff.id, "order.wh_mark_publish", "order", o.id, {"item": iid, "mark": it.wh_mark}, request)
+        await audit(db, tenant.id, staff.id, "order.wh_mark_publish", "order", o.id,
+                    {"item": iid, "mark": it.wh_mark, "reduce": body.reduce}, request)
         it.wh_mark, it.wh_note, it.wh_qty = None, None, None
         await _after(db, o, "items", f"item:{iid}:{status}:{int(service.utcnow().timestamp())}")
     else:

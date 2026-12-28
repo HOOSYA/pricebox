@@ -3,7 +3,7 @@ import BackButton from '@/components/BackButton.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { adminApi, can, canManage, staffMe, type AdminOrder, type StaffMe } from '@/api/admin'
 import { useRouter } from 'vue-router'
-import { api } from '@/api/client'
+import { api, ApiError } from '@/api/client'
 import { ITEM_STATUS, ORDER_STATUS, type OrderItem, type OrderStatus, type Product } from '@/api/types'
 import { dateTime, dayMonth, money, packPrice, itemIcon } from '@/api/format'
 import Icon from '@/components/Icon.vue'
@@ -112,17 +112,34 @@ const MAIN_FLOW: OrderStatus[] = ['accepted', 'processing', 'awaiting', 'assembl
 const nextActions = computed(() => (o.value?.allowed ?? []).filter((s) => s !== 'cancelled').sort((a, b) => MAIN_FLOW.indexOf(a) - MAIN_FLOW.indexOf(b)))
 async function setStatus(s: OrderStatus) {
   if (s === 'cancelled' && !confirm('Отменить заказ?')) return
-  const ok = await run(() => adminApi(`/admin/orders/${props.id}/status`, { method: 'POST', retry: true, body: { status: s, comment: statusComment.value.trim() || null } }), `Статус: ${ORDER_STATUS[s].label}`)
-  if (ok) statusComment.value = ''
+  let force = false
+  for (;;) {
+    busy.value = true; error.value = ''
+    try {
+      const r = await adminApi<AdminOrder>(`/admin/orders/${props.id}/status`, { method: 'POST', retry: true, body: { status: s, comment: statusComment.value.trim() || null, force } })
+      o.value = r
+      flash.value = `Статус: ${ORDER_STATUS[s].label}`
+      statusComment.value = ''
+      return
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.data?.code === 'order_busy') {
+        busy.value = false
+        if (confirm(`${e.message}\n\nВсё равно перевести?`)) { force = true; continue }
+        return
+      }
+      error.value = (e as Error).message
+      return
+    } finally { busy.value = false }
+  }
 }
 
 // ---- Склад: сборку и отметки кладовщика видит только менеджер; клиент — после подтверждения
 const whMarks = computed(() => (o.value?.items ?? []).filter((it) => it.wh_mark).length)
 const whPicked = computed(() => (o.value?.items ?? []).filter((it) => it.status !== 'removed' && ((it.picked ?? 0) >= it.qty || it.wh_mark)).length)
 const whTotal = computed(() => (o.value?.items ?? []).filter((it) => it.status !== 'removed').length)
-async function whMark(it: OrderItem, action: 'publish' | 'dismiss') {
+async function whMark(it: OrderItem, action: 'publish' | 'dismiss', reduce = false) {
   if (action === 'publish' && !confirm(`Сообщить клиенту: «${it.title}» — ${(it.wh_mark_label || '').toLowerCase()}?`)) return
-  await run(() => adminApi(`/admin/orders/${props.id}/items/${it.id}/wh-mark`, { method: 'POST', body: { action } }),
+  await run(() => adminApi(`/admin/orders/${props.id}/items/${it.id}/wh-mark`, { method: 'POST', body: { action, reduce } }),
     action === 'publish' ? 'Клиент увидит отметку в заказе' : 'Отметка склада снята')
 }
 async function confirmAssembled() {
@@ -356,7 +373,11 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
                     <p class="font-semibold text-amber-900 dark:text-amber-100">Склад: {{ it.wh_mark_label }}<template v-if="it.wh_mark === 'short'"> — {{ it.wh_qty }} из {{ it.qty }} уп.</template><span class="font-normal"> · клиент пока не видит</span></p>
                     <p v-if="it.wh_note" class="text-amber-900/80 dark:text-amber-100/80">{{ it.wh_note }}</p>
                     <div class="mt-1.5 flex flex-wrap gap-1.5">
-                      <button class="rounded-lg bg-amber-600 px-2.5 py-1.5 font-semibold text-white" :disabled="busy" @click="whMark(it, 'publish')">Сообщить клиенту</button>
+                      <template v-if="it.wh_mark === 'short'">
+                        <button class="rounded-lg bg-amber-600 px-2.5 py-1.5 font-semibold text-white" :disabled="busy" @click="whMark(it, 'publish', true)">Уменьшить до {{ it.wh_qty }} уп.</button>
+                        <button class="rounded-lg bg-white px-2.5 py-1.5 font-semibold text-amber-900 dark:bg-night-card dark:text-amber-100" :disabled="busy" @click="whMark(it, 'publish', false)">Оставить количество</button>
+                      </template>
+                      <button v-else class="rounded-lg bg-amber-600 px-2.5 py-1.5 font-semibold text-white" :disabled="busy" @click="whMark(it, 'publish')">Сообщить клиенту</button>
                       <button class="rounded-lg bg-white px-2.5 py-1.5 font-semibold text-amber-900 dark:bg-night-card dark:text-amber-100" :disabled="busy" @click="whMark(it, 'dismiss')">Не проблема</button>
                     </div>
                   </div>
