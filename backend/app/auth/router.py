@@ -58,15 +58,22 @@ async def _out(db, customer: Customer) -> dict:
     return out
 
 
-async def _finish(db: DB, request: Request, tenant, customer: Customer) -> dict:
+async def _finish(db: DB, request: Request, tenant, customer: Customer, alert: bool = False) -> dict:
+    """Сессия этому устройству. alert — вход с нового для аккаунта устройства сообщается владельцу (бот или письмо,
+    app.auth.bot_guard.notify_login); не нужен там, где человек сам доказал владение мессенджером (Mini App)."""
     token = await issue_session(db, request, tenant, "customer", customer.id)
     await db.commit()
-    await bot_guard.remember("c", customer.id, request.headers.get("x-device"))  # знакомое устройство (app.auth.bot_guard)
+    new = await bot_guard.remember("c", customer.id, request.headers.get("x-device"))  # знакомое устройство
+    if new and alert:
+        try:
+            await bot_guard.notify_login(db, tenant, customer, request)
+        except Exception as e:  # noqa: BLE001 — уведомление не должно ломать вход
+            log.info("уведомление о входе: %s", type(e).__name__)
     return {"status": "ok", "token": token, "customer": await _out(db, customer)}
 
 
 async def _result(db: DB, request: Request, tenant, provider: str, uid: str, profile: dict,
-                  current: Customer | None, link: bool, verified: bool = True) -> dict:
+                  current: Customer | None, link: bool, verified: bool = True, alert: bool = False) -> dict:
     status, res = await complete(db, tenant, provider, uid, profile, current, link, verified)
     if status == "new":
         await db.commit()
@@ -74,7 +81,7 @@ async def _result(db: DB, request: Request, tenant, provider: str, uid: str, pro
     if status == "linked":
         await db.commit()
         return {"status": "linked", "customer": await _out(db, res)}
-    return await _finish(db, request, tenant, res)
+    return await _finish(db, request, tenant, res, alert)
 
 
 @router.get("/providers")
@@ -164,7 +171,7 @@ async def telegram_widget(body: dict, request: Request, db: DB, tenant: CurrentT
     except TelegramAuthError as e:
         raise HTTPException(401, f"Telegram: {e}")
     return await _result(db, request, tenant, "telegram", str(data["id"]), _tg_profile(data), current,
-                         bool(body.get("link")))
+                         bool(body.get("link")), alert=True)
 
 
 # ---------- Вход через бота (Telegram и MAX) ----------
@@ -182,14 +189,7 @@ class BotStartIn(BaseModel):
     init_data: str | None = Field(default=None, max_length=8192)
 
 
-def device_of(ua: str) -> str:
-    """«Chrome, Windows» — по User-Agent: бот показывает, с какого устройства начат вход (защита от подсунутой ссылки)."""
-    ua = ua or ""
-    browser = next((n for k, n in (("YaBrowser", "Яндекс Браузер"), ("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"),
-                                   ("Chrome/", "Chrome"), ("Safari/", "Safari")) if k in ua), "")
-    osn = next((n for k, n in (("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Windows", "Windows"),
-                               ("Mac OS X", "macOS"), ("Linux", "Linux")) if k in ua), "")
-    return ", ".join(x for x in (browser, osn) if x)
+device_of = bot_guard.device_of  # «Chrome, Windows» — по User-Agent
 
 
 @router.post("/bot/start", dependencies=[rate_limit("bot-login", 20, 300)])
@@ -363,19 +363,27 @@ def vk_redirect() -> str:
     return f"{settings.public_url.rstrip('/')}/api/auth/vk/callback"
 
 
+VK_STATE_TTL = 600
+
+
 @router.get("/vk/start", dependencies=[rate_limit("vk", 30, 60)])
-async def vk_start(tenant: CurrentTenant, current: OptCustomer, link: bool = False, next: str = "/"):
+async def vk_start(request: Request, tenant: CurrentTenant, current: OptCustomer, link: bool = False, next: str = "/"):
+    """state одноразовый (10 минут) и привязан к браузеру, начавшему вход (метка X-Device): обратный вызов VK,
+    подсунутый в чужой браузер, там не войдёт (login CSRF) и не привяжет чужой VK."""
     cfg = await integrations.get()
     require_configured(cfg.vk, "VK ID")
     if link and not current:
         raise HTTPException(401, "Войдите в аккаунт, чтобы привязать VK")
+    dh = bot_guard.dev_hash(request.headers.get("x-device"))
+    if not dh:
+        raise HTTPException(400, "Браузер не сохраняет данные сайта — разрешите их или войдите другим способом")
     verifier = secrets.token_urlsafe(64)[:96]
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     state = secrets.token_urlsafe(32)
     await get_redis().set(f"vk:state:{state}", json.dumps({
-        "v": verifier, "t": tenant.id, "link": current.id if link and current else None,
+        "v": verifier, "t": tenant.id, "link": current.id if link and current else None, "dh": dh,
         "next": next if next.startswith("/") and not next.startswith(("//", "/\\")) and "\\" not in next else "/",
-    }), ex=600)
+    }), ex=VK_STATE_TTL)
     scope = " ".join(["vkid.personal_info"] + [s for s in ("email", "phone") if cfg.auth_on(f"vk_{s}")])
     params = {"response_type": "code", "client_id": cfg.vk_client_id, "redirect_uri": vk_redirect(), "state": state,
               "code_challenge": challenge, "code_challenge_method": "S256", "scope": scope}
@@ -418,7 +426,7 @@ async def vk_callback(request: Request, code: str = "", state: str = "", device_
         return fail("VK: не удалось получить профиль")
     profile = {"name": " ".join(x for x in (u.get("first_name"), u.get("last_name")) if x),
                "email": u.get("email"), "phone": u.get("phone"), "avatar": u.get("avatar")}
-    c = await _done({"t": st["t"], "p": "vk", "u": uid, "pr": profile, "link": st.get("link")})
+    c = await _done({"t": st["t"], "p": "vk", "u": uid, "pr": profile, "link": st.get("link"), "dh": st.get("dh")})
     return RedirectResponse(f"{base}/auth/done?{urlencode({'c': c, 'next': st.get('next') or '/'})}", 302)
 
 
@@ -432,9 +440,15 @@ async def auth_done(body: DoneIn, request: Request, db: DB, tenant: CurrentTenan
     d = json.loads(raw) if raw else None
     if not d or d["t"] != tenant.id:
         raise HTTPException(400, "Ссылка входа устарела — попробуйте ещё раз")
+    if not bot_guard.same_origin(d, request):
+        # Вход начат в другом браузере: подсунутая ссылка возврата из VK (вход в чужой аккаунт / привязка чужого VK)
+        await audit(db, tenant.id, None, "auth.vk_other_browser", "auth", None, {"link": d.get("link")}, request)
+        await db.commit()
+        raise HTTPException(403, {"code": "other_browser", "message": "Вход через VK начат в другом браузере. "
+                                  "Если входите вы — начните вход заново на этой странице."})
     if d.get("link") and (not current or current.id != d["link"]):
         raise HTTPException(403, "Привязка начата из другого аккаунта")
-    return await _result(db, request, tenant, d["p"], d["u"], d["pr"], current, bool(d.get("link")))
+    return await _result(db, request, tenant, d["p"], d["u"], d["pr"], current, bool(d.get("link")), alert=True)
 
 
 # ---------- MAX: мини-приложение ----------
@@ -481,17 +495,33 @@ class EmailIn(BaseModel):
     email: EmailStr
 
 
-async def _email_token(db: DB, tenant, email: str, purpose: str, hours: float, customer_id: int | None = None) -> str:
+async def _email_token(db: DB, tenant, email: str, purpose: str, hours: float, customer_id: int | None = None,
+                       request: Request | None = None, extra: dict | None = None) -> str:
+    """Одноразовая ссылка из письма. request — запомнить, откуда её запросили (браузер, устройство, время):
+    по этому сайт отличает «открыл там же, где запросил» от «открыл на другом устройстве» (app.auth.bot_guard)."""
     token = new_token()
     db.add(EmailToken(tenant_id=tenant.id, email=email, purpose=purpose, token_hash=token_hash(token),
                       expires_at=expires_in(hours=hours), customer_id=customer_id))
+    if request is not None:
+        await get_redis().set(f"auth:mreq:{token_hash(token)}", json.dumps({**bot_guard.origin(request), **(extra or {})}),
+                              ex=int(hours * 3600))
     return token
 
 
-async def _consume(db: DB, tenant, token: str, purpose: str) -> EmailToken:
+async def _origin_of(token: str) -> dict | None:
+    raw = await get_redis().get(f"auth:mreq:{token_hash(token)}") if token else None
+    return json.loads(raw) if raw else None
+
+
+async def _peek(db: DB, tenant, token: str, purpose: str) -> EmailToken:
     t = (await db.execute(select(EmailToken).where(EmailToken.token_hash == token_hash(token)))).scalar_one_or_none()
     if not t or t.tenant_id != tenant.id or t.purpose != purpose or t.used_at or t.expires_at < utcnow():
         raise HTTPException(400, "Ссылка недействительна или устарела")
+    return t
+
+
+async def _consume(db: DB, tenant, token: str, purpose: str) -> EmailToken:
+    t = await _peek(db, tenant, token, purpose)
     t.used_at = utcnow()
     return t
 
@@ -537,7 +567,7 @@ async def email_register(body: RegisterIn, request: Request, db: DB, tenant: Cur
                         secret_hash=hash_password(body.password), data={}))
     await db.flush()
     ident = await _email_ident(db, tenant, email)
-    verify_token = await _email_token(db, tenant, email, "verify", 72) if cfg.email and (
+    verify_token = await _email_token(db, tenant, email, "verify", 72, request=request) if cfg.email and (
         must_verify or settings.email_verification) else None
     if must_verify:
         await db.commit()
@@ -558,14 +588,14 @@ async def _send_verify(email: str, token: str, tenant) -> None:
 
 
 @router.post("/email/resend", dependencies=[rate_limit("email", 10, 600)])
-async def email_resend(body: EmailIn, db: DB, tenant: CurrentTenant):
+async def email_resend(body: EmailIn, request: Request, db: DB, tenant: CurrentTenant):
     """Повторное письмо подтверждения. Ответ всегда одинаковый — не раскрываем, есть ли такой email."""
     cfg = await integrations.get()
     email = body.email.lower()
     ident = await _email_ident(db, tenant, email)
     await _mail_quota(tenant, email)
     if cfg.email and ident and ident.secret_hash and not ident.verified_at:
-        token = await _email_token(db, tenant, email, "verify", 72)
+        token = await _email_token(db, tenant, email, "verify", 72, request=request)
         await db.commit()
         await _send_verify(email, token, tenant)
     return {"ok": True}
@@ -581,9 +611,48 @@ async def _mail_later(to: str, subject: str, text: str, html: str | None = None)
         log.exception("не удалось поставить письмо в очередь")
 
 
+class VerifyIn(BaseModel):
+    token: str = Field(max_length=200)
+    confirm: bool = False  # «Да, это я» — ссылку открыли не там, где регистрировались
+    deny: bool = False     # «Я не регистрировался» — регистрация чужой почты отменяется
+
+
+async def _cancel_registration(db: DB, tenant, email: str) -> None:
+    """Владелец почты не регистрировался: неподтверждённый вход по почте (с чужим паролем) удаляется,
+    пустой аккаунт — тоже, сеансы зарегистрировавшего закрываются."""
+    from app.auth.service import _orders_count
+
+    ident = await _email_ident(db, tenant, email)
+    if not ident or ident.verified_at:
+        return
+    c = await db.get(Customer, ident.customer_id)
+    await db.delete(ident)
+    await db.flush()
+    if not c:
+        return
+    await revoke_sessions(db, c.id)
+    if not await identities_of(db, c) and not await _orders_count(db, c.id):
+        await db.delete(c)
+    elif (c.email or "").lower() == email:
+        c.email = None
+
+
 @router.post("/email/verify")
-async def email_verify(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant):
-    t = await _consume(db, tenant, body.token, "verify")
+async def email_verify(body: VerifyIn, request: Request, db: DB, tenant: CurrentTenant):
+    """Подтверждение почты. Открыли не там, где регистрировались, — сначала вопрос «это вы регистрировались
+    с такого-то устройства?»: иначе чужую почту можно зарегистрировать со своим паролем и попросить владельца
+    «подтвердить» (аккаунт с его почтой и паролем злоумышленника)."""
+    t = await _peek(db, tenant, body.token, "verify")
+    o = await _origin_of(body.token)
+    if body.deny:
+        t.used_at = utcnow()
+        await _cancel_registration(db, tenant, t.email)
+        await audit(db, tenant.id, None, "auth.verify_denied", "auth", None, {"device": (o or {}).get("dev")}, request)
+        await db.commit()
+        return {"status": "denied"}
+    if o and not body.confirm and not bot_guard.same_origin(o, request):
+        return {"status": "confirm", "email": t.email, "device": o.get("dev") or "", "when": bot_guard.when(o.get("ts"))}
+    t.used_at = utcnow()
     ident = await _email_ident(db, tenant, t.email)
     if not ident:
         raise HTTPException(400, "Аккаунт не найден")
@@ -611,7 +680,7 @@ async def email_login(body: LoginIn, request: Request, db: DB, tenant: CurrentTe
                                   "message": "Подтвердите email: откройте ссылку из письма. Письма нет — отправим ещё раз."})
     customer = await db.get(Customer, ident.customer_id)
     customer.last_seen_at = utcnow()
-    return await _finish(db, request, tenant, customer)
+    return await _finish(db, request, tenant, customer, alert=True)
 
 
 async def _verify_required(tenant, ident: AuthIdentity) -> bool:
@@ -629,14 +698,14 @@ async def _verify_required(tenant, ident: AuthIdentity) -> bool:
 
 
 @router.post("/email/forgot", dependencies=[rate_limit("email", 10, 600)])
-async def email_forgot(body: EmailIn, db: DB, tenant: CurrentTenant):
+async def email_forgot(body: EmailIn, request: Request, db: DB, tenant: CurrentTenant):
     cfg = await integrations.get()
     if not cfg.email:
         raise HTTPException(503, "Восстановление пароля по почте пока недоступно — напишите менеджеру")
     email = body.email.lower()
     await _mail_quota(tenant, email)
     if await _email_ident(db, tenant, email):
-        token = await _email_token(db, tenant, email, "reset", 2)
+        token = await _email_token(db, tenant, email, "reset", 2, request=request)
         await db.commit()
         await _mail_later(email, *email_tpl.reset_password(tenant, f"{settings.public_url}/auth/email/reset?token={token}"))
     return {"ok": True}  # одинаковый ответ — не раскрываем, есть ли такой email
@@ -653,25 +722,127 @@ async def email_reset(body: ResetIn, request: Request, db: DB, tenant: CurrentTe
     customer = await db.get(Customer, ident.customer_id)
     await revoke_sessions(db, customer.id)  # новый пароль — выходим на всех устройствах (кроме этого входа)
     await clear_hits(f"login-fail:{tenant.id}:{t.email}")
-    return await _finish(db, request, tenant, customer)
+    return await _finish(db, request, tenant, customer, alert=True)
 
 
 # Вход по ссылке из письма — без пароля. Для нового адреса — тот же выбор «создать / у меня есть аккаунт».
 
 MAGIC_TTL_H = 0.5
+# Сессию по ссылке получает устройство, ГДЕ ССЫЛКУ ОТКРЫЛИ. Запросившее устройство (оно ждёт, опрашивая
+# /email/magic/poll) входит само, только если ссылку открыли в том же браузере (метка X-Device). Открыли на другом —
+# там предлагают «войти и на том устройстве»: нажать код сверки, который показан на запросившем экране (как в боте).
+# Злоумышленник, запросивший вход на чужую почту, без кода и согласия владельца не войдёт; аккаунт сотрудника —
+# только там, где открыли.
+
+
+def _mwait(rid: str) -> str:
+    return f"auth:mwait:{rid[:64]}"
 
 
 @router.post("/email/magic", dependencies=[rate_limit("email", 10, 600)])
-async def email_magic(body: EmailIn, db: DB, tenant: CurrentTenant):
+async def email_magic(body: EmailIn, request: Request, db: DB, tenant: CurrentTenant):
     cfg = await _email_on("email_magic")
     if not cfg.email:
         raise HTTPException(503, "Почта не настроена")
     email = body.email.lower()
     await _mail_quota(tenant, email)
-    token = await _email_token(db, tenant, email, "magic", MAGIC_TTL_H)
+    rid, pin, ttl = secrets.token_urlsafe(18), bot_guard.new_pin(), int(MAGIC_TTL_H * 3600)
+    token = await _email_token(db, tenant, email, "magic", MAGIC_TTL_H, request=request, extra={"rid": rid})
+    await get_redis().set(_mwait(rid), json.dumps({"t": tenant.id, "s": "wait", "pin": pin, **bot_guard.origin(request)}),
+                          ex=ttl)
     await db.commit()
     await _mail_later(email, *email_tpl.magic_link(tenant, f"{settings.public_url}/auth/email/magic?token={token}"))
-    return {"ok": True}
+    # rid — ожидание на этом устройстве, pin — код сверки на случай, если письмо откроют на другом
+    return {"ok": True, "rid": rid, "pin": pin, "expires_in": ttl}
+
+
+async def _magic_opened(db: DB, request: Request, o: dict | None, res: dict) -> dict:
+    """Ссылку открыли: сообщить ждущему устройству. Другое устройство и обычный аккаунт — открывшему предлагается
+    «войти и там» по коду сверки (res["other"])."""
+    from app.auth.staff_link import staff_for_customer
+
+    if not o or not o.get("rid"):
+        return res
+    r = get_redis()
+    raw = await r.get(_mwait(o["rid"]))
+    st = json.loads(raw) if raw else None
+    if not st or st.get("s") != "wait":
+        return res
+    if bot_guard.same_origin(o, request):
+        st["s"] = "here"  # тот же браузер: сессия уже в его хранилище, ждущая вкладка просто подхватит её
+    else:
+        st["s"] = "elsewhere"
+        cid = (res.get("customer") or {}).get("id") if res.get("status") == "ok" else None
+        c = await db.get(Customer, cid) if cid else None
+        if c and not await staff_for_customer(db, c, link=False):
+            st["cid"] = c.id
+            res = {**res, "other": {"k": o["rid"], "device": st.get("dev") or "", "when": bot_guard.when(st.get("ts")),
+                                    "choices": bot_guard.pin_choices(int(st["pin"]))}}
+    await r.set(_mwait(o["rid"]), json.dumps(st), xx=True, keepttl=True)
+    return res
+
+
+@router.get("/email/magic/poll", dependencies=[rate_limit("magic-poll", 90, 60)])
+async def email_magic_poll(rid: str, request: Request, db: DB, tenant: CurrentTenant):
+    """Запросившее устройство ждёт: wait — письмо не открыто; here — открыли в этом же браузере (сессия уже здесь);
+    elsewhere — открыли на другом устройстве (там можно разрешить вход и сюда); ok — разрешили (сессия);
+    cancelled — отказались или нажали не тот код; expired."""
+    r = get_redis()
+    raw = await r.get(_mwait(rid))
+    st = json.loads(raw) if raw else None
+    if not st or st.get("t") != tenant.id or not bot_guard.same_origin(st, request):
+        return {"status": "expired"}
+    s = st.get("s")
+    if s in ("wait", "elsewhere"):
+        return {"status": s}
+    if not await r.delete(_mwait(rid)):  # два опроса — входит один
+        return {"status": "wait"}
+    if s == "here":
+        return {"status": "here"}
+    if s != "ok":
+        return {"status": "cancelled", "reason": st.get("why") or "no"}
+    c = await db.get(Customer, int(st.get("cid") or 0))
+    if not c or c.tenant_id != tenant.id:
+        return {"status": "expired"}
+    await audit(db, tenant.id, None, "auth.magic_second_device", "customer", c.id, {"device": st.get("dev")}, request)
+    return await _finish(db, request, tenant, c, alert=True)
+
+
+class MagicApproveIn(BaseModel):
+    k: str = Field(max_length=64)
+    pin: int | None = None
+    no: bool = False
+
+
+@router.post("/email/magic/approve", dependencies=[rate_limit("magic-approve", 20, 600)])
+async def email_magic_approve(body: MagicApproveIn, request: Request, db: DB, tenant: CurrentTenant,
+                              customer: CurrentCustomer):
+    """На устройстве, где открыли ссылку: «войти и на том устройстве» (верный код сверки) или «не нужно»."""
+    r = get_redis()
+    key = _mwait(body.k)
+    if not await r.set(f"{key}:lock", 1, nx=True, ex=10):
+        raise HTTPException(409, "Подождите…")
+    try:
+        raw = await r.get(key)
+        st = json.loads(raw) if raw else None
+        if not st or st.get("t") != tenant.id or st.get("s") != "elsewhere" or st.get("cid") != customer.id:
+            raise HTTPException(410, "Запрос входа устарел — на том устройстве можно запросить ссылку заново")
+        if body.no:
+            st.update({"s": "no", "why": "no"})
+            await r.set(key, json.dumps(st), xx=True, keepttl=True)
+            return {"ok": True, "status": "declined"}
+        if not bot_guard.pin_ok(st, body.pin):
+            st.update({"s": "no", "why": "pin"})
+            await r.set(key, json.dumps(st), xx=True, keepttl=True)
+            await audit(db, tenant.id, None, "auth.magic_bad_pin", "customer", customer.id, {"device": st.get("dev")}, request)
+            await db.commit()
+            raise HTTPException(400, "Код не совпал — вход на том устройстве отменён. Если входили вы, запросите ссылку "
+                                     "там заново и нажмите код, который показан на его экране.")
+        st["s"] = "ok"
+        await r.set(key, json.dumps(st), xx=True, keepttl=True)
+        return {"ok": True, "status": "approved"}
+    finally:
+        await r.delete(f"{key}:lock")
 
 
 async def customer_by_email(db, tenant, email: str) -> Customer | None:
@@ -706,23 +877,26 @@ async def login_customer_by_email(db, tenant, email: str) -> Customer | None:
 
 @router.post("/email/magic/consume")
 async def email_magic_consume(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant, current: OptCustomer):
+    """Вход по ссылке — на ЭТОМ устройстве (где открыли). Ждущее запросившее устройство — см. _magic_opened."""
     t = await _consume(db, tenant, body.token, "magic")
+    o = await _origin_of(body.token)
     email = t.email
     ident = await _email_ident(db, tenant, email)
     if ident:
         await claim_email(db, ident)
-        return await _finish(db, request, tenant, await db.get(Customer, ident.customer_id))
-    c = await login_customer_by_email(db, tenant, email)  # владение почтой доказано — привязываем к её аккаунту
-    if c:
+        res = await _finish(db, request, tenant, await db.get(Customer, ident.customer_id), alert=True)
+    elif c := await login_customer_by_email(db, tenant, email):  # владение почтой доказано — привязываем к её аккаунту
         c = await attach(db, tenant, c, "email", email, {"email": email})
-        return await _finish(db, request, tenant, c)
-    return await _result(db, request, tenant, "email", email, {"email": email}, current, False)
+        res = await _finish(db, request, tenant, c, alert=True)
+    else:
+        res = await _result(db, request, tenant, "email", email, {"email": email}, current, False, alert=True)
+    return await _magic_opened(db, request, o, res)
 
 
 # Привязка почты к аккаунту из профиля: письмо со ссылкой, по клику почта становится способом входа
 
 @me_router.post("/email", dependencies=[rate_limit("email", 10, 600)])
-async def bind_email_start(body: EmailIn, db: DB, tenant: CurrentTenant, customer: CurrentCustomer):
+async def bind_email_start(body: EmailIn, request: Request, db: DB, tenant: CurrentTenant, customer: CurrentCustomer):
     cfg = await integrations.get()
     if not cfg.email:
         raise HTTPException(503, "Почта не настроена — привязать адрес пока нельзя")
@@ -731,20 +905,51 @@ async def bind_email_start(body: EmailIn, db: DB, tenant: CurrentTenant, custome
     if ident and ident.customer_id == customer.id:
         raise HTTPException(409, "Эта почта уже привязана")
     await _mail_quota(tenant, email)
-    token = await _email_token(db, tenant, email, "bind", 24, customer.id)
+    token = await _email_token(db, tenant, email, "bind", 24, customer.id, request=request)
     await db.commit()
     await _mail_later(email, *email_tpl.bind_email(tenant, f"{settings.public_url}/auth/email/bind?token={token}"))
     return {"ok": True, "email": email}
 
 
 @router.post("/email/bind")
-async def bind_email_finish(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant):
-    t = await _consume(db, tenant, body.token, "bind")
+async def bind_email_finish(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant, current: OptCustomer):
+    """Привязка почты — только в браузере, где вошли в аккаунт, начавший привязку. Иначе подсунутое письмо
+    («подтвердите почту») привязало бы почту жертвы к чужому аккаунту (и объединило бы с её аккаунтом),
+    а жертва оказалась бы в чужом аккаунте. Ссылка при этом не сгорает: можно войти и открыть её снова."""
+    t = await _peek(db, tenant, body.token, "bind")
     c = await db.get(Customer, t.customer_id) if t.customer_id else None
     if not c:
         raise HTTPException(400, "Аккаунт не найден")
+    if not current or current.id != c.id:
+        o = await _origin_of(body.token) or {}
+        where = f" (запрос был с устройства: {o['dev']}, {bot_guard.when(o.get('ts'))})" if o.get("dev") else ""
+        raise HTTPException(409, {"code": "bind_elsewhere", "name": c.name or "",
+                                  "message": f"Откройте ссылку там, где вы вошли в аккаунт «{c.name or 'на сайте'}»{where}, "
+                                             "или войдите в этот аккаунт здесь и откройте ссылку ещё раз. "
+                                             "Если вы не привязывали почту — просто закройте страницу."})
+    t.used_at = utcnow()
     c = await attach(db, tenant, c, "email", t.email, {"email": t.email})
     return await _finish(db, request, tenant, c)
+
+
+class RevokeIn(BaseModel):
+    token: str = Field(max_length=100)
+
+
+@router.post("/revoke-all", dependencies=[rate_limit("revoke-all", 10, 600)])
+async def revoke_all_by_mail(body: RevokeIn, request: Request, db: DB, tenant: CurrentTenant):
+    """Кнопка «Это не я — завершить все сеансы» из письма о входе: закрывает сеансы аккаунта и связанного сотрудника."""
+    from app.auth.staff_link import staff_for_customer
+
+    d = await bot_guard.revoke_take(body.token)
+    c = await db.get(Customer, int(d.get("c") or 0)) if d and d.get("t") == tenant.id else None
+    if not c or c.tenant_id != tenant.id:
+        raise HTTPException(410, "Ссылка устарела или уже использована")
+    staff = await staff_for_customer(db, c, link=False)
+    n = await bot_guard.revoke_everything(db, c, staff)
+    await audit(db, tenant.id, staff.id if staff else None, "auth.revoke_all_mail", "customer", c.id, {"sessions": n}, request)
+    await db.commit()
+    return {"ok": True, "sessions": n}
 
 
 @router.post("/logout")

@@ -5,6 +5,13 @@ import { tg } from '@/composables/telegram'
 import { useCart, usePreCart } from '@/stores/cart'
 
 /** Новый способ входа, ожидающий выбора «создать аккаунт / у меня уже есть» (живёт 20 минут на сервере) */
+/** Ссылку из письма открыли на другом устройстве — оттуда можно разрешить вход и сюда, нажав код сверки */
+export interface OtherDevice { k: string; device: string; when: string; choices: number[] }
+/** Ожидание письма со ссылкой на этом устройстве (rid) и код сверки, который здесь показан */
+export interface MagicWait { rid: string; pin: number; exp: number }
+/** Подтверждение почты открыли не там, где регистрировались */
+export interface VerifyAsk { status: 'confirm'; email: string; device: string; when: string }
+
 export interface PendingTicket { ticket: string; provider: LoginProvider; provider_label: string; name: string; hint: string | null }
 
 const TICKET_KEY = 'auth_ticket'
@@ -185,11 +192,35 @@ export const useAuth = defineStore('auth', {
       if (r.token && r.customer) { await this.handle({ status: 'ok', token: r.token, customer: r.customer }); return true }
       return false
     },
-    async magic(email: string) {
-      await api('/auth/email/magic', { method: 'POST', body: { email } })
+    async magic(email: string): Promise<MagicWait | null> {
+      const r = await api<{ ok: boolean; rid?: string; pin?: number; expires_in?: number }>('/auth/email/magic', { method: 'POST', body: { email } })
+      return r.rid && r.pin ? { rid: r.rid, pin: r.pin, exp: Date.now() + (r.expires_in || 1800) * 1000 } : null
     },
-    async consumeMagic(token: string) {
-      return this.handle(await api<AuthResult>('/auth/email/magic/consume', { method: 'POST', body: { token } }))
+    /** Ждём, пока ссылку откроют: here — в этом же браузере (сессия уже в хранилище), ok — разрешили вход сюда
+     *  с другого устройства, elsewhere — открыли на другом устройстве и там пока не решили */
+    async magicPoll(rid: string): Promise<'wait' | 'elsewhere' | 'expired' | 'cancelled' | 'ok' | 'here'> {
+      const r = await api<AuthResult | { status: 'wait' | 'elsewhere' | 'expired' | 'cancelled' | 'here' }>('/auth/email/magic/poll', { query: { rid } })
+      if (r.status === 'here') {
+        if (!tokens.customer) return 'expired'
+        this.setCustomer(await api<Customer>('/me'))
+        return 'here'
+      }
+      if (r.status === 'ok') { await this.handle(r as AuthResult); return 'ok' }
+      return r.status as 'wait' | 'elsewhere' | 'expired' | 'cancelled'
+    },
+    /** На открывшем устройстве: разрешить вход на запросившем (верный код) или отказаться */
+    async magicApprove(k: string, pin: number | null) {
+      return api<{ ok: boolean; status: string }>('/auth/email/magic/approve', { method: 'POST', body: pin === null ? { k, no: true } : { k, pin } })
+    },
+    async consumeMagic(token: string): Promise<{ status: AuthResult['status']; other: OtherDevice | null }> {
+      const r = await api<AuthResult & { other?: OtherDevice }>('/auth/email/magic/consume', { method: 'POST', body: { token } })
+      return { status: await this.handle(r), other: r.other || null }
+    },
+    /** «Это не я — завершить все сеансы» из письма о входе */
+    async revokeAll(token: string) {
+      const r = await api<{ ok: boolean; sessions: number }>('/auth/revoke-all', { method: 'POST', body: { token } })
+      if (tokens.customer) { try { await api('/me') } catch { tokens.customer = null; tokens.staff = null; this.customer = null } }
+      return r.sessions
     },
     /** «Открыть прайс» из рассылки: личная ссылка, вход без пароля */
     async enterMail(token: string) {
@@ -201,8 +232,13 @@ export const useAuth = defineStore('auth', {
     async resendVerify(email: string) {
       await api('/auth/email/resend', { method: 'POST', body: { email } })
     },
-    async verifyEmail(token: string) {
-      return this.handle(await api<AuthResult>('/auth/email/verify', { method: 'POST', body: { token } }))
+    /** Подтверждение почты. Открыли не там, где регистрировались — сначала вопрос «это вы?» (VerifyAsk) */
+    async verifyEmail(token: string, answer?: 'confirm' | 'deny'): Promise<AuthResult['status'] | VerifyAsk | 'denied'> {
+      const r = await api<AuthResult | VerifyAsk | { status: 'denied' }>('/auth/email/verify', {
+        method: 'POST', body: { token, confirm: answer === 'confirm', deny: answer === 'deny' } })
+      if (r.status === 'confirm') return r as VerifyAsk
+      if (r.status === 'denied') return 'denied'
+      return this.handle(r as AuthResult)
     },
     async forgot(email: string) {
       await api('/auth/email/forgot', { method: 'POST', body: { email } })

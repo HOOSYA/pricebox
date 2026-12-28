@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // Все способы входа одним блоком: Telegram и MAX (через бота), VK ID, почта — ссылкой или паролем.
 // Используется на странице входа и на экране «У меня уже есть аккаунт» (exclude — уже выбранный способ).
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { isNativeApp } from '@/composables/native'
-import { useAuth } from '@/stores/auth'
+import { useAuth, type MagicWait } from '@/stores/auth'
 import { ApiError } from '@/api/client'
 import { isMiniApp } from '@/composables/telegram'
 import Icon from '@/components/Icon.vue'
@@ -22,6 +22,30 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const sent = ref('')
+// Ожидание ссылки на этом устройстве: открыли в этом же браузере — входим сами; на другом устройстве — там
+// можно разрешить вход и сюда, нажав код, показанный здесь (wait.pin)
+const wait = ref<MagicWait | null>(null)
+const waitState = ref<'wait' | 'elsewhere' | 'cancelled' | 'expired'>('wait')
+let waitTimer: ReturnType<typeof setTimeout> | null = null
+function stopWait() { if (waitTimer) clearTimeout(waitTimer); waitTimer = null }
+async function pollMagic() {
+  waitTimer = null
+  const w = wait.value
+  if (!w || !sent.value) return
+  if (Date.now() > w.exp) { waitState.value = 'expired'; return }
+  if (document.visibilityState === 'visible') {
+    try {
+      const st = await auth.magicPoll(w.rid)
+      if (wait.value !== w) return
+      if (st === 'ok' || st === 'here') { wait.value = null; finish('ok'); return }
+      if (st === 'cancelled' || st === 'expired') { waitState.value = st; return }
+      waitState.value = st
+    } catch { /* сеть моргнула — спросим ещё раз */ }
+  }
+  waitTimer = setTimeout(pollMagic, 2500)
+}
+function resetSent() { stopWait(); sent.value = ''; wait.value = null; waitState.value = 'wait' }
+onBeforeUnmount(stopWait)
 const tgBox = ref<HTMLElement | null>(null)
 
 const show = (k: string) => props.exclude !== k
@@ -40,7 +64,13 @@ const finish = (status: string) => emit('done', status)
 
 const submit = () => run(async () => {
   const { email, password, name } = form.value
-  if (mode.value === 'magic') { await auth.magic(email); sent.value = email.trim().toLowerCase(); return }
+  if (mode.value === 'magic') {
+    stopWait()
+    wait.value = await auth.magic(email); waitState.value = 'wait'
+    sent.value = email.trim().toLowerCase()
+    if (wait.value) waitTimer = setTimeout(pollMagic, 2500)
+    return
+  }
   if (mode.value === 'forgot') {
     await auth.forgot(email)
     notice.value = 'Если такая почта зарегистрирована, мы отправили ссылку для нового пароля.'
@@ -101,9 +131,18 @@ onMounted(async () => {
       <div v-if="sent" class="card p-5 text-center">
         <div class="mx-auto grid h-12 w-12 place-items-center rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"><Icon name="mail" :size="22" /></div>
         <p class="mt-3 font-semibold">Ссылка отправлена</p>
-        <p class="mt-1 text-sm muted">Откройте письмо на <b>{{ sent }}</b> и нажмите ссылку — вход выполнится сразу. Ссылка действует 30 минут.</p>
+        <p class="mt-1 text-sm muted">Откройте письмо на <b>{{ sent }}</b> и нажмите ссылку — вход выполнится там, где вы её откроете. Ссылка действует 30 минут.</p>
+        <template v-if="wait">
+          <p v-if="waitState === 'wait'" class="mt-3 text-sm">Откроете на этом устройстве — эта страница войдёт сама.<br>
+            На другом — там можно войти и сюда: нажмите код <b class="text-lg">{{ wait.pin }}</b>.</p>
+          <p v-else-if="waitState === 'elsewhere'" class="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/20 dark:text-amber-200">
+            Ссылку открыли на другом устройстве — там выполнен вход. Чтобы войти и здесь, нажмите там код <b class="text-lg">{{ wait.pin }}</b>.
+            Никому не называйте этот код.</p>
+          <p v-else-if="waitState === 'cancelled'" class="mt-3 text-sm text-wine-600 dark:text-wine-300">Вход на этом устройстве не разрешён. Запросите ссылку заново и откройте её здесь.</p>
+          <p v-else class="mt-3 text-sm muted">Время ожидания вышло — запросите ссылку заново.</p>
+        </template>
         <p class="mt-2 text-xs muted">Письма нет? Проверьте «Спам».</p>
-        <button class="btn-ghost mt-4 w-full" @click="sent = ''">Изменить почту</button>
+        <button class="btn-ghost mt-4 w-full" @click="resetSent">Изменить почту</button>
       </div>
 
       <div v-else class="card p-5">

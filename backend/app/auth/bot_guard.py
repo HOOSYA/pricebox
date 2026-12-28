@@ -13,6 +13,14 @@
    бот присылает кнопку-ссылку с одноразовым токеном, и вход происходит там, где её нажали, то есть у владельца
    Telegram. Знакомое устройство (здесь уже входили в этот аккаунт) и Mini App того же человека — обычный вход.
 5. Вход с нового устройства — сообщение в бот «Выполнен вход… Не вы? Завершить все сеансы».
+
+Тот же принцип для ссылок из писем и VK («подтвердил один — вошёл другой» недопустимо):
+— ссылка из письма даёт сессию устройству, где её ОТКРЫЛИ; запросившее устройство входит само, только если это
+  тот же браузер (метка X-Device), иначе — по коду сверки, который человек нажимает на открывшем устройстве
+  (для аккаунтов сотрудников — никогда), см. origin_* и app.auth.router (вход по ссылке);
+— VK: state входа привязан к браузеру, начавшему вход (метка X-Device), — чужой обратный вызов не войдёт;
+— вход с нового устройства любым способом — сообщение в бот или (если есть только почта) письмо, не чаще раза
+  в 10 минут, со ссылкой «Завершить все сеансы» (notify_login).
 """
 import asyncio
 import hashlib
@@ -20,6 +28,7 @@ import json
 import logging
 import re
 import secrets
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -93,6 +102,16 @@ def pin_keyboard(prefix: str, code: str, pin: int, notme: str) -> dict:
 
 # ---------------- Знакомые устройства ----------------
 
+def device_of(ua: str) -> str:
+    """«Chrome, Windows» — по User-Agent: где начат вход (показывается в боте, в письме и на странице входа)."""
+    ua = ua or ""
+    browser = next((n for k, n in (("YaBrowser", "Яндекс Браузер"), ("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"),
+                                   ("Chrome/", "Chrome"), ("Safari/", "Safari")) if k in ua), "")
+    osn = next((n for k, n in (("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Windows", "Windows"),
+                               ("Mac OS X", "macOS"), ("Linux", "Linux")) if k in ua), "")
+    return ", ".join(x for x in (browser, osn) if x)
+
+
 def device_ok(device: str | None) -> str | None:
     return device if device and _DEVICE.fullmatch(device) else None
 
@@ -103,6 +122,23 @@ def _dkey(kind: str, sid: int) -> str:
 
 def _dh(device: str) -> str:
     return hashlib.sha256(f"dev:{settings.secrets_key}:{device}".encode()).hexdigest()[:32]
+
+
+def dev_hash(device: str | None) -> str | None:
+    device = device_ok(device)
+    return _dh(device) if device else None
+
+
+def origin(request) -> dict:
+    """Откуда начато действие (запрос письма, вход VK): хэш метки браузера, устройство, время."""
+    return {"dh": dev_hash(request.headers.get("x-device")),
+            "dev": device_of(request.headers.get("user-agent") or ""), "ts": time.time()}
+
+
+def same_origin(o: dict | None, request) -> bool:
+    """Тот же браузер, что начал действие: совпала метка X-Device (без метки — не тот же)."""
+    dh = dev_hash(request.headers.get("x-device"))
+    return bool(o and o.get("dh") and dh and secrets.compare_digest(o["dh"], dh))
 
 
 async def is_known(kind: str, sid: int | None, device: str | None) -> bool:
@@ -245,3 +281,58 @@ async def revoke_everything(db: AsyncSession, customer: Customer | None, staff: 
         await revoke_all(db, obj.tenant_id, subj, obj.id)
         await forget("c" if subj == "customer" else "s", obj.id)
     return n
+
+
+# ---------------- Вход с нового устройства: бот или письмо ----------------
+
+ALERT_MAIL_GAP = 600  # письмо «Выполнен вход» — не чаще раза в 10 минут на аккаунт
+REVOKE_TTL = 7 * 86400  # ссылка «Завершить все сеансы» из письма
+FRESH_ACCOUNT = 900  # аккаунт моложе 15 минут (только что зарегистрирован) — без уведомления
+
+
+async def revoke_link(tenant_id: int, customer_id: int) -> str:
+    tok = secrets.token_urlsafe(24)
+    await get_redis().set(f"auth:revoke:{token_hash(tok)}", json.dumps({"t": tenant_id, "c": customer_id}), ex=REVOKE_TTL)
+    return site(f"/auth/done?revoke={tok}")
+
+
+async def revoke_take(tok: str) -> dict | None:
+    if not tok or len(tok) > 64:
+        return None
+    raw = await get_redis().getdel(f"auth:revoke:{token_hash(tok)}")
+    return json.loads(raw) if raw else None
+
+
+async def notify_login(db: AsyncSession, tenant, customer: Customer, request, what: str = "на сайт") -> str | None:
+    """Вход в аккаунт сайта с нового устройства (remember уже вернул True): сообщение во все подключённые
+    Telegram/MAX аккаунта с кнопкой «Завершить все сеансы»; если мессенджеров нет — письмо на подтверждённую почту
+    (не чаще раза в 10 минут). → "bot" | "mail" | None."""
+    from app.auth.service import identities_of
+
+    created = (await db.execute(select(Customer.created_at).where(Customer.id == customer.id))).scalar()
+    if created and (datetime.now(created.tzinfo) - created).total_seconds() < FRESH_ACCOUNT:
+        return None  # только что зарегистрировался — сообщать некому и не о чем
+    device = device_of(request.headers.get("user-agent") or "")
+    ids = await identities_of(db, customer)
+    sent = None
+    for i in ids:
+        if i.provider in ("telegram", "max") and i.provider_uid:
+            login_alert("max" if i.provider == "max" else "client", i.provider_uid, device, "c:outall", what)
+            sent = "bot"
+    if sent:
+        return sent
+    mail = next((i.provider_uid for i in ids if i.provider == "email" and i.verified_at), None)
+    if not mail or not await get_redis().set(f"auth:alert:mail:{customer.id}", 1, nx=True, ex=ALERT_MAIL_GAP):
+        return None
+    from app.core.queue import enqueue
+    from app.notify import email_tpl
+
+    url = await revoke_link(tenant.id, customer.id)
+    subject, text, html = email_tpl.new_login(tenant, device or "неизвестное устройство",
+                                              when(datetime.now(TZ).timestamp()), url)
+    try:
+        await enqueue("send_email", mail, subject, text, html)
+    except Exception:  # noqa: BLE001
+        log.info("письмо о входе не поставлено в очередь")
+        return None
+    return "mail"

@@ -293,7 +293,11 @@ async def main():
             print("8. Привязка почты из профиля, пароль, отвязка")
             tb = r7["token"]
             check((await h.post("/me/email", json={"email": "office@firm.ru"}, headers=A(tb))).status_code == 200, "письмо отправлено")
-            r8 = (await h.post("/auth/email/bind", json={"token": last_link("bind")})).json()
+            bind8 = last_link("bind")
+            r8x = await h.post("/auth/email/bind", json={"token": bind8})
+            check(r8x.status_code == 409 and r8x.json()["detail"]["code"] == "bind_elsewhere",
+                  "ссылку привязки открыли без входа в аккаунт — не привязываем, просим войти")
+            r8 = (await h.post("/auth/email/bind", json={"token": bind8}, headers=A(tb))).json()
             check(r8.get("status") == "ok" and r8["customer"]["id"] == cid_b, "почта привязана")
             ids = (await h.get("/me/identities", headers=A(tb))).json()["items"]
             office = next(i for i in ids if i["label"] == "office@firm.ru")
@@ -331,7 +335,8 @@ async def main():
             check(not pv["email_password"] and pv["vk"], "пароль выключен, VK включён")
             check((await h.post("/auth/email/login", json={"email": "new@ex.ru", "password": "newpass123"})).status_code == 403,
                   "вход по паролю закрыт")
-            vk = (await h.get("/auth/vk/start")).json()["url"]
+            check((await h.get("/auth/vk/start")).status_code == 400, "VK: без метки браузера вход не начинается")
+            vk = (await h.get("/auth/vk/start", headers={"X-Device": "e2e-accounts-vk-0001"})).json()["url"]
             check("id.vk.ru/authorize" in vk and "client_id=51234567" in vk and "code_challenge_method=S256" in vk, "VK ID: PKCE")
             await h.put("/admin/dev/auth", headers=D, json={"methods": {"email_password": True}})
 

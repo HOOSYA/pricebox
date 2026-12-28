@@ -1,6 +1,6 @@
 """Регрессия по аудиту безопасности: захват аккаунта через неподтверждённую почту, аккаунт сотрудника в CRM,
 адрес push-подписки; аудит 27.12 — привязка к аккаунту сотрудника, вход по почте из CRM, адрес сайта, сессии
-после смены пароля, лимиты по email.
+после смены пароля, лимиты по email; «подтвердил один — вошёл другой» для ссылок из писем и VK, уведомление о входе.
 
 Всё в процессе (ASGI), очередь задач подменена — письма никуда не уходят. Отдельный тестовый магазин, удаляется в конце.
 
@@ -32,8 +32,23 @@ def check(cond, msg):
     ok &= bool(cond)
 
 
+jobs: list = []
+
+
 async def fake_enqueue(fn, *args, **kw):
-    pass
+    jobs.append((fn, *args))
+
+
+def link_from(purpose_path: str) -> str:
+    """Токен из последнего письма со ссылкой …/<purpose_path>?<param>=<токен>."""
+    import re
+
+    for j in reversed(jobs):
+        if j[0] == "send_email":
+            m = re.search(re.escape(purpose_path) + r"\?\w+=([A-Za-z0-9_\-]+)", j[3])
+            if m:
+                return m.group(1)
+    raise AssertionError(f"нет письма {purpose_path}")
 
 
 async def teardown():
@@ -75,6 +90,138 @@ async def email_token(tid: int, email: str, purpose: str, customer_id: int | Non
     return tok
 
 
+async def phishing_steps(h, tid: int, A) -> None:
+    """«Подтвердил один — вошёл другой»: ссылки из писем, VK, рассылка; уведомление о входе."""
+    from app.auth import bot_guard
+
+    alerts: list = []
+    real_alert = bot_guard.login_alert
+    bot_guard.login_alert = lambda bot, chat, dev, cb, what="на сайт": alerts.append((bot, chat, cb))
+    DA, DB_, DC = ({"X-Device": f"e2e-sec-browser-{x}-0000", "X-Real-IP": f"10.7.{i}.1"} for i, x in enumerate("abc"))
+    try:
+        print("10. Вход по ссылке, открытой в другом браузере")
+        cid, _ = await customer(tid, "Мария", "maria@ex.ru")
+        async with SessionLocal() as db:
+            db.add(AuthIdentity(tenant_id=tid, customer_id=cid, provider="telegram", provider_uid="777000111", data={},
+                                verified_at=func.now()))
+            await db.execute(Customer.__table__.update().where(Customer.id == cid)
+                             .values(created_at=func.now() - func.make_interval(0, 0, 0, 1)))
+            await db.commit()
+        w = (await h.post("/auth/email/magic", json={"email": "maria@ex.ru"}, headers=DA)).json()
+        check(w.get("rid") and w.get("pin"), "запросившее устройство ждёт и видит код сверки")
+        tok = link_from("/auth/email/magic")
+        res = (await h.post("/auth/email/magic/consume", json={"token": tok}, headers=DB_)).json()
+        check(res.get("status") == "ok" and res["customer"]["id"] == cid, "вход выполнен там, где ссылку открыли")
+        other = res.get("other") or {}
+        check(other.get("k") and w["pin"] in other.get("choices", []), "открывшему предлагают «войти и там» по коду")
+        p1 = (await h.get("/auth/email/magic/poll", params={"rid": w["rid"]}, headers=DA)).json()
+        check(p1.get("status") == "elsewhere" and "token" not in p1, "запросившее устройство НЕ вошло само")
+        p2 = (await h.get("/auth/email/magic/poll", params={"rid": w["rid"]}, headers=DC)).json()
+        check(p2.get("status") == "expired", "чужой браузер не может ждать чужой вход")
+        check(any(a[1] == "777000111" and a[2] == "c:outall" for a in alerts), "вход с нового устройства — сообщение в бот")
+        wrong = next(n for n in other["choices"] if n != w["pin"])
+        r = await h.post("/auth/email/magic/approve", json={"k": other["k"], "pin": wrong}, headers={**DB_, **A(res["token"])})
+        check(r.status_code == 400, "не тот код — вход на том устройстве отменён")
+        p3 = (await h.get("/auth/email/magic/poll", params={"rid": w["rid"]}, headers=DA)).json()
+        check(p3.get("status") == "cancelled" and "token" not in p3, "ждущее устройство получило отказ, без сессии")
+
+        w = (await h.post("/auth/email/magic", json={"email": "maria@ex.ru"}, headers=DA)).json()
+        res = (await h.post("/auth/email/magic/consume", json={"token": link_from("/auth/email/magic")}, headers=DB_)).json()
+        r = await h.post("/auth/email/magic/approve", json={"k": res["other"]["k"], "pin": w["pin"]}, headers={**DB_, **A(res["token"])})
+        p4 = (await h.get("/auth/email/magic/poll", params={"rid": w["rid"]}, headers=DA)).json()
+        check(r.status_code == 200 and p4.get("status") == "ok" and p4["customer"]["id"] == cid,
+              "верный код на открывшем устройстве — вход и на запросившем")
+
+        w = (await h.post("/auth/email/magic", json={"email": "maria@ex.ru"}, headers=DA)).json()
+        res = (await h.post("/auth/email/magic/consume", json={"token": link_from("/auth/email/magic")}, headers=DA)).json()
+        p5 = (await h.get("/auth/email/magic/poll", params={"rid": w["rid"]}, headers=DA)).json()
+        check(res.get("status") == "ok" and not res.get("other") and p5.get("status") == "here",
+              "открыли в том же браузере — вход без лишних вопросов")
+
+        scid, _ = await customer(tid, "Сотрудник", "boss-mail@ex.ru")
+        async with SessionLocal() as db:
+            db.add(StaffUser(tenant_id=tid, email="boss-mail@sec", password_hash=hash_password(uuid.uuid4().hex),
+                             role="owner", name="boss", customer_id=scid, is_active=True))
+            await db.commit()
+        w = (await h.post("/auth/email/magic", json={"email": "boss-mail@ex.ru"}, headers=DA)).json()
+        res = (await h.post("/auth/email/magic/consume", json={"token": link_from("/auth/email/magic")}, headers=DB_)).json()
+        p6 = (await h.get("/auth/email/magic/poll", params={"rid": w["rid"]}, headers=DA)).json()
+        check(res.get("status") == "ok" and not res.get("other") and p6.get("status") == "elsewhere",
+              "аккаунт сотрудника — вход только там, где открыли ссылку")
+
+        print("11. Уведомление о входе письмом и «Завершить все сеансы»")
+        ocid, otok = await customer(tid, "Только почта", "only-mail@ex.ru", "only-pass-123")
+        async with SessionLocal() as db:
+            await db.execute(Customer.__table__.update().where(Customer.id == ocid)
+                             .values(created_at=func.now() - func.make_interval(0, 0, 0, 1)))
+            await db.commit()
+        await get_redis().delete(f"auth:alert:mail:{ocid}")
+        jobs.clear()
+        await h.post("/auth/email/login", json={"email": "only-mail@ex.ru", "password": "only-pass-123"}, headers=DA)
+        mails = [j for j in jobs if j[0] == "send_email" and j[1] == "only-mail@ex.ru"]
+        check(len(mails) == 1 and "Вход в аккаунт" in mails[0][2], "вход с нового устройства — письмо владельцу")
+        await h.post("/auth/email/login", json={"email": "only-mail@ex.ru", "password": "only-pass-123"}, headers=DC)
+        check(len([j for j in jobs if j[0] == "send_email" and j[1] == "only-mail@ex.ru"]) == 1,
+              "второе письмо о входе в течение 10 минут не отправляется")
+        jobs[:] = mails
+        rv = await h.post("/auth/revoke-all", json={"token": link_from("/auth/done")})
+        check(rv.status_code == 200 and rv.json()["sessions"] >= 2, "ссылка из письма завершила все сеансы")
+        check((await h.get("/me", headers=A(otok))).status_code == 401, "старая сессия закрыта")
+        check((await h.post("/auth/revoke-all", json={"token": link_from("/auth/done")})).status_code == 410,
+              "ссылка «Завершить все сеансы» одноразовая")
+
+        print("12. VK: возврат в чужом браузере")
+        cfg_vk = await h.get("/auth/vk/start", headers=DA)
+        if cfg_vk.status_code == 200:
+            check((await h.get("/auth/vk/start")).status_code == 400, "без метки браузера вход VK не начинается")
+        c = secrets_token()
+        await get_redis().set(f"auth:done:{c}", '{"t": %d, "p": "vk", "u": "vk-phish-1", "pr": {}, "link": null, "dh": "%s"}'
+                              % (tid, bot_guard.dev_hash(DA["X-Device"])), ex=60)
+        r = await h.post("/auth/done", json={"c": c}, headers=DB_)
+        check(r.status_code == 403 and r.json()["detail"]["code"] == "other_browser", "чужой браузер с подсунутой ссылкой VK не входит")
+        c = secrets_token()
+        await get_redis().set(f"auth:done:{c}", '{"t": %d, "p": "vk", "u": "vk-phish-1", "pr": {}, "link": null, "dh": "%s"}'
+                              % (tid, bot_guard.dev_hash(DA["X-Device"])), ex=60)
+        r = await h.post("/auth/done", json={"c": c}, headers=DA)
+        check(r.status_code == 200 and r.json()["status"] in ("new", "ok"), "браузер, начавший вход VK, — входит")
+
+        print("13. Подтверждение почты, открытое не там, где регистрировались")
+        real_ev = settings.email_verification
+        settings.email_verification = True
+        try:
+            jobs.clear()
+            reg = (await h.post("/auth/email/register", json={"email": "phish-reg@ex.ru", "password": "evil-pass-777"},
+                                headers=DA)).json()
+            vt = link_from("/auth/email/verify")
+            ask = (await h.post("/auth/email/verify", json={"token": vt}, headers=DB_)).json()
+            check(ask.get("status") == "confirm" and "token" not in ask, "другое устройство — вопрос «это вы регистрировались?»")
+            den = (await h.post("/auth/email/verify", json={"token": vt, "deny": True}, headers=DB_)).json()
+            check(den.get("status") == "denied", "«Это не я» — регистрация отменена")
+            check((await h.get("/me", headers=A(reg["token"]))).status_code == 401, "сессия зарегистрировавшего закрыта")
+            lg = await h.post("/auth/email/login", json={"email": "phish-reg@ex.ru", "password": "evil-pass-777"})
+            check(lg.status_code == 401, "чужой пароль к почте больше не работает")
+            jobs.clear()
+            await h.post("/auth/email/register", json={"email": "own-reg@ex.ru", "password": "own-pass-777"}, headers=DA)
+            vt = link_from("/auth/email/verify")
+            ok2 = (await h.post("/auth/email/verify", json={"token": vt, "confirm": True}, headers=DB_)).json()
+            check(ok2.get("status") == "ok" and ok2.get("token"), "«Да, это я» — почта подтверждена, вход на этом устройстве")
+        finally:
+            settings.email_verification = real_ev
+
+        print("14. Ссылка из рассылки не открывает аккаунт сотрудника")
+        mt = await email_token(tid, "boss-mail@ex.ru", "mail")
+        r = await h.post("/mail/enter", json={"token": mt}, headers=DB_)
+        check(r.status_code == 403, "аккаунт сотрудника по ссылке из рассылки не открывается")
+    finally:
+        bot_guard.login_alert = real_alert
+
+
+def secrets_token() -> str:
+    import secrets
+
+    return secrets.token_urlsafe(16)
+
+
 async def main():
     real_default = settings.default_tenant
     settings.default_tenant = SLUG
@@ -99,6 +246,9 @@ async def main():
             vic_id, vic_tok = await customer(tid, "Владелец почты")
             bind = await email_token(tid, "victim@ex.ru", "bind", vic_id)
             res = await h.post("/auth/email/bind", json={"token": bind})
+            check(res.status_code == 409 and res.json()["detail"]["code"] == "bind_elsewhere",
+                  "ссылку привязки открыли не в аккаунте, начавшем её, — не привязываем")
+            res = await h.post("/auth/email/bind", json={"token": bind}, headers=A(vic_tok))
             check(res.status_code == 200 and res.json()["customer"]["id"] == vic_id, "почта привязана к аккаунту владельца")
             async with SessionLocal() as db:
                 check(await db.get(Customer, evil_id) is not None, "аккаунты НЕ объединены")
@@ -259,6 +409,8 @@ async def main():
             codes = [(await h.post("/auth/email/magic", json={"email": "target@ex.ru"},
                                    headers={"X-Real-IP": f"10.8.{i}.1"})).status_code for i in range(6)]
             check(codes[:5] == [200] * 5 and codes[5] == 429, f"на один адрес — не больше 5 писем в час ({codes})")
+
+            await phishing_steps(h, tid, A)
     finally:
         await teardown()
         settings.default_tenant = real_default

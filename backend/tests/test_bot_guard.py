@@ -133,3 +133,20 @@ def test_link_needs_handoff_only_for_merge_or_staff(monkeypatch):
     assert asyncio.run(bot_guard.needs_handoff(db_with(7), st, "100")) is True  # объединение с чужим аккаунтом
     monkeypatch.setattr(bot_guard, "staff_of", staff)
     assert asyncio.run(bot_guard.needs_handoff(db_with(None), st, "100")) is True  # Telegram сотрудника
+
+
+class _Req:
+    def __init__(self, dev=None, ua=""):
+        self.headers = {k: v for k, v in (("x-device", dev), ("user-agent", ua)) if v}
+
+
+def test_same_origin_requires_same_browser_mark():
+    """Ссылки из писем и VK: «тот же браузер» — только при совпавшей метке X-Device; без метки — не тот же."""
+    a, b = "a" * 22, "b" * 22
+    o = bot_guard.origin(_Req(a, "Mozilla/5.0 (Windows NT 10.0) Chrome/120.0"))
+    assert o["dev"] == "Chrome, Windows" and o["dh"] and a not in json.dumps(o)  # метка хранится только хэшем
+    assert bot_guard.same_origin(o, _Req(a))
+    assert not bot_guard.same_origin(o, _Req(b)) and not bot_guard.same_origin(o, _Req())
+    assert not bot_guard.same_origin(bot_guard.origin(_Req()), _Req())  # запрос без метки никому не «свой»
+    assert not bot_guard.same_origin(None, _Req(a))
+    assert auth_router.device_of is bot_guard.device_of
