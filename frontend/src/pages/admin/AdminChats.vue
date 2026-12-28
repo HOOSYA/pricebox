@@ -170,7 +170,7 @@ const isCurrent = (c: Conv) => c.customer.id === cid.value || (!!c.org && c.org.
         </header>
         <OrgThreads v-if="org" v-model="thread" :org="org" can-toggle @toggle="toggleCommon" @open="(id) => (drawer = id)" />
         <ChatThread class="min-h-0 flex-1" staff :customer-id="cid" :client-name="detail?.customer?.name" :orders="activeOrders" :default-order="detail?.default_order ?? null"
-          :thread="org ? thread : undefined" :org-id="org?.id" :placeholder="org ? (thread ? 'Сообщение в ветку заказа' : 'Сообщение в общий чат ИП — увидят все адреса') : undefined"
+          :thread="org ? thread : undefined" :org-id="org?.id" :placeholder="org ? (thread ? 'Сообщение в ветку заказа' : 'В общий чат ИП (видят все адреса)') : undefined"
           @open-order="(id) => (drawer = id)" @read="loadList(); org && loadDetail()" />
       </section>
       <section v-else class="hidden place-items-center lg:grid">
