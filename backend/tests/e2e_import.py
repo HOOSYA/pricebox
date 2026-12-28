@@ -176,7 +176,39 @@ async def main(path):
             n = len((await db.execute(select(Product.id).where(Product.tenant_id == t.id))).all())
             check(n == 369, f"всего карточек 366 + 3 = 369 ({n}), дублей нет")
 
-        print("5. Изоляция арендаторов")
+        print("5. Статусы, CSV, позиции без цены")
+        pub = c.get("/admin/prices").json()["current_id"]
+        r = c.post(f"/admin/prices/{pub}/mapping",
+                   json={"column_map": {"x": {"header_row": 0, "map": {"name": 1, "price_stem": 2}}}})
+        check(r.status_code == 409, f"переразметка опубликованной версии запрещена ({r.status_code})")
+        check(c.post(f"/admin/prices/{pub}/discard").status_code == 409, "опубликованную версию нельзя отменить")
+        csv_text = ("Код;Номенклатура;Кол-во в уп.;Цена за шт.;Цена за уп.\n"
+                    "999100000;роза экуанрос NEW TEST 60;25;6;150\n"
+                    "777;пион нулевой тест;5;0;0\n"
+                    "778;ваза тестовая упаковка;;;1 500 руб.\n")
+        v = upload(c, "price.csv", csv_text.encode("cp1251"))
+        check(v["status"] == "review" and v["stats"]["total"] == 3, f"CSV в cp1251 разобран ({v['status']} {v['stats']})")
+        zero = c.get(f"/admin/prices/{v['id']}/rows", params={"q": "нулевой"}).json()["items"]
+        check(zero and zero[0]["decision"] == "skip" and zero[0]["errors"], "строка с нулевой ценой по умолчанию пропущена")
+        r = c.patch(f"/admin/prices/{v['id']}/rows/{zero[0]['id']}", json={"decision": "new"})
+        check(r.status_code == 422, f"строку без цены нельзя опубликовать ({r.status_code})")
+        r = c.post(f"/admin/prices/{v['id']}/publish")
+        check(r.status_code == 200, f"публикация CSV ({r.status_code} {r.text[:120]})")
+        vase = c.get("/catalog/products", params={"price_max": 2000, "sort": "price_desc"}).json()
+        check(vase["total"] == 2 and "Ваза" in vase["items"][0]["title"],
+              f"позиция только с ценой упаковки — в фильтре и сортировке по цене ({vase['total']})")
+        check(c.get("/catalog/products", params={"price_min": -1}).status_code == 422, "отрицательная цена в фильтре — 422")
+
+        # Две загрузки подряд: первая отменена второй, пока ждала воркер, — воркер не должен вернуть её в «review»
+        first = c.post("/admin/prices/upload", files={"file": ("a.xls", src, "application/octet-stream")}).json()["id"]
+        second = upload(c, "b.csv", csv_text.encode("cp1251"))
+        wait_ready(c, first)
+        st1 = c.get(f"/admin/prices/{first}").json()["status"]
+        drafts = [x for x in c.get("/admin/prices").json()["items"] if x["status"] in ("review", "parsing", "mapping")]
+        check(st1 == "discarded" and [x["id"] for x in drafts] == [second["id"]],
+              f"отменённый черновик остаётся отменённым, черновик один ({st1}, {[x['id'] for x in drafts]})")
+
+        print("6. Изоляция арендаторов")
         main_info = httpx.get(f"{API}/public/info").json()
         check(main_info["org_name"] == "Цветомания", "основной арендатор не видит тестовые данные")
     finally:

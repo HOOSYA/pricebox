@@ -1,4 +1,5 @@
 """Импорт прайса: загрузка → разбор → сопоставление → отчёт → ручная проверка → атомарная публикация."""
+import asyncio
 import hashlib
 import json
 import logging
@@ -45,6 +46,24 @@ def store_upload(data: bytes, file_name: str) -> tuple[str, str]:
     return sha, key
 
 
+DRAFT = ("parsing", "review", "mapping")
+
+
+async def discard_drafts(db: AsyncSession, tenant_id: int) -> None:
+    """Незавершённые черновики заменяются новой загрузкой. Одним UPDATE с условием на статус: если черновик
+    в этот момент публикуется, запрос дождётся конца публикации и опубликованную версию уже не тронет
+    (раньше статус читался заранее, и опубликованный прайс мог стать «отменённым»)."""
+    await db.execute(update(PriceVersion).where(PriceVersion.tenant_id == tenant_id, PriceVersion.status.in_(DRAFT))
+                     .values(status="discarded").execution_options(synchronize_session=False))
+
+
+async def lock_version(db: AsyncSession, tenant_id: int, vid: int) -> PriceVersion | None:
+    """Версия под блокировкой строки — правки черновика не пересекаются с публикацией и отменой."""
+    v = (await db.execute(select(PriceVersion).where(PriceVersion.id == vid, PriceVersion.tenant_id == tenant_id)
+                          .with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+    return v
+
+
 # ---------- разбор и сопоставление ----------
 
 async def _current_codes(db: AsyncSession, tenant: Tenant) -> dict[int, str]:
@@ -61,11 +80,16 @@ async def _current_codes(db: AsyncSession, tenant: Tenant) -> dict[int, str]:
 async def process_version(db: AsyncSession, version_id: int, column_map: dict | None = None) -> PriceVersion:
     """Разобрать файл версии и сопоставить строки. Каталог не меняется."""
     v = await db.get(PriceVersion, version_id)
-    tenant = await db.get(Tenant, v.tenant_id)
+    if v is None or v.status != "parsing":
+        # версию уже удалили (вместе с компанией) или отменили новой загрузкой, пока задача ждала в очереди
+        return v or PriceVersion(id=version_id, status="missing")
+    tenant_id = v.tenant_id
+    tenant = await db.get(Tenant, tenant_id)
     try:
         with open(os.path.join(UPLOAD_DIR, v.storage_key), "rb") as f:
             data = f.read()
-        book = parser.read_workbook(data)
+        # разбор и сопоставление — в отдельном потоке: воркер в это время рассылает уведомления о заказах
+        book = await asyncio.to_thread(parser.read_workbook, data)
 
         # Структура: явная карта колонок → сохранённый профиль по подписи шапки → автоопределение
         items, structures = [], []
@@ -90,11 +114,11 @@ async def process_version(db: AsyncSession, version_id: int, column_map: dict | 
         price_date = next((d for d in (parser.find_price_date(r) for r in book.values()) if d), None)
 
         if not items:
+            if not await _still_parsing(db, v):
+                await db.rollback()
+                return await db.get(PriceVersion, version_id)
             v.status = "mapping"
-            v.stats = {"structures": [
-                {"sheet": s.sheet, "header_row": s.header_row, "headers": s.headers, "column_map": s.column_map,
-                 "preview": [[c for c in r] for r in book[s.sheet][: (s.header_row or 0) + 12]]}
-                for s in structures]}
+            v.stats = {"structures": [_structure_out(s, book[s.sheet]) for s in structures]}
             v.error = "Не удалось распознать колонки — укажите их вручную"
             await db.commit()
             return v
@@ -106,7 +130,7 @@ async def process_version(db: AsyncSession, version_id: int, column_map: dict | 
         refs = [product_ref(p, codes.get(p.id)) for p in products]
         memory = dict((await db.execute(select(MatchMemory.source_key, MatchMemory.product_id)
                                         .where(MatchMemory.tenant_id == tenant.id))).all())
-        matches = match_all([(it.code, pr) for it, pr in zip(items, parsed)], refs, memory)
+        matches = await asyncio.to_thread(match_all, [(it.code, pr) for it, pr in zip(items, parsed)], refs, memory)
         st_auto = int(tenant.settings.get("match_auto_threshold", 95))
         st_rev = int(tenant.settings.get("match_review_threshold", 80))
 
@@ -117,8 +141,13 @@ async def process_version(db: AsyncSession, version_id: int, column_map: dict | 
                 supplier_code=it.code, raw_name=it.name[:500], group_name=it.group, parsed=pr.dict(),
                 match_product_id=m.product_id, confidence=m.confidence,
                 match_reasons={**m.reasons, "alternatives": m.alternatives},
-                decision=decide(m.confidence, m.product_id, st_auto, st_rev), errors=it.errors,
+                # позиция без нормальной цены по умолчанию пропускается: иначе её можно было бы заказать за 0 ₽
+                decision=("skip" if set(it.errors) & set(parser.BLOCKING)
+                          else decide(m.confidence, m.product_id, st_auto, st_rev)), errors=it.errors,
             ))
+        if not await _still_parsing(db, v):
+            await db.rollback()
+            return await db.get(PriceVersion, version_id)
         v.price_date = price_date
         v.status = "review"
         v.error = None
@@ -127,16 +156,37 @@ async def process_version(db: AsyncSession, version_id: int, column_map: dict | 
         await db.commit()
         return v
     except parser.PriceFileError as e:
-        v.status, v.error = "failed", str(e)
+        await db.rollback()
+        v = await lock_version(db, tenant_id, version_id)
+        if v is not None and v.status == "parsing":
+            v.status, v.error = "failed", str(e)
         await db.commit()
         return v
-    except Exception as e:  # noqa: BLE001
+    except Exception:  # noqa: BLE001
         log.exception("price import failed")
         await db.rollback()
-        v = await db.get(PriceVersion, version_id)
-        v.status, v.error = "failed", f"Ошибка обработки: {e}"
+        v = await lock_version(db, tenant_id, version_id)
+        if v is not None and v.status == "parsing":
+            # текст исключения не показываем: в нём бывают куски SQL и данных
+            v.status, v.error = "failed", "Ошибка обработки файла — попробуйте ещё раз или укажите колонки вручную"
         await db.commit()
         return v
+
+
+async def _still_parsing(db: AsyncSession, v: PriceVersion) -> bool:
+    """Перед записью результата: версию не отменили, пока шёл разбор? (строка блокируется до коммита)."""
+    st = (await db.execute(select(PriceVersion.status).where(PriceVersion.id == v.id).with_for_update())).scalar()
+    return st == "parsing"
+
+
+def _structure_out(s: parser.Structure, rows: list[list]) -> dict:
+    """Шапка и первые строки листа для ручной разметки колонок. Строки выровнены по ширине:
+    пустые хвосты строк при чтении отрезаются, а выбор колонки в админке строится по первой строке."""
+    preview = [list(r) for r in rows[: (s.header_row or 0) + 12]]
+    width = min(100, max([len(r) for r in preview] + [len(s.headers)] + [0]))
+    preview = [(r + [None] * width)[:width] for r in preview]
+    return {"sheet": s.sheet, "header_row": s.header_row, "headers": (s.headers + [""] * width)[:width],
+            "column_map": s.column_map, "preview": _jsonable({"p": preview})["p"]}
 
 
 def _jsonable(raw: dict) -> dict:
@@ -236,6 +286,8 @@ async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> Pr
         raise ImportError_(f"Осталось спорных совпадений: {len(pending)}")
     used: dict[int, int] = {}
     for r in rows:
+        if r.decision != "skip" and not parser.price_ok(r.parsed.get("price_per_stem"), r.parsed.get("price_per_pack")):
+            raise ImportError_(f"Строка {r.row_index + 1} «{r.raw_name[:60]}»: нет нормальной цены — исправьте файл или пропустите строку")
         if r.decision in ("auto", "confirmed"):
             if not r.match_product_id:
                 raise ImportError_(f"Строка {r.row_index + 1}: не выбрана карточка")
@@ -244,6 +296,14 @@ async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> Pr
             used[r.match_product_id] = r.row_index
 
     categories = (await db.execute(select(Category).where(Category.tenant_id == tenant.id))).scalars().all()
+    # карточки обновляемых строк — одним запросом, а не по одной
+    existing = {p.id: p for p in (await db.execute(select(Product).where(
+        Product.tenant_id == tenant.id, Product.id.in_(list(used))))).scalars()} if used else {}
+    missing = [i for i in used if i not in existing]
+    if missing:
+        raise ImportError_(f"Строка {used[missing[0]] + 1}: карточка удалена — выберите другую")
+    ext = modules.first(tenant, "parse")
+    memory: dict[str, int] = {}
     now = utcnow()
     created = 0
     items: dict[int, dict] = {}
@@ -267,7 +327,7 @@ async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> Pr
             if cat_ids:
                 prod.locked_fields = ["categories"]
             else:
-                cat_ids, _ = guess_categories(p, r.group_name, r.raw_name, categories, modules.first(tenant, "parse"))
+                cat_ids, _ = guess_categories(p, r.group_name, r.raw_name, categories, ext)
             for i, cid in enumerate(cat_ids):
                 db.add(ProductCategory(product_id=prod.id, category_id=cid, is_primary=i == 0))
             await db.refresh(prod, ["images"])
@@ -281,7 +341,7 @@ async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> Pr
             created += 1
             is_new = True
         else:
-            prod = await db.get(Product, r.match_product_id)
+            prod = existing[r.match_product_id]
             locked = set(prod.locked_fields or [])
             for f in UPDATABLE:
                 val = getattr(p, f)
@@ -293,10 +353,7 @@ async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> Pr
             is_new = False
         if r.remember or r.decision == "confirmed":
             for key in ([f"code:{r.supplier_code}"] if r.supplier_code else []) + [f"name:{p.name_norm}"]:
-                await db.execute(pg_insert(MatchMemory).values(
-                    tenant_id=tenant.id, source_key=key[:300], product_id=r.match_product_id, created_by=staff_id,
-                ).on_conflict_do_update(index_elements=["tenant_id", "source_key"],
-                                        set_={"product_id": r.match_product_id, "created_by": staff_id}))
+                memory[key[:300]] = r.match_product_id  # при повторе ключа в файле — последняя строка, как раньше
         items[r.match_product_id] = dict(
             version_id=v.id, product_id=r.match_product_id, supplier_code=r.supplier_code, raw_name=r.raw_name[:500],
             pack_qty=p.pack_qty, price_unit=p.price_unit,
@@ -306,6 +363,11 @@ async def publish(db: AsyncSession, version_id: int, staff_id: int | None) -> Pr
         )
     if not items:
         raise ImportError_("В прайсе нет позиций для публикации")
+    if memory:
+        ins = pg_insert(MatchMemory).values([
+            {"tenant_id": tenant.id, "source_key": k, "product_id": pid, "created_by": staff_id} for k, pid in memory.items()])
+        await db.execute(ins.on_conflict_do_update(index_elements=["tenant_id", "source_key"],
+                                                   set_={"product_id": ins.excluded.product_id, "created_by": staff_id}))
     # Пометки для клиентов: цена изменилась по сравнению с прошлым прайсом, позиция вернулась после перерыва
     prev_vid = tenant.current_price_version_id if tenant.current_price_version_id != v.id else None
     prev = {}

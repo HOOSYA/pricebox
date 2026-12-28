@@ -76,7 +76,7 @@ def parse_item(it: RawItem, ext=None) -> Parsed:
         v = rest
         if it.group and norm(v).startswith(norm(it.group)):
             v = v[len(it.group):].strip()
-        variety = v.strip(" ,.-") or None
+        variety = v.strip(" ,.-")[:200] or None
     color = it.color or (ext.color(name) if ext else None)
     country = it.country
     if not country:
@@ -119,7 +119,7 @@ def parse_item(it: RawItem, ext=None) -> Parsed:
     if length and ext and ext.title_with_length:
         title = f"{title} {length} см"
     return Parsed(
-        title=title, kind=kind, species=species, image_key=img, variety=variety, variety_norm=vn, line=line,
+        title=title[:300], kind=(kind or None) and kind[:120], species=species, image_key=img, variety=variety, variety_norm=vn, line=line,
         stem_length_cm=length, pack_qty=qty, price_unit=unit, price_per_stem=ps, price_per_pack=pp,
         color=color, country=country, name_norm=norm(name),
     )
