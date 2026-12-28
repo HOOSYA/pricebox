@@ -615,6 +615,11 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
                        "Менеджер подберёт замену или уберёт позицию — сумма пересчитается.",
                        push_text=(f"Заказ №{o.number}: изменение по позиции", f"«{it.title}»: {ITEM_STATUSES[status].lower()}. "
                                   "Менеджер подберёт замену или уберёт позицию."))
+    elif status == "reduced":  # «взял меньше» — менеджер уменьшил количество до того, что есть
+        await to_client(f"По заказу <b>№{o.number}</b>: «{title}» — в наличии {it.qty} уп., количество уменьшено.\n"
+                        f"Сумма заказа пересчитана: {money(o.total)}.",
+                        push_text=(f"Заказ №{o.number}: изменено количество",
+                                   f"«{it.title}»: в наличии {it.qty} уп. Сумма — {money(o.total)}."))
     elif status == "replace":
         r = it.replacement or {}
         await to_client(f"🔁 <b>Заказ №{o.number}</b>: вместо «{title}» предлагаем «{esc(r.get('title') or '')}»"

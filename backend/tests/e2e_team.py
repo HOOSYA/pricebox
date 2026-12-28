@@ -292,8 +292,8 @@ async def main(path):
         wh.post(f"/admin/warehouse/{wid2}/items/{w2i}/mark", json={"mark": "short", "qty": 1})
         r = m1.post(f"/admin/orders/{wid2}/items/{w2i}/wh-mark", json={"action": "publish", "reduce": True})
         it2 = next(x for x in r.json()["items"] if x["id"] == w2i)
-        check(r.status_code == 200 and it2["qty"] == 1 and it2["status"] == "missing",
-              "менеджер уменьшил «взял меньше» до 1 уп.")
+        check(r.status_code == 200 and it2["qty"] == 1 and it2["status"] == "ok",
+              "менеджер уменьшил «взял меньше» до 1 уп. — позиция остаётся в заказе")
         check(abs(r.json()["total"] - it2["unit_price"]) < 0.01, "сумма заказа пересчитана после уменьшения")
         check(m1.post(f"/admin/orders/{wid2}/items/{w2i}/wh-mark", json={"action": "publish", "reduce": True}).status_code == 409,
               "повторное подтверждение не уменьшает повторно")

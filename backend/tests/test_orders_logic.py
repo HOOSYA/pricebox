@@ -112,18 +112,6 @@ def test_published_shortage_counts_as_handled():
     assert o.wh_state == "picked"
 
 
-def test_short_reduce_updates_qty_and_total():
-    """«Уменьшить до N»: количество позиции становится N, сумма пересчитывается тем же recalc."""
-    o = _order(("100", 3, "ok"), ("50", 2, "ok"))
-    assert o.total == Decimal("400.00")
-    it = o.items[0]
-    it.wh_mark, it.wh_qty, it.wh_note = "short", 1, "осталось мало"
-    it.qty = it.wh_qty or 0  # как в confirm_wh_mark при reduce=True
-    items.mark(mock.Mock(), o, it, "missing", "в наличии 1 из 3 уп. — осталось мало", mock.Mock(id=1))
-    assert it.qty == 1 and it.status == "missing"
-    assert o.total == Decimal("200.00")  # 1×100 + 2×50
-
-
 def test_short_reduce_to_zero_drops_from_total():
     """«взял меньше» с N=0 — как «не приехал»: позиция выпадает из суммы заказа."""
     o = _order(("100", 3, "ok"), ("50", 2, "ok"))

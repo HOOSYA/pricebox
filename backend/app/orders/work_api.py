@@ -64,12 +64,25 @@ async def confirm_wh_mark(oid: int, iid: int, body: WhMarkIn, request: Request, 
     if body.action == "publish":
         status = {"short": "missing", "missing": "missing", "quality": "quality", "missort": "missort"}[it.wh_mark]
         note = it.wh_note or ""
+        reduced = False
         if it.wh_mark == "short":
             note = f"в наличии {it.wh_qty or 0} из {it.qty} уп." + (f" — {note}" if note else "")
-            if body.reduce:
-                # «уменьшить до N»: сумма пересчитается ниже в items.mark (0 — как «не приехал», позиция выпадает из суммы)
-                it.qty = it.wh_qty or 0
-        items.mark(db, o, it, status, note or None, staff, tenant)
+            if body.reduce and (it.wh_qty or 0) > 0:
+                # «Уменьшить до N»: позицию везём в количестве N — она остаётся в заказе (не «не приехал»),
+                # сумма пересчитывается, клиенту — системное сообщение об изменении количества
+                items._editable(o)
+                was, it.qty = it.qty, it.wh_qty
+                if it.picked is not None and it.picked > it.qty:
+                    it.picked = it.qty
+                service.recalc(o)
+                o.updated_at = service.utcnow()
+                items.system_message(db, o, f"«{it.title}»: в наличии {it.qty} из {was} уп. — количество уменьшено до {it.qty} уп."
+                                     + (f" ({it.wh_note})" if it.wh_note else ""), staff)
+                reduced, status = True, "reduced"
+            elif body.reduce:
+                it.qty = 0  # в наличии нет ничего — «не приехал», позиция выпадает из суммы
+        if not reduced:
+            items.mark(db, o, it, status, note or None, staff, tenant)
         await audit(db, tenant.id, staff.id, "order.wh_mark_publish", "order", o.id,
                     {"item": iid, "mark": it.wh_mark, "reduce": body.reduce}, request)
         it.wh_mark, it.wh_note, it.wh_qty = None, None, None
