@@ -87,13 +87,19 @@ async def create_order(body: OrderIn, db: DB, tenant: CurrentTenant, customer: C
     contact = {"name": body.name.strip(), "phone": phone, "company": (body.company or "").strip() or None,
                "email": customer.email}
 
+    from app.customers import orgs
+
+    ctx = await orgs.ctx_of(db, customer.id)
+    if ctx and not body.delivery:
+        raise HTTPException(422, "Выберите адрес организации, для которого заказ")
+
     async def dlv():  # снимок доставки — уже под блокировкой и только для нового заказа: повтор не плодит адреса
         return await delivery_mod.resolve(db, customer, body.delivery)
     order, created = await service.create_order(
         db, tenant, customer, items=[(x.product_id, x.qty) for x in body.items], contact=contact,
         comment=(body.comment or "").strip() or None, desired_date=body.desired_date,
         idempotency_key=body.idempotency_key, expected_total=body.expected_total, kind=body.kind,
-        custom=[(x.title, x.qty, x.unit) for x in body.custom], delivery=dlv,
+        custom=[(x.title, x.qty, x.unit) for x in body.custom], delivery=dlv, org=ctx,
     )
     await db.commit()
     await db.refresh(order)
@@ -103,32 +109,56 @@ async def create_order(body: OrderIn, db: DB, tenant: CurrentTenant, customer: C
 
 
 @router.get("/orders")
-async def my_orders(db: DB, tenant: CurrentTenant, customer: CurrentCustomer, limit: int = Query(20, ge=1, le=50), offset: int = Query(0, ge=0)):
-    base = select(Order).where(Order.customer_id == customer.id)
+async def my_orders(db: DB, tenant: CurrentTenant, customer: CurrentCustomer, limit: int = Query(20, ge=1, le=50),
+                    offset: int = Query(0, ge=0), point_id: int | None = Query(None)):
+    """Свои заказы; в ИП — ещё заказы своих адресов (владельцу и «все адреса» — все заказы ИП)."""
+    from app.customers import orgs
+
+    ctx = await orgs.ctx_of(db, customer.id)
+    base = select(Order).where(orgs.order_cond(customer.id, ctx))
+    if point_id and ctx:
+        base = base.where(Order.point_id == point_id)
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar()
     rows = (await db.execute(base.order_by(Order.id.desc()).limit(limit).offset(offset))).scalars().all()
     from app.orders.items import unread
 
-    un = await unread(db, [o.id for o in rows], "customer")
-    return {"items": [{**service.client_view(service.order_out(o), tenant), "unread": un.get(o.id, 0)} for o in rows], "total": total}
+    ids = [o.id for o in rows]
+    un = await orgs.unread_orders(db, customer.id, ctx, ids) if ctx else await unread(db, ids, "customer")
+    return {"items": [{**_org_fields(service.client_view(service.order_out(o), tenant), o, customer, ctx), "unread": un.get(o.id, 0)}
+                      for o in rows], "total": total}
 
 
-async def _mine(db, customer, oid: int) -> Order:
-    o = await db.get(Order, oid)
-    if not o or o.customer_id != customer.id:
-        raise HTTPException(404, "Заказ не найден")
+def _org_fields(d: dict, o: Order, customer, ctx) -> dict:
+    """Заказ ИП: для какого адреса, мой ли он и можно ли переключать «в общем чате»."""
+    from app.customers import orgs
+
+    if o.org_id:
+        d.update(org_id=o.org_id, point_id=o.point_id, chat_in_common=o.chat_in_common, mine=o.customer_id == customer.id,
+                 can_toggle_chat=orgs.can_toggle_common(ctx, o), can_act=orgs.can_act_on_order(customer.id, ctx, o))
+    return d
+
+
+async def _mine(db, customer, oid: int, *, act: bool = False) -> Order:
+    """Заказ, который клиент видит. act=True — и может им распоряжаться (отмена, решение по замене)."""
+    from app.customers import orgs
+
+    o, ctx = await orgs.visible_order(db, customer, oid)
+    if act and not orgs.can_act_on_order(customer.id, ctx, o):
+        raise HTTPException(403, "Это заказ другого адреса — решение принимает его автор или владелец ИП")
     return o
 
 
 @router.get("/orders/{oid}")
 async def my_order(oid: int, db: DB, tenant: CurrentTenant, customer: CurrentCustomer):
-    o = await _mine(db, customer, oid)
+    from app.customers import orgs
+
+    o, ctx = await orgs.visible_order(db, customer, oid)
     hist, _ = await service.history_out(db, o.id)
-    d = service.client_view(service.order_out(o), tenant)
+    d = _org_fields(service.client_view(service.order_out(o), tenant), o, customer, ctx)
     d["history"] = [{"to": h["to"], "at": h["at"]} for h in hist if h["from"] != h["to"]]
     from app.orders.items import unread
 
-    d["unread"] = (await unread(db, [o.id], "customer")).get(o.id, 0)
+    d["unread"] = (await orgs.unread_orders(db, customer.id, ctx, [o.id]) if ctx else await unread(db, [o.id], "customer")).get(o.id, 0)
     from app.orders import feedback
     from app.core.security import utcnow
     from datetime import timedelta
@@ -137,8 +167,8 @@ async def my_order(oid: int, db: DB, tenant: CurrentTenant, customer: CurrentCus
     from app.modules import enabled
 
     fb = enabled(await db.get(Tenant, o.tenant_id), "feedback")
-    d["can_claim"] = fb and await feedback.claim_window(db, o)
-    d["can_rate"] = fb and o.status == "done" and (
+    d["can_claim"] = fb and o.customer_id == customer.id and await feedback.claim_window(db, o)
+    d["can_rate"] = fb and o.customer_id == customer.id and o.status == "done" and (
         not o.rated_at or utcnow() - o.rated_at <= timedelta(days=feedback.RATING_EDIT_DAYS))
     d["claim_reasons"] = feedback.CLAIM_REASONS
     return d
@@ -147,9 +177,11 @@ async def my_order(oid: int, db: DB, tenant: CurrentTenant, customer: CurrentCus
 @router.post("/orders/{oid}/cancel")
 async def cancel_my_order(oid: int, db: DB, tenant: CurrentTenant, customer: CurrentCustomer):
     # Блокируем строку: менеджер может принять заказ в ту же секунду — иначе отмена «перезапишет» принятый заказ
-    o = (await db.execute(select(Order).where(Order.id == oid).with_for_update())).scalar_one_or_none()
-    if not o or o.customer_id != customer.id:
-        raise HTTPException(404, "Заказ не найден")
+    from app.customers import orgs
+
+    o, ctx = await orgs.visible_order(db, customer, oid, lock=True)
+    if not orgs.can_act_on_order(customer.id, ctx, o):
+        raise HTTPException(403, "Отменить заказ может его автор или владелец ИП")
     if o.status == "cancelled":  # повторное нажатие — заказ уже отменён
         return service.client_view(service.order_out(o), tenant)
     if o.status != "new":
@@ -184,9 +216,11 @@ async def decide_replacement(oid: int, iid: int, body: DecisionIn, db: DB, tenan
     """Клиент соглашается на замену позиции или отказывается (тогда позиция убирается из заказа)."""
     from app.orders import events, items
 
-    o = (await db.execute(select(Order).where(Order.id == oid).with_for_update())).scalar_one_or_none()
-    if not o or o.customer_id != customer.id:
-        raise HTTPException(404, "Заказ не найден")
+    from app.customers import orgs
+
+    o, ctx = await orgs.visible_order(db, customer, oid, lock=True)
+    if not orgs.can_act_on_order(customer.id, ctx, o):
+        raise HTTPException(403, "По замене решает автор заказа или владелец ИП")
     it = items.find_item(o, iid)
     items.decide(db, o, it, body.accept)
     await db.commit()
@@ -199,11 +233,19 @@ async def decide_replacement(oid: int, iid: int, body: DecisionIn, db: DB, tenan
 async def my_messages(oid: int, db: DB, customer: CurrentCustomer, after: int = Query(0, ge=0)):
     from app.orders import events, items
 
-    o = await _mine(db, customer, oid)
-    if await items.mark_read(db, o.id, "customer"):
-        await db.commit()
+    from app.chats.service import people_names
+    from app.customers import orgs
+
+    o, ctx = await orgs.visible_order(db, customer, oid)
+    changed = await items.mark_read(db, o.id, "customer")
+    if ctx:
+        await orgs.mark_thread_seen(db, ctx, o.id)
+    await db.commit()
+    if changed:
         await events.publish(o.tenant_id, None, o.id, "read")
-    return {"items": [items.message_out(m, await _names(db, o.tenant_id)) for m in await items.messages(db, o.id, after)]}
+    rows = await items.messages(db, o.id, after)
+    people = await people_names(db, rows)
+    return {"items": [items.message_out(m, await _names(db, o.tenant_id), people) for m in rows]}
 
 
 async def _names(db, tenant_id: int) -> dict[int, str]:
@@ -230,7 +272,8 @@ async def send_my_message(oid: int, body: MessageIn, db: DB, customer: CurrentCu
     if (mid := await idem.begin(scope, idem_key)) and (old := await db.get(OrderMessage, mid)) and old.order_id == o.id:
         return items.message_out(old)
     try:
-        m = items.add_message(db, o, "customer", body.text, attachments=clean_attachments(body.attachments, o))
+        m = items.add_message(db, o, "customer", body.text, attachments=clean_attachments(body.attachments, o),
+                              writer_id=customer.id)
         await items.mark_read(db, o.id, "customer")
         await db.flush()
         out = items.message_out(m)
@@ -252,3 +295,22 @@ async def my_events(db: DB, customer: CurrentCustomer):
     cid = customer.id
     await db.close()
     return events.stream(f"ev:c:{cid}")
+
+
+class ChatModeIn(BaseModel):
+    in_common: bool
+
+
+@router.patch("/orders/{oid}/chat")
+async def set_chat_mode(oid: int, body: ChatModeIn, db: DB, tenant: CurrentTenant, customer: CurrentCustomer):
+    """Ветка заказа ИП «показывать в общем чате»: переключают владелец и «все адреса» (и менеджер у себя)."""
+    from app.customers import orgs
+    from app.orders import events
+
+    o, ctx = await orgs.visible_order(db, customer, oid, lock=True)
+    if not orgs.can_toggle_common(ctx, o):
+        raise HTTPException(403, "Переключать может владелец ИП или ответственный за все адреса")
+    o.chat_in_common = body.in_common
+    await db.commit()
+    await events.publish(o.tenant_id, o.customer_id, o.id, "message")
+    return {"id": o.id, "chat_in_common": o.chat_in_common}

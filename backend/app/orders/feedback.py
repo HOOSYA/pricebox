@@ -110,7 +110,9 @@ async def _mine(db, customer, oid: int) -> Order:
 
 @router.post("/orders/{oid}/photos", dependencies=[rate_limit("photo", 30, 600)])
 async def upload_photo(oid: int, db: DB, customer: CurrentCustomer, file: UploadFile = File(...)):
-    o = await _mine(db, customer, oid)
+    from app.customers import orgs
+
+    o, _ = await orgs.visible_order(db, customer, oid)  # фото в ветку заказа ИП может прислать и владелец
     return await _photo(file, o.tenant_id, f"o{o.id}")
 
 

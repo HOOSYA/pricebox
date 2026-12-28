@@ -45,6 +45,9 @@ async def assign_manager(cid: int, body: AssignIn, request: Request, db: DB, ten
     if body.move_open_orders:
         await db.execute(update(Order).where(Order.customer_id == c.id, Order.status.in_(list(service.ACTIVE)))
                          .values(manager_id=body.manager_id))
+    from app.customers import orgs
+
+    await orgs.sync_manager(db, c, body.manager_id, body.move_open_orders)  # владелец ИП — менеджер всей организации
     await audit(db, tenant.id, staff.id, "customer.manager", "customer", c.id, {"from": old, "to": body.manager_id}, request)
     await db.commit()
     return {"ok": True, "manager_id": c.manager_id}
@@ -65,6 +68,10 @@ async def assign_many(body: BulkAssignIn, request: Request, db: DB, tenant: Curr
     await db.execute(update(Customer).where(Customer.id.in_(ids)).values(manager_id=body.manager_id))
     await db.execute(update(Order).where(Order.customer_id.in_(ids), Order.status.in_(list(service.ACTIVE)))
                      .values(manager_id=body.manager_id))
+    from app.customers import orgs
+
+    for c in (await db.execute(select(Customer).where(Customer.id.in_(ids)))).scalars():
+        await orgs.sync_manager(db, c, body.manager_id)
     await audit(db, tenant.id, staff.id, "customer.manager_bulk", "customer", None, {"ids": ids, "to": body.manager_id}, request)
     await db.commit()
     return {"ok": True, "count": len(ids)}

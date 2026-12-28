@@ -39,7 +39,7 @@ def _editable(o: Order) -> None:
 
 
 def system_message(db: AsyncSession, o: Order, text: str, staff: StaffUser | None = None) -> None:
-    db.add(OrderMessage(tenant_id=o.tenant_id, customer_id=o.customer_id, order_id=o.id, author="system",
+    db.add(OrderMessage(tenant_id=o.tenant_id, customer_id=o.customer_id, order_id=o.id, author="system", org_id=o.org_id,
                         staff_user_id=staff.id if staff else None, text=text[:MAX_MESSAGE]))
 
 
@@ -151,10 +151,14 @@ def pending_decisions(o: Order) -> int:
 
 # ---------------- Чат ----------------
 
-def message_out(m: OrderMessage, staff_names: dict[int, str] | None = None) -> dict:
-    return {"id": m.id, "author": m.author, "text": m.text, "at": m.created_at, "read": m.read_at is not None,
-            "by": (staff_names or {}).get(m.staff_user_id) if m.author == "staff" else None,
-            "attachments": m.attachments or [], "kind": m.kind or "text"}
+def message_out(m: OrderMessage, staff_names: dict[int, str] | None = None, people: dict[int, str] | None = None) -> dict:
+    d = {"id": m.id, "author": m.author, "text": m.text, "at": m.created_at, "read": m.read_at is not None,
+         "by": (staff_names or {}).get(m.staff_user_id) if m.author == "staff" else None,
+         "attachments": m.attachments or [], "kind": m.kind or "text"}
+    if m.org_id and m.author == "customer":  # в ИП пишут разные люди — кто именно
+        d["who"] = (people or {}).get(m.customer_id)
+        d["customer_id"] = m.customer_id
+    return d
 
 
 async def messages(db: AsyncSession, order_id: int, after: int = 0) -> list[OrderMessage]:
@@ -180,11 +184,13 @@ async def unread(db: AsyncSession, order_ids: list[int], reader: str) -> dict[in
 
 
 def add_message(db: AsyncSession, o: Order, author: str, text: str, staff: StaffUser | None = None,
-                attachments: list | None = None, kind: str = "text") -> OrderMessage:
+                attachments: list | None = None, kind: str = "text", writer_id: int | None = None) -> OrderMessage:
+    """writer_id — кто из людей ИП написал (в ветку чужого заказа может писать владелец или «все адреса»)."""
     text = (text or "").strip()
     if not text and not attachments:
         raise HTTPException(422, "Пустое сообщение")
-    m = OrderMessage(tenant_id=o.tenant_id, customer_id=o.customer_id, order_id=o.id, author=author,
+    cid = writer_id if (writer_id and author == "customer" and o.org_id) else o.customer_id
+    m = OrderMessage(tenant_id=o.tenant_id, customer_id=cid, order_id=o.id, author=author, org_id=o.org_id,
                      staff_user_id=staff.id if staff else None, text=text[:MAX_MESSAGE],
                      attachments=attachments or [], kind=kind)
     db.add(m)

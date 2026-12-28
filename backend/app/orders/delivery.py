@@ -73,23 +73,51 @@ def short(d: dict | None) -> str:
     return " · ".join(parts)
 
 
-async def _points(db, customer_id: int) -> list[CustomerPoint]:
+async def _points(db, customer: Customer, ctx=None) -> list[CustomerPoint]:
+    """Адреса клиента; у участника ИП — адреса организации, доступные ему (все или назначенные владельцем)."""
+    from app.customers import orgs
+
+    ctx = ctx if ctx is not None else await orgs.ctx_of(db, customer.id)
     return (await db.execute(
-        select(CustomerPoint).where(CustomerPoint.customer_id == customer_id, CustomerPoint.archived.is_(False))
+        select(CustomerPoint).where(orgs.points_cond(customer.id, ctx))
         .order_by(CustomerPoint.last_used_at.desc().nulls_last(), CustomerPoint.id))).scalars().all()
 
 
-async def _point(db, customer: Customer, pid: int) -> CustomerPoint:
+async def _point(db, customer: Customer, pid: int, *, org_id: int | None = None) -> CustomerPoint:
+    """Точка, доступная клиенту. org_id — менеджер в заказе ИП: подходит любой адрес этой организации."""
+    from app.customers import orgs
+
     p = await db.get(CustomerPoint, pid)
-    if not p or p.customer_id != customer.id or p.archived:
+    if not p or p.archived or p.tenant_id != customer.tenant_id:
+        raise HTTPException(404, "Адрес не найден")
+    if org_id and p.org_id == org_id:
+        return p
+    ctx = await orgs.ctx_of(db, customer.id)
+    if ctx:
+        ok = p.org_id == ctx.org.id and (ctx.full or p.id in ctx.point_ids)
+    else:
+        ok = p.customer_id == customer.id and p.org_id is None
+    if not ok:
         raise HTTPException(404, "Адрес не найден")
     return p
 
 
-async def _add_point(db, customer: Customer, body: PointIn) -> CustomerPoint:
-    if len(await _points(db, customer.id)) >= MAX_POINTS:
+async def _editable_by(db, customer: Customer, *, staff: bool = False):
+    """Кто меняет адреса ИП: владелец (и менеджер в карточке клиента). Человек на адресе — только выбирает."""
+    from app.customers import orgs
+
+    ctx = await orgs.ctx_of(db, customer.id)
+    if ctx and not ctx.is_owner and not staff:
+        raise HTTPException(403, "Адреса организации меняет владелец ИП")
+    return ctx
+
+
+async def _add_point(db, customer: Customer, body: PointIn, *, staff: bool = False) -> CustomerPoint:
+    ctx = await _editable_by(db, customer, staff=staff)
+    if len(await _points(db, customer, ctx)) >= MAX_POINTS:
         raise HTTPException(409, f"Не больше {MAX_POINTS} адресов")
-    p = CustomerPoint(tenant_id=customer.tenant_id, customer_id=customer.id, title=(body.title or "").strip(),
+    p = CustomerPoint(tenant_id=customer.tenant_id, customer_id=ctx.org.owner_customer_id if ctx else customer.id,
+                      org_id=ctx.org.id if ctx else None, title=(body.title or "").strip(),
                       address=body.address.strip(), contact_name=_clean(body.contact_name),
                       contact_phone=_clean(body.contact_phone), note=_clean(body.note))
     db.add(p)
@@ -105,10 +133,30 @@ def _apply(p: CustomerPoint, body: PointIn) -> None:
     p.note = _clean(body.note)
 
 
-async def resolve(db, customer: Customer | None, body: DeliveryIn | None) -> dict | None:
-    """Снимок доставки для заказа. Самовывоз — без адреса; доставка — точка клиента или новый адрес."""
+async def resolve(db, customer: Customer | None, body: DeliveryIn | None, *, org_id: int | None = None) -> dict | None:
+    """Снимок доставки для заказа. Самовывоз — без адреса; доставка — точка клиента или новый адрес.
+    Участник ИП оформляет заказ только на адрес организации (и при самовывозе — «для какого магазина»)."""
+    from app.customers import orgs
+
     if body is None:
         return None
+    ctx = await orgs.ctx_of(db, customer.id) if customer else None
+    if ctx or org_id:
+        if body.point_id:
+            p = await _point(db, customer, body.point_id, org_id=org_id)
+        elif body.save and body.type != "pickup" and (org_id or ctx.is_owner):
+            addr = _clean(body.address)
+            if not addr or len(addr) < 3:
+                raise HTTPException(422, "Укажите адрес доставки")
+            p = await _add_point(db, customer, PointIn(title=body.title or "", address=addr, contact_name=body.contact_name,
+                                                       contact_phone=body.contact_phone), staff=bool(org_id))
+        else:
+            raise HTTPException(422, "Выберите адрес организации, для которого заказ")
+        p.last_used_at = utcnow()
+        if body.type == "pickup":
+            return {"type": "pickup", "point_id": p.id, "title": p.title or p.address, "note": _clean(body.note)}
+        return {"type": body.type, "point_id": p.id, "title": p.title or None, "address": p.address,
+                "contact_name": p.contact_name, "contact_phone": p.contact_phone, "note": _clean(body.note) or p.note}
     if body.type == "pickup":
         return {"type": "pickup", "note": _clean(body.note)}
     if (body.point_id or body.save) and customer is None:
@@ -138,7 +186,7 @@ me_router = APIRouter(prefix="/api/me/points", tags=["points"])
 
 @me_router.get("")
 async def my_points(customer: CurrentCustomer, db: DB):
-    return {"items": [point_out(p) for p in await _points(db, customer.id)], "types": TYPES}
+    return {"items": [point_out(p) for p in await _points(db, customer)], "types": TYPES}
 
 
 @me_router.post("", status_code=201)
@@ -150,6 +198,7 @@ async def add_my_point(body: PointIn, customer: CurrentCustomer, db: DB):
 
 @me_router.put("/{pid}")
 async def edit_my_point(pid: int, body: PointIn, customer: CurrentCustomer, db: DB):
+    await _editable_by(db, customer)
     p = await _point(db, customer, pid)
     _apply(p, body)
     await db.commit()
@@ -158,6 +207,7 @@ async def edit_my_point(pid: int, body: PointIn, customer: CurrentCustomer, db: 
 
 @me_router.delete("/{pid}")
 async def del_my_point(pid: int, customer: CurrentCustomer, db: DB):
+    await _editable_by(db, customer)
     p = await _point(db, customer, pid)
     p.archived = True  # старые заказы хранят свой снимок, точку просто прячем
     await db.commit()
@@ -177,13 +227,13 @@ async def _cust(db, tenant, cid: int, staff) -> Customer:
 @admin_router.get("/customers/{cid}/points")
 async def customer_points(cid: int, db: DB, tenant: CurrentTenant, staff: SalesStaff):
     c = await _cust(db, tenant, cid, staff)
-    return {"items": [point_out(p) for p in await _points(db, c.id)], "types": TYPES}
+    return {"items": [point_out(p) for p in await _points(db, c)], "types": TYPES}
 
 
 @admin_router.post("/customers/{cid}/points", status_code=201)
 async def add_customer_point(cid: int, body: PointIn, db: DB, tenant: CurrentTenant, staff: SalesStaff):
     c = await _cust(db, tenant, cid, staff)
-    p = await _add_point(db, c, body)
+    p = await _add_point(db, c, body, staff=True)
     await audit(db, tenant.id, staff.id, "point.add", "customer", c.id, {"point": p.id})
     await db.commit()
     return point_out(p)
@@ -191,8 +241,10 @@ async def add_customer_point(cid: int, body: PointIn, db: DB, tenant: CurrentTen
 
 @admin_router.put("/customers/{cid}/points/{pid}")
 async def edit_customer_point(cid: int, pid: int, body: PointIn, db: DB, tenant: CurrentTenant, staff: SalesStaff):
+    from app.customers import orgs
+
     c = await _cust(db, tenant, cid, staff)
-    p = await _point(db, c, pid)
+    p = await _point(db, c, pid, org_id=await orgs.org_id_of(db, c.id))
     _apply(p, body)
     await audit(db, tenant.id, staff.id, "point.edit", "customer", c.id, {"point": p.id})
     await db.commit()
@@ -201,8 +253,10 @@ async def edit_customer_point(cid: int, pid: int, body: PointIn, db: DB, tenant:
 
 @admin_router.delete("/customers/{cid}/points/{pid}")
 async def del_customer_point(cid: int, pid: int, db: DB, tenant: CurrentTenant, staff: SalesStaff):
+    from app.customers import orgs
+
     c = await _cust(db, tenant, cid, staff)
-    p = await _point(db, c, pid)
+    p = await _point(db, c, pid, org_id=await orgs.org_id_of(db, c.id))
     p.archived = True
     await audit(db, tenant.id, staff.id, "point.delete", "customer", c.id, {"point": p.id})
     await db.commit()
@@ -217,7 +271,9 @@ async def set_order_delivery(oid: int, body: DeliveryIn, db: DB, tenant: Current
     if o.status in ("done", "cancelled"):
         raise HTTPException(409, "Заказ уже завершён")
     c = await db.get(Customer, o.customer_id) if o.customer_id else None
-    o.delivery = await resolve(db, c, body)
+    o.delivery = await resolve(db, c, body, org_id=o.org_id)
+    if o.org_id:
+        o.point_id = (o.delivery or {}).get("point_id") or o.point_id
     await audit(db, tenant.id, staff.id, "order.delivery", "order", o.id, {"type": body.type})
     await db.commit()
     await events.publish(o.tenant_id, o.customer_id, o.id, "updated")

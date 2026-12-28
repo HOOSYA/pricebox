@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, SmallInteger, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Integer, Numeric, SmallInteger, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -55,6 +55,11 @@ class Order(Base, Timestamped):
     wh_by: Mapped[int | None] = mapped_column(ForeignKey("staff_users.id", ondelete="SET NULL"))
     wh_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     wh_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Заказ ИП (организации клиента): для какого адреса-магазина и куда идёт его переписка.
+    # chat_in_common=False — у заказа своя ветка чата; True — сообщения ветки видны и в общем чате ИП.
+    org_id: Mapped[int | None] = mapped_column(ForeignKey("customer_orgs.id", ondelete="SET NULL"), index=True)
+    point_id: Mapped[int | None] = mapped_column(ForeignKey("customer_points.id", ondelete="SET NULL"))
+    chat_in_common: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
     items: Mapped[list["OrderItem"]] = relationship(lazy="selectin", cascade="all, delete-orphan")
 
@@ -115,7 +120,8 @@ class OrderMessage(Base):
     из сообщений с меткой складывается отрывок переписки, который хранится вместе с заказом."""
     __tablename__ = "order_messages"
     __table_args__ = (Index("ix_order_messages_order_id", "order_id", "id"),
-                      Index("ix_order_messages_customer", "customer_id", "id"))
+                      Index("ix_order_messages_customer", "customer_id", "id"),
+                      Index("ix_order_messages_org", "org_id", "id", postgresql_where=text("org_id IS NOT NULL")))
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
     customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"))
@@ -128,6 +134,8 @@ class OrderMessage(Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attachments: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")  # фото: [{url, thumb, w, h}]
     kind: Mapped[str] = mapped_column(String(10), default="text", server_default="text")  # text | claim
+    # Переписка ИП: org_id задан — сообщение в чатах организации (без order_id — общий чат ИП, с order_id — ветка заказа)
+    org_id: Mapped[int | None] = mapped_column(ForeignKey("customer_orgs.id", ondelete="SET NULL"))
 
 
 class OrderStatusHistory(Base):
@@ -174,3 +182,56 @@ class CustomerPoint(Base):
     archived: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Адрес ИП: точка принадлежит организации (customer_id — владелец ИП), участникам раздаётся владельцем
+    org_id: Mapped[int | None] = mapped_column(ForeignKey("customer_orgs.id", ondelete="SET NULL"), index=True)
+
+
+class CustomerOrg(Base):
+    """ИП / юрлицо клиента с несколькими адресами. Людей добавляет только владелец — приглашением."""
+    __tablename__ = "customer_orgs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    inn: Mapped[str | None] = mapped_column(String(20))
+    owner_customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"), unique=True)
+    manager_id: Mapped[int | None] = mapped_column(ForeignKey("staff_users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CustomerOrgMember(Base):
+    """Человек в ИП. Один аккаунт — не больше одной организации. role: owner | member;
+    all_points — отвечает за все адреса (видит всё, как владелец, но состав ИП не меняет)."""
+    __tablename__ = "customer_org_members"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
+    org_id: Mapped[int] = mapped_column(ForeignKey("customer_orgs.id", ondelete="CASCADE"), index=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"), unique=True)
+    role: Mapped[str] = mapped_column(String(10), default="member", server_default="member")
+    all_points: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Что человек уже прочитал в чатах ИП: {"0": id (общий чат), "<order_id>": id} — у каждого своё «непрочитано»
+    reads: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CustomerOrgMemberPoint(Base):
+    __tablename__ = "customer_org_member_points"
+    member_id: Mapped[int] = mapped_column(ForeignKey("customer_org_members.id", ondelete="CASCADE"), primary_key=True)
+    point_id: Mapped[int] = mapped_column(ForeignKey("customer_points.id", ondelete="CASCADE"), primary_key=True)
+
+
+class CustomerOrgInvite(Base):
+    """Одноразовое приглашение в ИП: в БД только хеш токена, срок — 7 дней."""
+    __tablename__ = "customer_org_invites"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"))
+    org_id: Mapped[int] = mapped_column(ForeignKey("customer_orgs.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    label: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    point_ids: Mapped[list] = mapped_column(JSONB, default=list, server_default="[]")
+    all_points: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("customers.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    used_by: Mapped[int | None] = mapped_column(ForeignKey("customers.id", ondelete="SET NULL"))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

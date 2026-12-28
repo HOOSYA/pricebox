@@ -506,12 +506,16 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
 
     name_raw = (o.contact or {}).get("name") or "Клиент"
 
-    async def to_client(text: str, event: str = "orders", push_text: tuple[str, str] | None = None) -> None:
-        """Клиенту — во все его мессенджеры (Telegram, MAX) с учётом его настроек уведомлений."""
+    async def to_client(text: str, event: str = "orders", push_text: tuple[str, str] | None = None,
+                        audience: bool = False) -> None:
+        """Клиенту — во все его мессенджеры (Telegram, MAX) с учётом его настроек уведомлений.
+        audience — заказ ИП: ещё владельцу, «всем адресам» и людям этого адреса (каждому по своим настройкам)."""
         nonlocal retry
-        targets = await client_targets(db, o.customer_id, event)
-        retry |= await send_client(db, tenant.id, targets, f"t{tenant.id}:order:{o.id}:{kind}", "order_client", o.id,
-                                   text, client_kb, customer_id=o.customer_id, push_text=push_text, event=event)
+        for cid in await client_audience(db, o) if audience else [o.customer_id]:
+            key = f"t{tenant.id}:order:{o.id}:{kind}" + ("" if cid == o.customer_id else f":c{cid}")
+            targets = await client_targets(db, cid, event)
+            retry |= await send_client(db, tenant.id, targets, key, "order_client", o.id,
+                                       text, client_kb, customer_id=cid, push_text=push_text, event=event)
 
     async def send(chats, text, kb, tag, push_text: tuple[str, str] | None = None):
         nonlocal retry
@@ -543,7 +547,7 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
         elif m.author == "staff":
             name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
             await to_client(f"💬 <b>{esc(name)}</b> по заказу №{o.number}:\n\n{body}", "chat",
-                            (f"{name} · заказ №{o.number}", msg_body(m)))
+                            (f"{name} · заказ №{o.number}", msg_body(m)), audience=True)
         return retry
 
     if kind.startswith("claimres:"):
@@ -731,6 +735,8 @@ async def notify_chat(db: AsyncSession, message_id: int) -> bool:
         from app.notify.bot import REPLY_TTL, reply_key
 
         who = esc(c.name or "Клиент") + (f" · {esc(c.company)}" if c.company else "")
+        if m.org_id:  # общий чат ИП — так и подписываем
+            who += " · общий чат ИП"
         hint = "\n\n<i>Ответьте на это сообщение (Reply) — ответ уйдёт клиенту.</i>" if ident else ""
         kb = {"inline_keyboard": [[{"text": "Открыть чат", "url": f"{base}/admin/chats/{c.id}"}]]}
         for chat in order_recipients(tenant, staff, c.manager_id, "order_chat") if tg_on else []:
@@ -745,6 +751,26 @@ async def notify_chat(db: AsyncSession, message_id: int) -> bool:
         return retry
     name = next((s.name for s in staff if s.id == m.staff_user_id and s.name), "Менеджер")
     kb = {"inline_keyboard": [[{"text": "Открыть чат", "web_app": {"url": f"{base}/chat"}}]]}
-    return await send_client(db, tenant.id, await client_targets(db, c.id, "chat"), f"t{tenant.id}:chat:{m.id}", "chat_client",
-                             c.id, f"💬 <b>{esc(name)}</b>:\n\n{body}", kb, customer_id=c.id, push_text=(name, msg_body(m)),
-                             event="chat")
+    for cid in await chat_audience(db, m, c.id):  # общий чат ИП — всем людям организации, каждому по его настройкам
+        key = f"t{tenant.id}:chat:{m.id}" + ("" if cid == c.id else f":c{cid}")
+        retry |= await send_client(db, tenant.id, await client_targets(db, cid, "chat"), key, "chat_client",
+                                   cid, f"💬 <b>{esc(name)}</b>:\n\n{body}", kb, customer_id=cid, push_text=(name, msg_body(m)),
+                                   event="chat")
+    return retry
+
+
+async def client_audience(db: AsyncSession, o: Order) -> list[int]:
+    """Клиенты, которым идёт ответ магазина по заказу: автор; в ИП — ещё те, кто видит этот адрес. Без дублей."""
+    from app.customers import orgs
+
+    return await orgs.order_audience(db, o)
+
+
+async def chat_audience(db: AsyncSession, m, customer_id: int) -> list[int]:
+    """Ответ в общем чате: обычному клиенту — ему; в ИП — всем участникам организации (адресат первым)."""
+    from app.customers import orgs
+
+    out = [customer_id]
+    if m.org_id:
+        out += [c for c in await orgs.org_audience(db, m.org_id) if c != customer_id]
+    return out
