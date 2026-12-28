@@ -333,6 +333,18 @@ async def main(path):
         check(mgr.put("/admin/telegram", json={"recipients": []}).status_code == 403, "менеджер не меняет получателей")
         t = adm.put("/admin/telegram", json={"recipients": [{"chat_id": "111", "name": "A"}, {"chat_id": "111"}, {"chat_id": "-100123", "name": "Группа"}]}).json()
         check([r["chat_id"] for r in t["recipients"]] == ["111", "-100123"], "получатели сохранены без дублей")
+
+        print("9. Двойная отправка")
+        # двойная отправка одновременно (автоповтор при обрыве): один заказ и без дубля «нового адреса»
+        from concurrent.futures import ThreadPoolExecutor
+        par = dict(body, idempotency_key=uuid.uuid4().hex, delivery={
+            "type": "internal", "address": "ул. Лесная 2", "title": "Второй магазин", "save": True})
+        with ThreadPoolExecutor(2) as ex:
+            rs = list(ex.map(lambda _: me.post("/orders", json=par), range(2)))
+        ids_ = {x.json().get("id") for x in rs}
+        pts2 = [p_ for p_ in me.get("/me/points").json()["items"] if p_["title"] == "Второй магазин"]
+        check(all(x.status_code == 201 for x in rs) and len(ids_) == 1 and len(pts2) == 1,
+              f"одновременный повтор: один заказ, одна новая точка ({[x.status_code for x in rs]}, {len(ids_)}, {len(pts2)})")
     finally:
         await teardown()
     print("\nИТОГ:", "OK" if ok else "ЕСТЬ ОШИБКИ")

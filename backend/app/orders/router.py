@@ -86,9 +86,9 @@ async def create_order(body: OrderIn, db: DB, tenant: CurrentTenant, customer: C
         raise HTTPException(422, "Проверьте номер телефона")
     contact = {"name": body.name.strip(), "phone": phone, "company": (body.company or "").strip() or None,
                "email": customer.email}
-    existing = (await db.execute(select(Order.id).where(
-        Order.tenant_id == tenant.id, Order.idempotency_key == body.idempotency_key))).scalar_one_or_none()
-    dlv = None if existing else await delivery_mod.resolve(db, customer, body.delivery)
+
+    async def dlv():  # снимок доставки — уже под блокировкой и только для нового заказа: повтор не плодит адреса
+        return await delivery_mod.resolve(db, customer, body.delivery)
     order, created = await service.create_order(
         db, tenant, customer, items=[(x.product_id, x.qty) for x in body.items], contact=contact,
         comment=(body.comment or "").strip() or None, desired_date=body.desired_date,

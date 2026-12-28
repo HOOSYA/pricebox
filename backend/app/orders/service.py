@@ -231,6 +231,8 @@ async def create_order(
         if existing.customer_id != customer.id:
             raise HTTPException(409, "Повторите оформление заказа")
         return existing, False
+    if callable(delivery):  # снимок доставки строится после проверки ключа (может сохранить новую точку клиента)
+        delivery = await delivery()
 
     custom = [(" ".join(t.split())[:200], n, u) for t, n, u in custom or [] if len(t.strip()) >= 2]
     if custom and kind != "preorder":
