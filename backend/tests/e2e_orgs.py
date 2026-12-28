@@ -412,6 +412,44 @@ async def main(path):
             pcount = (await db.execute(select(func.count()).where(CustomerPoint.org_id == org["id"],
                                                                  CustomerPoint.customer_id == k.id))).scalar()
             check(pcount == 2, "адреса ИП переехали на оставшийся аккаунт")
+
+        print("12. Передача владения")
+        check(R.post("/me/org", json={"name": "ИП Романова", "inn": "7711"}).status_code == 201, "Романова создала ИП")
+        inv_a = R.post("/me/org/invites", json={"label": "Анна", "all_points": True}).json()
+        inv_b = R.post("/me/org/invites", json={"label": "Борис", "point_ids": [RP["id"]]}).json()
+        check(A.post("/org-invite/accept", json={"token": inv_a["url"].split("#", 1)[1]}).status_code == 200, "Анна вступила (все адреса)")
+        check(B.post("/org-invite/accept", json={"token": inv_b["url"].split("#", 1)[1]}).status_code == 200, "Борис вступил на адрес")
+        mem = R.get("/me/org").json()["org"]["members"]
+        mids = {m["customer_id"]: m["id"] for m in mem}
+        a_mid, b_mid, r_mid = mids[ids["a"]], mids[ids["b"]], mids[ids["r"]]
+        check(A.post("/me/org/transfer", json={"member_id": b_mid}).status_code == 403, "участник не передаёт владение")
+        check(B.post("/me/org/transfer", json={"member_id": a_mid}).status_code == 403, "не владелец — 403")
+        check(R.post("/me/org/transfer", json={"member_id": 999999}).status_code == 404, "чужой участник — 404")
+        check(R.post("/me/org/transfer", json={"member_id": a_mid}).status_code == 200, "владелец передал владение Анне")
+        check(A.get("/me").json()["org"]["role"] == "owner", "Анна — владелец")
+        check(A.get("/me/org").json()["org"]["me"]["all_points"], "новый владелец видит все адреса")
+        r_me = R.get("/me/org").json()["org"]["me"]
+        check(r_me["role"] == "member" and r_me["all_points"], "прежний владелец — участник на всех адресах")
+        check(oR["id"] in [o["id"] for o in A.get("/orders").json()["items"]], "новый владелец видит заказы ИП")
+        check(any(m["text"] == "Владелец ИП теперь — Анна Мира" for m in A.get("/me/chat").json()["items"]),
+              "системное сообщение о новом владельце в общем чате")
+        check(adm.post(f"/admin/customers/{ids['a']}/org/transfer", json={"member_id": r_mid}).status_code == 200,
+              "менеджер передал владение обратно Романовой")
+        check(R.get("/me").json()["org"]["role"] == "owner", "Романова снова владелец")
+
+        print("13. Роспуск ИП")
+        check(R.delete("/me/org", json={"confirm_name": "Опечатка"}).status_code == 422, "неверное название — 422")
+        check(R.delete("/me/org", json={"confirm_name": "ИП Романова"}).status_code == 409, "есть открытый заказ — 409")
+        check(R.post(f"/orders/{oR['id']}/cancel").status_code == 200, "открытый заказ закрыт")
+        B.post("/me/chat", json={"text": "Борис пишет в общий чат"})
+        check(R.delete("/me/org", json={"confirm_name": "ИП Романова"}).status_code == 200, "ИП распущена")
+        check(R.get("/me").json()["org"] is None and A.get("/me").json()["org"] is None and B.get("/me").json()["org"] is None,
+              "участники стали обычными клиентами")
+        check(oR["id"] in [o["id"] for o in R.get("/orders").json()["items"]], "заказ остался у автора")
+        check(oR["id"] not in [o["id"] for o in A.get("/orders").json()["items"]], "чужой заказ больше не виден Анне")
+        check(any(m["text"] == "Борис пишет в общий чат" for m in B.get("/me/chat").json()["items"]), "переписка осталась у автора")
+        check(any(p["id"] == RP["id"] for p in R.get("/me/points").json()["items"]), "адрес остался у владельца")
+        check(R.post("/me/org", json={"name": "ИП Романова 2"}).status_code == 201, "после роспуска ИП можно создать заново")
     finally:
         await teardown()
     print("\nИТОГ:", "OK" if ok else "ЕСТЬ ОШИБКИ")

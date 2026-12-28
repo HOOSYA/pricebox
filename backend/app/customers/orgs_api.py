@@ -39,6 +39,14 @@ class TokenIn(BaseModel):
     token: str = Field(min_length=10, max_length=200)
 
 
+class TransferIn(BaseModel):
+    member_id: int
+
+
+class DissolveIn(BaseModel):
+    confirm_name: str = Field(min_length=1, max_length=200)
+
+
 async def _ctx(db, customer) -> orgs.Ctx:
     ctx = await orgs.ctx_of(db, customer.id)
     if not ctx:
@@ -167,6 +175,31 @@ async def leave_org(db: DB, customer: CurrentCustomer):
     return {"org": None}
 
 
+@me.post("/transfer")
+async def transfer_my_org(body: TransferIn, request: Request, db: DB, customer: CurrentCustomer):
+    """Передать владение ИП другому участнику (только текущий владелец)."""
+    ctx = await _owner(db, customer)
+    m = await _member_of(db, ctx, body.member_id)
+    if m.role == "owner":
+        raise HTTPException(422, "Это уже владелец")
+    await orgs.transfer_owner(db, ctx.org, m)
+    await audit(db, customer.tenant_id, None, "org.transfer", "customer", customer.id,
+                {"org": ctx.org.id, "from": customer.id, "to": m.customer_id}, request)
+    await db.commit()
+    return {"org": await _my_view(db, ctx)}
+
+
+@me.delete("")
+async def dissolve_my_org(body: DissolveIn, request: Request, db: DB, customer: CurrentCustomer):
+    """Распустить ИП (только владелец): участники перестают быть участниками, заказы и переписка остаются."""
+    ctx = await _owner(db, customer)
+    await orgs.dissolve_org(db, ctx.org, body.confirm_name)
+    await audit(db, customer.tenant_id, None, "org.dissolve", "customer", customer.id,
+                {"org": ctx.org.id, "name": ctx.org.name}, request)
+    await db.commit()
+    return {"org": None}
+
+
 # ---------------- Приглашение ----------------
 
 async def _find_invite(db, tenant, token: str, lock: bool = False) -> CustomerOrgInvite:
@@ -233,3 +266,33 @@ async def make_org(cid: int, body: OrgIn, request: Request, db: DB, tenant: Curr
     await audit(db, tenant.id, staff.id, "org.create", "customer", c.id, {"org": org.id}, request)
     await db.commit()
     return {"org": await orgs.org_view(db, org, staff=True)}
+
+
+@admin.post("/customers/{cid}/org/transfer")
+async def transfer_org(cid: int, body: TransferIn, request: Request, db: DB, tenant: CurrentTenant, staff: SalesStaff):
+    """Менеджер передаёт владение ИП другому участнику — те же права, что у просмотра/создания ИП."""
+    c = await _cust(db, tenant, staff, cid)
+    ctx = await orgs.ctx_of(db, c.id)
+    if not ctx:
+        raise HTTPException(404, "У клиента нет организации")
+    m = await _member_of(db, ctx, body.member_id)
+    old_owner = ctx.org.owner_customer_id
+    await orgs.transfer_owner(db, ctx.org, m)
+    await audit(db, tenant.id, staff.id, "org.transfer", "customer", c.id,
+                {"org": ctx.org.id, "from": old_owner, "to": m.customer_id}, request)
+    await db.commit()
+    return {"org": await orgs.org_view(db, ctx.org, staff=True)}
+
+
+@admin.delete("/customers/{cid}/org")
+async def dissolve_org(cid: int, body: DissolveIn, request: Request, db: DB, tenant: CurrentTenant, staff: SalesStaff):
+    """Менеджер распускает ИП клиента: заказы и переписка остаются у авторов, участники — обычные клиенты."""
+    c = await _cust(db, tenant, staff, cid)
+    ctx = await orgs.ctx_of(db, c.id)
+    if not ctx:
+        raise HTTPException(404, "У клиента нет организации")
+    await orgs.dissolve_org(db, ctx.org, body.confirm_name)
+    await audit(db, tenant.id, staff.id, "org.dissolve", "customer", c.id,
+                {"org": ctx.org.id, "name": ctx.org.name}, request)
+    await db.commit()
+    return {"org": None}

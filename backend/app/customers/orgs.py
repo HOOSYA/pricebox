@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    Customer, CustomerOrg, CustomerOrgMember, CustomerOrgMemberPoint, CustomerPoint, Order, OrderMessage,
+    Customer, CustomerOrg, CustomerOrgInvite, CustomerOrgMember, CustomerOrgMemberPoint, CustomerPoint, Order, OrderMessage,
 )
 
 INVITE_DAYS = 7
@@ -349,6 +349,66 @@ async def remove_member(db: AsyncSession, m: CustomerOrgMember) -> None:
     сам он по-прежнему видит свои заказы; общий чат и чужие ветки — больше нет."""
     await db.execute(delete(CustomerOrgMemberPoint).where(CustomerOrgMemberPoint.member_id == m.id))
     await db.delete(m)
+
+
+async def transfer_owner(db: AsyncSession, org: CustomerOrg, new_member: CustomerOrgMember) -> None:
+    """Передать владение ИП другому участнику. Новый владелец — owner и «все адреса», прежний остаётся
+    «сотрудником на всех адресах» (all_points=True). Строка ИП блокируется (SELECT ... FOR UPDATE), чтобы
+    два одновременных запроса не передали владение дважды.
+
+    Скидка ИП берётся у владельца (pricing_customer), менеджер ИП — менеджер владельца (sync_manager).
+    Поэтому при смене владельца переносим discount_pct и manager_id прежнего владельца на нового, если у
+    нового они не заданы, — иначе у всех участников ИП поменялась бы скидка или закрепление за менеджером.
+    Личную скидку прежнего владельца не сбрасываем: у участника она больше не действует на ИП, а собственная
+    скидка (не от ИП) у него могла быть и раньше — менеджер решает, оставлять ли её.
+    """
+    org = (await db.execute(select(CustomerOrg).where(CustomerOrg.id == org.id).with_for_update())).scalar_one()
+    owner = (await db.execute(select(CustomerOrgMember).where(
+        CustomerOrgMember.org_id == org.id, CustomerOrgMember.role == "owner").with_for_update())).scalar_one_or_none()
+    if not owner:
+        raise HTTPException(404, "Организация не найдена")
+    if new_member.org_id != org.id:
+        raise HTTPException(404, "Участник не найден")
+    if new_member.id == owner.id:
+        raise HTTPException(422, "Это уже владелец")
+    old_customer = await db.get(Customer, owner.customer_id)
+    new_customer = await db.get(Customer, new_member.customer_id)
+    if not new_customer.manager_id and org.manager_id:
+        new_customer.manager_id = org.manager_id
+    if not new_customer.discount_pct and old_customer and old_customer.discount_pct:
+        new_customer.discount_pct = old_customer.discount_pct
+    owner.role, owner.all_points = "member", True
+    new_member.role, new_member.all_points = "owner", True
+    org.owner_customer_id = new_member.customer_id
+    # системное сообщение в общий чат ИП (у сообщений общего чата customer_id — владелец ИП)
+    from app.chats import service as chat
+
+    chat.add(db, org.tenant_id, org.owner_customer_id, "system",
+             f"Владелец ИП теперь — {new_customer.name or 'Без имени'}", org_id=org.id)
+
+
+async def dissolve_org(db: AsyncSession, org: CustomerOrg, confirm_name: str) -> None:
+    """Распустить ИП. Название в теле должно совпасть с названием ИП (защита от случайного нажатия).
+    Заказы и переписку не удаляем — участники перестают быть участниками, а заказы, сообщения и адреса
+    отвязываются от ИП (org_id = NULL) и остаются у своих авторов/владельца адреса, как у обычных клиентов.
+    Внешние ключи заказов/сообщений/точек — ondelete SET NULL, поэтому удаление записи ИП их не каскадирует."""
+    org = (await db.execute(select(CustomerOrg).where(CustomerOrg.id == org.id).with_for_update())).scalar_one()
+    if (confirm_name or "").strip() != org.name:
+        raise HTTPException(422, "Название не совпадает с названием организации")
+    open_count = await db.scalar(select(func.count()).where(
+        Order.org_id == org.id, Order.status.not_in(("done", "cancelled"))))
+    if open_count:
+        raise HTTPException(409, f"Нельзя распустить ИП: есть {open_count} незавершённых заказов — завершите или отмените их")
+    await db.execute(delete(CustomerOrgMemberPoint).where(CustomerOrgMemberPoint.member_id.in_(
+        select(CustomerOrgMember.id).where(CustomerOrgMember.org_id == org.id))))
+    await db.execute(delete(CustomerOrgMember).where(CustomerOrgMember.org_id == org.id))
+    await db.execute(delete(CustomerOrgInvite).where(CustomerOrgInvite.org_id == org.id))
+    # адреса ИП отвязываются и остаются у того клиента, чей customer_id у точки (владелец ИП)
+    await db.execute(update(CustomerPoint).where(CustomerPoint.org_id == org.id).values(org_id=None))
+    # заказы и сообщения: org_id = NULL — история остаётся у авторов, каждый клиент видит свой диалог как раньше
+    await db.execute(update(Order).where(Order.org_id == org.id).values(org_id=None, chat_in_common=False))
+    await db.execute(update(OrderMessage).where(OrderMessage.org_id == org.id).values(org_id=None))
+    await db.delete(org)
 
 
 async def pricing_customer(db: AsyncSession, ctx: Ctx | None, customer: Customer) -> Customer:
