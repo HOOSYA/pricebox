@@ -502,14 +502,18 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
                 text_c = texts.render(tenant, "order.done_rate", **ov)
             else:
                 text_c = texts.render(tenant, f"order.{h.to_status}", **ov)
-            kb_c = kb or {"inline_keyboard": [[{"text": "Открыть заказ", "web_app": {
+            open_kb = {"inline_keyboard": [[{"text": "Открыть заказ", "web_app": {
                 "url": f"{settings.public_url.rstrip('/')}/orders/{o.id}"}}]]}
-            push = status_push(o, h.to_status, bool(kb), mgr)
             for cid in await client_audience(db, o):
-                key = f"t{tenant.id}:order:{o.id}:status:{h.id}" + ("" if cid == o.customer_id else f":c{cid}")
+                author = cid == o.customer_id
+                # Оценку ставит только тот, кто оформил заказ — остальным людям ИП без просьбы оценить
+                rate = bool(kb) and author
+                key = f"t{tenant.id}:order:{o.id}:status:{h.id}" + ("" if author else f":c{cid}")
+                text_x = text_c if author or not kb else texts.render(tenant, "order.done", **ov)
                 targets = await client_targets(db, cid, "orders")
-                retry |= await send_client(db, tenant.id, targets, key, "order_client", o.id, text_c, kb_c,
-                                           customer_id=cid, push_text=push)
+                retry |= await send_client(db, tenant.id, targets, key, "order_client", o.id, text_x,
+                                           kb if rate else open_kb, customer_id=cid,
+                                           push_text=status_push(o, h.to_status, rate, mgr))
         return retry
     return False
 
