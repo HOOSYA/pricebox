@@ -20,12 +20,12 @@ from sqlalchemy import func, or_, select
 
 from app.notify import email_tpl
 from app.auth.service import (
-    PROVIDER_FIELD, attach, claim_email, complete, find_identity, identities_of, issue_session, new_customer,
-    require_configured, revoke_sessions, take_ticket,
+    PROVIDER_FIELD, attach, bearer, claim_email, complete, find_identity, identities_of, issue_session, new_customer,
+    require_configured, revoke_all, revoke_sessions, take_ticket,
 )
 from app.core import integrations
 from app.core.config import settings
-from app.core.deps import DB, CurrentCustomer, CurrentTenant, OptCustomer, get_redis, rate_limit
+from app.core.deps import DB, CurrentCustomer, CurrentTenant, OptCustomer, clear_hits, get_redis, hit, hits, rate_limit
 from app.core.security import (
     TelegramAuthError, expires_in, hash_password, new_token, token_hash, utcnow, verify_login_widget,
     verify_password, verify_webapp_init_data,
@@ -173,8 +173,18 @@ class BotStartIn(BaseModel):
     link: bool = False
 
 
+def device_of(ua: str) -> str:
+    """«Chrome, Windows» — по User-Agent: бот показывает, с какого устройства начат вход (защита от подсунутой ссылки)."""
+    ua = ua or ""
+    browser = next((n for k, n in (("YaBrowser", "Яндекс Браузер"), ("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"),
+                                   ("Chrome/", "Chrome"), ("Safari/", "Safari")) if k in ua), "")
+    osn = next((n for k, n in (("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Windows", "Windows"),
+                               ("Mac OS X", "macOS"), ("Linux", "Linux")) if k in ua), "")
+    return ", ".join(x for x in (browser, osn) if x)
+
+
 @router.post("/bot/start", dependencies=[rate_limit("bot-login", 20, 300)])
-async def bot_start(body: BotStartIn, tenant: CurrentTenant, current: OptCustomer):
+async def bot_start(body: BotStartIn, request: Request, tenant: CurrentTenant, current: OptCustomer):
     cfg = await integrations.get()
     if body.provider == "telegram":
         tg_name = await integrations.client_username()
@@ -187,6 +197,7 @@ async def bot_start(body: BotStartIn, tenant: CurrentTenant, current: OptCustome
     await get_redis().set(f"auth:bot:{code}", json.dumps({
         "t": tenant.id, "p": body.provider, "s": "wait", "link": current.id if body.link and current else None,
         "name": (current.name or current.email or "") if body.link and current else "",
+        "dev": device_of(request.headers.get("user-agent") or ""),
     }), ex=BOT_TTL)
     url = (f"https://t.me/{tg_name}?start=in_{code}" if body.provider == "telegram"
            else f"https://max.ru/{cfg.max_username}?start=in_{code}")
@@ -237,7 +248,8 @@ async def bot_describe(code: str, provider: str) -> dict | None:
     st = json.loads(raw)
     if st["p"] != provider or st["s"] != "wait":
         return None
-    return {"link": bool(st.get("link")), "name": st.get("name") or ""}
+    # device — браузер и система, где начат вход: боту стоит показать его рядом с кнопкой «Да, это я»
+    return {"link": bool(st.get("link")), "name": st.get("name") or "", "device": st.get("dev") or ""}
 
 
 # ---------- VK ID (OAuth 2.1 + PKCE) ----------
@@ -389,6 +401,15 @@ async def _email_ident(db: DB, tenant, email: str) -> AuthIdentity | None:
     return await find_identity(db, tenant, "email", email)
 
 
+MAIL_PER_ADDRESS = (5, 3600)  # писем со ссылками на один адрес в час — чтобы через сайт нельзя было засыпать чужой ящик
+LOGIN_FAILS = (20, 900)       # неудачных паролей к одной почте за 15 минут — с любых IP
+
+
+async def _mail_quota(tenant, email: str) -> None:
+    await hit(f"mail:{tenant.id}:{email}", *MAIL_PER_ADDRESS,
+              message="На этот адрес уже отправлено несколько писем — проверьте почту (и «Спам») или попробуйте через час")
+
+
 async def _email_on(what: str = "email_password"):
     cfg = await integrations.get()
     if not (cfg.auth_on("email") and cfg.auth_on(what)):
@@ -443,6 +464,7 @@ async def email_resend(body: EmailIn, db: DB, tenant: CurrentTenant):
     cfg = await integrations.get()
     email = body.email.lower()
     ident = await _email_ident(db, tenant, email)
+    await _mail_quota(tenant, email)
     if cfg.email and ident and ident.secret_hash and not ident.verified_at:
         token = await _email_token(db, tenant, email, "verify", 72)
         await db.commit()
@@ -476,9 +498,15 @@ async def email_verify(body: TokenIn, request: Request, db: DB, tenant: CurrentT
 @router.post("/email/login", dependencies=[rate_limit("email-login", 10, 300)])
 async def email_login(body: LoginIn, request: Request, db: DB, tenant: CurrentTenant):
     await _email_on()
-    ident = await _email_ident(db, tenant, body.email.lower())
+    email = body.email.lower()
+    fails = f"login-fail:{tenant.id}:{email}"
+    if await hits(fails) >= LOGIN_FAILS[0]:
+        raise HTTPException(429, "Слишком много неверных паролей к этой почте — подождите 15 минут или восстановите пароль")
+    ident = await _email_ident(db, tenant, email)
     if not ident or not ident.secret_hash or not verify_password(ident.secret_hash, body.password):
+        await hit(fails, LOGIN_FAILS[0] + 1, LOGIN_FAILS[1])
         raise HTTPException(401, "Неверный email или пароль")
+    await clear_hits(fails)
     if not ident.verified_at and await _verify_required(tenant, ident):
         raise HTTPException(403, {"code": "email_unverified", "email": ident.provider_uid,
                                   "message": "Подтвердите email: откройте ссылку из письма. Письма нет — отправим ещё раз."})
@@ -507,6 +535,7 @@ async def email_forgot(body: EmailIn, db: DB, tenant: CurrentTenant):
     if not cfg.email:
         raise HTTPException(503, "Восстановление пароля по почте пока недоступно — напишите менеджеру")
     email = body.email.lower()
+    await _mail_quota(tenant, email)
     if await _email_ident(db, tenant, email):
         token = await _email_token(db, tenant, email, "reset", 2)
         await db.commit()
@@ -524,6 +553,7 @@ async def email_reset(body: ResetIn, request: Request, db: DB, tenant: CurrentTe
     ident.verified_at = ident.verified_at or utcnow()
     customer = await db.get(Customer, ident.customer_id)
     await revoke_sessions(db, customer.id)  # новый пароль — выходим на всех устройствах (кроме этого входа)
+    await clear_hits(f"login-fail:{tenant.id}:{t.email}")
     return await _finish(db, request, tenant, customer)
 
 
@@ -538,6 +568,7 @@ async def email_magic(body: EmailIn, db: DB, tenant: CurrentTenant):
     if not cfg.email:
         raise HTTPException(503, "Почта не настроена")
     email = body.email.lower()
+    await _mail_quota(tenant, email)
     token = await _email_token(db, tenant, email, "magic", MAGIC_TTL_H)
     await db.commit()
     await _mail_later(email, *email_tpl.magic_link(tenant, f"{settings.public_url}/auth/email/magic?token={token}"))
@@ -554,6 +585,26 @@ async def customer_by_email(db, tenant, email: str) -> Customer | None:
     return rows[0] if len(rows) == 1 else None  # несколько аккаунтов — не угадываем, человек выберет сам
 
 
+async def login_customer_by_email(db, tenant, email: str) -> Customer | None:
+    """Аккаунт, в который можно войти, доказав владение почтой (ссылка из письма), хотя входа по почте у него нет.
+
+    Почту в карточке клиента может вписать менеджер. Поэтому входим, только если почте можно верить:
+      • у аккаунта ещё нет ни одного способа входа (заведён в CRM или из рассылки) — входить в него больше некому;
+      • или почту подтвердил сам провайдер входа этого аккаунта (VK отдаёт почту в профиле).
+    Иначе — обычный выбор «создать / у меня уже есть аккаунт»."""
+    c = await customer_by_email(db, tenant, email)
+    if not c:
+        return None
+    from app.auth.staff_link import staff_for_customer
+
+    ids = await identities_of(db, c)
+    if any(str((i.data or {}).get("email") or "").lower() == email for i in ids):
+        return c
+    if not ids and not await staff_for_customer(db, c, link=False):  # аккаунт сотрудника так не открываем
+        return c
+    return None
+
+
 @router.post("/email/magic/consume")
 async def email_magic_consume(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant, current: OptCustomer):
     t = await _consume(db, tenant, body.token, "magic")
@@ -562,7 +613,7 @@ async def email_magic_consume(body: TokenIn, request: Request, db: DB, tenant: C
     if ident:
         await claim_email(db, ident)
         return await _finish(db, request, tenant, await db.get(Customer, ident.customer_id))
-    c = await customer_by_email(db, tenant, email)  # владение почтой доказано — привязываем к её аккаунту
+    c = await login_customer_by_email(db, tenant, email)  # владение почтой доказано — привязываем к её аккаунту
     if c:
         c = await attach(db, tenant, c, "email", email, {"email": email})
         return await _finish(db, request, tenant, c)
@@ -580,6 +631,7 @@ async def bind_email_start(body: EmailIn, db: DB, tenant: CurrentTenant, custome
     ident = await _email_ident(db, tenant, email)
     if ident and ident.customer_id == customer.id:
         raise HTTPException(409, "Эта почта уже привязана")
+    await _mail_quota(tenant, email)
     token = await _email_token(db, tenant, email, "bind", 24, customer.id)
     await db.commit()
     await _mail_later(email, *email_tpl.bind_email(tenant, f"{settings.public_url}/auth/email/bind?token={token}"))
@@ -727,13 +779,17 @@ class PasswordIn(BaseModel):
 
 
 @me_router.post("/password", dependencies=[rate_limit("email-login", 10, 300)])
-async def set_password(body: PasswordIn, customer: CurrentCustomer, db: DB):
-    """Пароль для входа по почте: на подтверждённую почту аккаунта. Сменить — нужен текущий пароль."""
+async def set_password(body: PasswordIn, request: Request, customer: CurrentCustomer, db: DB):
+    """Пароль для входа по почте: на подтверждённую почту аккаунта. Сменить — нужен текущий пароль.
+    После смены пароля остальные устройства выходят из аккаунта (текущее остаётся)."""
     ident = next((i for i in await identities_of(db, customer) if i.provider == "email" and i.verified_at), None)
     if not ident:
         raise HTTPException(409, "Сначала привяжите и подтвердите почту")
     if ident.secret_hash and not (body.current_password and verify_password(ident.secret_hash, body.current_password)):
         raise HTTPException(403, "Неверный текущий пароль")
+    changed = bool(ident.secret_hash)
     ident.secret_hash = hash_password(body.password)
+    if changed:
+        await revoke_all(db, customer.tenant_id, "customer", customer.id, keep_token=bearer(request))
     await db.commit()
     return {"ok": True}

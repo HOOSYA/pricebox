@@ -38,6 +38,23 @@ async def issue_session(db: AsyncSession, request: Request, tenant: Tenant, subj
     return token
 
 
+async def revoke_all(db: AsyncSession, tenant_id: int, subject_type: str, subject_id: int,
+                    keep_token: str | None = None) -> None:
+    """Выйти на всех устройствах (кроме текущего): после смены или сброса пароля старые сессии не действуют."""
+    from sqlalchemy import delete
+
+    q = delete(Session).where(Session.tenant_id == tenant_id, Session.subject_type == subject_type,
+                              Session.subject_id == subject_id)
+    if keep_token:
+        q = q.where(Session.token_hash != token_hash(keep_token))
+    await db.execute(q)
+
+
+def bearer(request: Request) -> str | None:
+    auth = request.headers.get("authorization", "")
+    return auth[7:].strip() if auth.lower().startswith("bearer ") else None
+
+
 # ---------------- Контакты ----------------
 
 def _norm(kind: str, value: str | None) -> str | None:
@@ -182,6 +199,7 @@ async def attach(db: AsyncSession, tenant: Tenant, customer: Customer, provider:
         await db.flush()
     elif ident and ident.customer_id != customer.id:
         other = await db.get(Customer, ident.customer_id)
+        await _guard_staff_merge(db, customer, other)
         keep, drop = await pick_keep(db, customer, other)
         customer = await merge_customers(db, keep, drop)
         await db.refresh(ident)
@@ -211,6 +229,24 @@ async def claim_email(db: AsyncSession, ident: AuthIdentity) -> None:
 
 async def revoke_sessions(db: AsyncSession, customer_id: int) -> None:
     await db.execute(delete(Session).where(Session.subject_type == "customer", Session.subject_id == customer_id))
+
+
+async def _guard_staff_merge(db: AsyncSession, current: Customer, other: Customer) -> None:
+    """Самостоятельная привязка (бот, VK, письмо) не объединяет с аккаунтом сотрудника.
+
+    Подтверждение в боте или клик по письму делает тот, кому пришло сообщение, а сессию получает тот, кто начал
+    привязку. Если ссылку подсунули сотруднику («нажмите, чтобы войти»), объединение отдало бы чужому аккаунту
+    доступ к управлению магазином. Такие аккаунты объединяет разработчик в админке."""
+    from app.auth.staff_link import staff_for_customer
+
+    theirs = await staff_for_customer(db, other, link=False)
+    if not theirs:
+        return
+    mine = await staff_for_customer(db, current, link=False)
+    if mine and mine.id == theirs.id:
+        return
+    raise HTTPException(409, "Этот способ входа уже у аккаунта сотрудника магазина. Объединить аккаунты "
+                             "может разработчик: Настройки → Пользователи.")
 
 
 def _clean(profile: dict) -> dict:

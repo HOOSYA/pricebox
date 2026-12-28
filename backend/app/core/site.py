@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from app.core.audit import audit
 from app.core.config import SITE_FILE, settings, site_state
-from app.core.deps import DB, CurrentTenant, get_redis, require_perm
+from app.core.deps import DB, CurrentTenant, get_redis, require_role
 from app.models import StaffUser
 
 log = logging.getLogger("site")
@@ -265,7 +265,17 @@ async def sync_on_start() -> None:
 # ---------------- API ----------------
 
 router = APIRouter(tags=["site"])
-Staff = Annotated[StaffUser, Depends(require_perm("company"))]
+
+
+async def _site_admin(tenant: CurrentTenant, user: Annotated[StaffUser, Depends(require_role("owner"))]) -> StaffUser:
+    """Домен и HTTPS — общие для всего сервера (Caddy, один site.json): меняет только владелец основного магазина
+    или разработчик. Право «Компания» (название, логотип) сюда не пускает — неверный домен кладёт весь сайт."""
+    if tenant.slug != settings.default_tenant and user.role != "developer":
+        raise HTTPException(403, "Адрес сайта настраивается в основном магазине")
+    return user
+
+
+Staff = Annotated[StaffUser, Depends(_site_admin)]
 
 
 @router.get("/api/site/probe/{nonce}", include_in_schema=False)
