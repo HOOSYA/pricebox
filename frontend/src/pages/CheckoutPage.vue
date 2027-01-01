@@ -111,6 +111,47 @@ onMounted(async () => {
   } catch { /* проверим при отправке */ }
 })
 
+// Дописать в открытый заказ: тот же вид, дата и адрес, заказ ещё «Новый» и менеджер разрешил — по умолчанию дописываем
+interface MergeCandidate { id: number; number: number; total: number; positions: number; delivery: string }
+const candidates = ref<MergeCandidate[]>([])
+const mergeTo = ref<number | null>(null)  // null — оформить отдельным заказом
+const mergeNote = ref('')
+const sepChosen = ref(false)  // клиент сам выбрал «отдельным заказом» — не переключаем обратно
+let candSeq = 0
+let candTimer: ReturnType<typeof setTimeout> | undefined
+async function loadCandidates() {
+  const seq = ++candSeq
+  const d = delivery.value
+  if (!auth.isAuthed || !cart.positions || !deliveryValid(d, !!org.value)) { candidates.value = []; mergeTo.value = null; return }
+  const b = deliveryBody(d, !!org.value)
+  const query: Record<string, string | number> = { kind: pre ? 'preorder' : 'order', type: b.type }
+  if (!pre && form.desired_date) query.desired_date = form.desired_date
+  if (b.point_id) query.point_id = b.point_id
+  else if (b.address) query.address = b.address
+  try {
+    const r = await api<{ items: MergeCandidate[] }>('/cart/merge', { query })
+    if (seq !== candSeq) return
+    candidates.value = r.items
+    if (!r.items.some((c) => c.id === mergeTo.value)) mergeTo.value = sepChosen.value || mergeNote.value ? null : r.items[0]?.id ?? null
+  } catch { if (seq === candSeq) { candidates.value = []; mergeTo.value = null } }
+}
+watch(() => [auth.isAuthed, form.desired_date, delivery.value.type, delivery.value.point_id, delivery.value.address, cart.positions], () => {
+  clearTimeout(candTimer)
+  candTimer = setTimeout(loadCandidates, 400)
+}, { immediate: true })
+const mergeOrder = computed(() => candidates.value.find((c) => c.id === mergeTo.value) ?? null)
+
+function done(order: Order, created: boolean) {
+  localStorage.setItem(LAST, JSON.stringify({ type: order.delivery?.type ?? delivery.value.type, point_id: order.delivery?.point_id ?? null }))
+  // Корзина очищается только после того, как сервер сохранил заказ
+  localStorage.removeItem(KEY)
+  sessionStorage.removeItem(DRAFT)
+  cart.clear()
+  haptic('success')
+  auth.init().catch(() => {})
+  router.replace(created ? { path: `/orders/${order.id}`, query: { created: '1' } } : { path: `/orders/${order.id}` })
+}
+
 async function submit() {
   error.value = ''
   if (!contactsOk.value) { editContacts.value = true; error.value = 'Укажите имя и телефон'; return }
@@ -125,6 +166,21 @@ async function submit() {
   }
   busy.value = true
   try {
+    if (mergeOrder.value) {
+      const order = await api<Order & { merged: boolean }>('/cart/merge', {
+        method: 'POST',
+        body: {
+          order_id: mergeOrder.value.id, kind: pre ? 'preorder' : 'order', desired_date: pre ? null : form.desired_date || null,
+          delivery: deliveryBody(delivery.value, !!org.value),
+          items: cart.catalogLines.map((l) => ({ product_id: l.id, qty: l.qty })),
+          custom: pre ? cart.customLines.map((l) => ({ title: l.title, qty: l.qty, unit: l.price_unit === 'piece' ? 'piece' : 'pack' })) : [],
+          comment: form.comment.trim() || null, expected_total: cart.total, idempotency_key: idemKey(),
+        },
+        retry: true,  // ключ повтора в теле: повтор не допишет второй раз
+      })
+      done(order, !order.merged)
+      return
+    }
     const order = await api<Order>('/orders', {
       method: 'POST',
       body: {
@@ -137,17 +193,16 @@ async function submit() {
       },
       retry: true,  // повтор безопасен: ключ повтора в теле, сервер вернёт уже созданный заказ
     })
-    localStorage.setItem(LAST, JSON.stringify({ type: order.delivery?.type ?? delivery.value.type, point_id: order.delivery?.point_id ?? null }))
-    // Корзина очищается только после того, как сервер сохранил заказ
-    localStorage.removeItem(KEY)
-    sessionStorage.removeItem(DRAFT)
-    cart.clear()
-    haptic('success')
-    auth.init().catch(() => {})
-    router.replace({ path: `/orders/${order.id}`, query: { created: '1' } })
+    done(order, true)
   } catch (e) {
     haptic('error')
-    if (e instanceof ApiError && e.status === 409 && e.data?.code === 'cart_changed') {
+    if (e instanceof ApiError && e.status === 409 && e.data?.code === 'merge_unavailable') {
+      // менеджер успел принять заказ (или он больше не подходит) — предлагаем оформить отдельно
+      mergeNote.value = String(e.data.message || 'В этот заказ уже нельзя дописать — оформите отдельным заказом.')
+      candidates.value = candidates.value.filter((c) => c.id !== mergeTo.value)
+      mergeTo.value = null
+      loadCandidates()
+    } else if (e instanceof ApiError && e.status === 409 && e.data?.code === 'cart_changed') {
       changes.value = cart.applyQuote(e.data.quote as Quote)
       error.value = cart.positions ? 'Цены или наличие изменились. Проверьте заказ и отправьте ещё раз.' : `Позиций из заказа больше нет в ${pre ? 'каталоге' : 'прайсе'}.`
     } else if (e instanceof ApiError && e.status === 409 && e.data?.code === 'preorder_closed') {
@@ -266,12 +321,34 @@ async function submit() {
           <textarea v-model="form.comment" class="input h-24 resize-none py-3" maxlength="2000" placeholder="Например: удобное время звонка, пожелания по сборке" /></label>
       </section>
 
+      <!-- Открытый заказ на ту же дату и адрес: дописать в него или оформить отдельно -->
+      <section v-if="candidates.length || mergeNote" class="card p-4" aria-labelledby="merge-h">
+        <p id="merge-h" class="px-1 text-sm font-semibold">У вас уже есть {{ pre ? 'предзаказ' : 'заказ' }} на эту дату и адрес</p>
+        <p v-if="mergeNote" class="mt-2 rounded-2xl bg-amber-50 p-3 text-sm dark:bg-night-line">{{ mergeNote }}</p>
+        <div class="mt-2 space-y-2" role="radiogroup">
+          <label v-for="c in candidates" :key="c.id"
+            class="flex min-h-[52px] cursor-pointer items-center gap-3 rounded-2xl border px-3 py-2.5"
+            :class="mergeTo === c.id ? 'border-wine-600 bg-wine-50 dark:bg-night-line' : 'border-wine-100 dark:border-night-line'">
+            <input v-model="mergeTo" type="radio" name="merge" :value="c.id" @change="sepChosen = false" class="h-5 w-5 shrink-0 accent-wine-700" />
+            <span class="min-w-0 flex-1">
+              <span class="block text-sm font-medium">Добавить в {{ pre ? 'предзаказ' : 'заказ' }} №{{ c.number }}</span>
+              <span class="block truncate text-xs tabular-nums muted">{{ money(c.total) }} · {{ c.positions }} {{ plural(c.positions, 'позиция', 'позиции', 'позиций') }}<template v-if="c.delivery"> · {{ c.delivery }}</template></span>
+            </span>
+          </label>
+          <label class="flex min-h-[52px] cursor-pointer items-center gap-3 rounded-2xl border px-3 py-2.5"
+            :class="mergeTo === null ? 'border-wine-600 bg-wine-50 dark:bg-night-line' : 'border-wine-100 dark:border-night-line'">
+            <input v-model="mergeTo" type="radio" name="merge" :value="null" @change="sepChosen = true" class="h-5 w-5 shrink-0 accent-wine-700" />
+            <span class="text-sm font-medium">Оформить отдельным {{ pre ? 'предзаказом' : 'заказом' }}</span>
+          </label>
+        </div>
+      </section>
+
       <p class="px-1 text-xs leading-relaxed muted">
         {{ pre ? 'Предзаказ' : 'Заказ' }} — это заявка менеджеру. Наличие и условия менеджер подтвердит после оформления. Оплата на сайте не требуется.
       </p>
       <p v-if="error" class="rounded-2xl bg-wine-50 p-3 text-sm font-medium text-wine-800 dark:bg-night-line dark:text-wine-100">{{ error }}</p>
       <button class="btn-primary h-14 w-full text-base" :disabled="busy || !cart.positions || (pre ? !preorder.open : !!ordering && !ordering.open)">
-        <Icon v-if="!busy" name="send" :size="20" />{{ busy ? 'Отправляем…' : (pre ? 'Отправить предзаказ' : 'Отправить заказ') + (disc.total > 0 ? ` · ${money(disc.total)}` : '') }}
+        <Icon v-if="!busy" name="send" :size="20" />{{ busy ? 'Отправляем…' : mergeOrder ? `Добавить в №${mergeOrder.number}` + (disc.total > 0 ? ` · +${money(disc.total)}` : '') : (pre ? 'Отправить предзаказ' : 'Отправить заказ') + (disc.total > 0 ? ` · ${money(disc.total)}` : '') }}
       </button>
     </form>
   </main>

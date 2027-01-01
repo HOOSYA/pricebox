@@ -235,6 +235,13 @@ async def ensure_ordering_open(db: AsyncSession, tenant: Tenant, customer: Custo
         raise HTTPException(409, {"code": "ordering_closed", "message": st["message"], "ordering": st})
 
 
+async def org_chat_common(db: AsyncSession, tenant: Tenant, manager_id: int | None) -> bool:
+    """Чат нового заказа ИП по умолчанию в общем чате (rules.org_chat == "common")."""
+    from app.orders import rules
+
+    return rules.merged(tenant, await db.get(StaffUser, manager_id) if manager_id else None)["org_chat"] == "common"
+
+
 async def create_order(
     db: AsyncSession, tenant: Tenant, customer: Customer, *, items: list[tuple[int, int]], contact: dict,
     comment: str | None, desired_date: date | None, idempotency_key: str, expected_total: Decimal | None,
@@ -293,14 +300,17 @@ async def create_order(
 
     # в ИП скидка одна на организацию — скидка владельца
     disc = clamp_discount(tenant, (await orgs.pricing_customer(db, org, customer)).discount_pct)
+    mid = await active_manager_id(db, customer)
     order = Order(
         tenant_id=tenant.id, number=await next_number(db, tenant), customer_id=customer.id, status="new",
         contact=contact, comment=comment, desired_date=desired_date, subtotal=q2(total),
         delivery=delivery, discount_pct=disc,
         total=with_discount(total, disc), kind=kind, preorder_round=pre_round,
         price_version_id=None if kind == "preorder" else tenant.current_price_version_id, idempotency_key=idempotency_key,
-        manager_id=await active_manager_id(db, customer),  # заказ сразу уходит закреплённому менеджеру
+        manager_id=mid,  # заказ сразу уходит закреплённому менеджеру
         org_id=org.org.id if org else None, point_id=(delivery or {}).get("point_id") if org else None,
+        # ИП: ветка адреса или сразу в общем чате — как настроил менеджер клиента (или компания)
+        chat_in_common=bool(org) and await org_chat_common(db, tenant, mid),
     )
     order.items = [
         OrderItem(product_id=l.product.id, title=l.product.title, pack_qty=l.pi.pack_qty, price_unit=l.pi.price_unit,

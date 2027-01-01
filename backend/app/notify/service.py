@@ -467,7 +467,7 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
         from app.orders.events import publish
 
         await publish(o.tenant_id, o.customer_id, o.id, kind)
-    if kind.startswith(("item:", "decision:", "chat:", "claim:", "rating:", "wh:", "claimres:", "cedit:", "creq:", "cres:")):
+    if kind.startswith(("item:", "decision:", "chat:", "claim:", "rating:", "wh:", "claimres:", "cedit:", "creq:", "cres:", "added:")):
         return await notify_work(db, ctx, kind)
     retry = False
     from app.orders.team import order_recipients
@@ -690,6 +690,17 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
                     + (f"\n{esc(it.wh_note)}" if it.wh_note else "") + "\n\nКлиент пока не видит — решите в заказе.")
             await send(chats, text, staff_kb, "wh", (f"Склад, заказ №{o.number}",
                        f"«{it.title}»: {what.lower()}{extra}" + (f". {it.wh_note}" if it.wh_note else "")), "order_chat")
+        return retry
+
+    if kind.startswith("added:"):
+        # Клиент дописал корзину в свой «Новый» заказ — менеджеру заказа (без менеджера — старшим)
+        h = await db.get(OrderStatusHistory, int(kind.split(":")[1]))
+        if not h or h.order_id != o.id:
+            return False
+        what = (h.comment or "Клиент дописал позиции").removeprefix("Клиент дописал: ")
+        await send(order_recipients(tenant, staff, o.manager_id, "order_new"),
+                   f"<b>Заказ №{o.number}</b> · {who}: клиент дописал позиции\n{esc(what)}", staff_kb, "added",
+                   (f"Заказ №{o.number}: клиент дописал позиции", f"{name_raw}: {what}"), "order_new")
         return retry
 
     if kind.startswith("rating:"):

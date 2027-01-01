@@ -32,6 +32,7 @@ from app.core import site as site_router
 from app.notify import texts_api
 from app.orders import router as orders_router
 from app.orders import changes as orders_changes
+from app.orders import merge_api as orders_merge
 from app.orders import team_api as orders_team
 from app.orders import work_api as orders_work
 from app.orders import preorder_api
@@ -166,6 +167,7 @@ app.include_router(orgs_api.me)
 app.include_router(orgs_api.invite)
 app.include_router(orgs_api.admin)
 app.include_router(orders_cart.router)
+app.include_router(orders_merge.router)
 app.include_router(orders_feedback.router)
 app.include_router(mailing_router.router)
 app.include_router(mailing_router.public)
