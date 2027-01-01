@@ -9,7 +9,8 @@ import { useInfo } from '@/stores/info'
 import { api, ApiError, isOffline, newKey } from '@/api/client'
 import type { CustomerPoint, DeliveryInput, Order, Quote } from '@/api/types'
 import DeliveryPicker from '@/components/DeliveryPicker.vue'
-import { deliveryBody, deliveryValid } from '@/composables/delivery'
+import { deliveryBody, deliveryValid, useDeliveryOptions } from '@/composables/delivery'
+import DatePick from '@/components/DatePick.vue'
 import { money, plural } from '@/api/format'
 import { haptic } from '@/composables/telegram'
 import Icon from '@/components/Icon.vue'
@@ -82,6 +83,10 @@ const today = new Date()
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 const minDate = iso(today)
 const maxDate = iso(new Date(today.getTime() + 90 * 864e5))
+void minDate; void maxDate
+const dopts = useDeliveryOptions()
+const allowedDays = computed(() => (delivery.value.type && dopts.value?.days?.[delivery.value.type]) || [0, 1, 2, 3, 4, 5, 6])
+const dateRequired = computed(() => allowedDays.value.length < 7)
 
 watch(() => auth.customer, (c) => {
   if (!c) return
@@ -112,6 +117,10 @@ async function submit() {
   if (!deliveryValid(delivery.value, !!org.value) || (org.value && !delivery.value.point_id && !org.value.owner)) {
     error.value = !delivery.value.type ? 'Выберите способ получения' : org.value ? 'Выберите адрес организации' : 'Укажите адрес доставки'
     deliveryEl.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    return
+  }
+  if (!pre && dateRequired.value && !form.desired_date) {
+    error.value = 'Выберите дату получения'
     return
   }
   busy.value = true
@@ -251,8 +260,8 @@ async function submit() {
       </section>
 
       <section class="card space-y-3 p-4">
-        <label v-if="!pre" class="block"><span class="mb-1 block text-xs font-medium muted">Желаемая дата получения</span>
-          <input v-model="form.desired_date" class="input min-w-0 appearance-none" type="date" :min="minDate" :max="maxDate" /></label>
+        <div v-if="!pre"><span class="mb-1.5 block text-xs font-medium muted">{{ dateRequired ? 'Дата получения *' : 'Желаемая дата получения' }}</span>
+          <DatePick v-model="form.desired_date" :days="allowedDays" :required="dateRequired" /></div>
         <label class="block"><span class="mb-1 block text-xs font-medium muted">Комментарий к заказу</span>
           <textarea v-model="form.comment" class="input h-24 resize-none py-3" maxlength="2000" placeholder="Например: удобное время звонка, пожелания по сборке" /></label>
       </section>

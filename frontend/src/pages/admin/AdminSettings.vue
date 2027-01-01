@@ -7,6 +7,7 @@ import { dateTime } from '@/api/format'
 import Icon from '@/components/Icon.vue'
 import OrderingWindow, { type Window } from '@/components/admin/OrderingWindow.vue'
 import ClientRules, { type Rules } from '@/components/admin/ClientRules.vue'
+import DeliverySettings from '@/components/admin/DeliverySettings.vue'
 import BotCard, { type BotStatus } from '@/components/admin/BotCard.vue'
 // Большие разделы — отдельными файлами, грузятся при открытии (страница настроек была самой тяжёлой в управлении,
 // а открывают чаще всего «Профиль» и «Приём заказов»)
@@ -33,7 +34,7 @@ interface Integr {
 }
 interface Recip { chat_id: string; name: string }
 
-type Sec = 'account' | 'company' | 'site' | 'modules' | 'bot_texts' | 'ordering' | 'telegram' | 'staff' | 'dev' | 'login' | 'access' | 'perms' | 'backups' | 'crocus'
+type Sec = 'account' | 'company' | 'site' | 'modules' | 'bot_texts' | 'ordering' | 'delivery' | 'telegram' | 'staff' | 'dev' | 'login' | 'access' | 'perms' | 'backups' | 'crocus'
 const route = useRoute()
 const router = useRouter()
 const me = ref<Staff | null>(null)
@@ -222,6 +223,7 @@ const GROUPS = computed(() => [
       { k: 'bot_texts', l: 'Тексты ботов', d: 'Сообщения, кнопки и описание бота', icon: 'chat' },
     ] : []),
     ...(can('orders') || can('ordering_shop') ? [{ k: 'ordering', l: 'Приём заказов', d: 'Дни, часы, правка клиентом', icon: 'clock' }] : []),
+    ...(can('delivery') || can('orders') ? [{ k: 'delivery', l: 'Доставка', d: 'Дни, адрес склада, подсказки', icon: 'truck' }] : []),
     ...(can('notify_settings') ? [{ k: 'telegram', l: 'Оповещения', d: 'Кому приходят заказы', icon: 'send' }] : []),
     ...(can('staff') || can('orders') ? [{ k: 'staff', l: 'Сотрудники', d: 'Приглашения и роли', icon: 'users' }] : []),
     ...(isOwner.value ? [{ k: 'backups', l: 'Резервные копии', d: 'Копии базы и восстановление', icon: 'box' }] : []),
@@ -383,6 +385,8 @@ const initials = (s: Staff) => (s.account || s.name || s.email || '?').trim().sp
         </div>
 
         <!-- ===== Приём заказов ===== -->
+        <DeliverySettings v-if="tab === 'delivery'" />
+
         <div v-if="tab === 'ordering' && ordering" class="grid gap-4">
           <OrderingWindow :model-value="ordering.shop" title="Для всех клиентов" :state="ordering.state_shop"
             hint="Общие дни и часы приёма заказов."

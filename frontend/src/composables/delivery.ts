@@ -1,3 +1,5 @@
+import { ref } from 'vue'
+import { api } from '@/api/client'
 import type { Delivery, DeliveryInput, DeliveryType } from '@/api/types'
 
 export const DELIVERY_TYPES: { id: DeliveryType; label: string; hint: string; icon: string }[] = [
@@ -30,3 +32,25 @@ export function deliveryPlace(d: Delivery | null | undefined): string {
   if (!d || d.type === 'pickup') return ''
   return [d.title, d.address].filter(Boolean).join(', ')
 }
+
+// ---------- Настройки доставки магазина: дни, адрес склада, подсказки ----------
+
+export interface DeliveryOptions {
+  days: Record<DeliveryType, number[]>  // 0 = пн … 6 = вс
+  enabled: Record<DeliveryType, boolean>
+  pickup_address: string
+  notes: Record<DeliveryType, string>
+}
+const opts = ref<DeliveryOptions | null>(null)
+let loading: Promise<void> | null = null
+export function useDeliveryOptions() {
+  if (!opts.value && !loading) {
+    loading = api<DeliveryOptions>('/delivery/options', { retry: true })
+      .then((o) => { opts.value = o })
+      .catch(() => { /* без настроек — все дни, без подсказок */ })
+      .finally(() => { loading = null })
+  }
+  return opts
+}
+/** День недели даты 0 = пн … 6 = вс */
+export const weekday = (d: Date) => (d.getDay() + 6) % 7

@@ -262,6 +262,10 @@ async def create_order(
     if len(items) > MAX_LINES:
         raise HTTPException(422, f"Не больше {MAX_LINES} позиций в одном заказе")
     validate_desired_date(desired_date)
+    if kind != "preorder" and isinstance(delivery, dict):
+        from app.orders.delivery import check_date
+
+        check_date(tenant, delivery.get("type"), desired_date)
     pre_round = None
     if kind == "preorder":
         from app.orders import preorder as pre

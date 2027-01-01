@@ -16,6 +16,40 @@ from app.orders import events
 
 TYPES = {"internal": "Наша доставка", "pickup": "Самовывоз", "external": "Такси / курьер"}
 MAX_POINTS = 50
+WEEKDAYS = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+WEEKDAYS_FULL = ("понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье")
+
+
+# ---------------- Настройки доставки магазина (tenant.settings["delivery"]) ----------------
+# days: тип → дни недели (0 = пн … 6 = вс), в которые можно выбрать дату получения; по умолчанию все.
+# pickup_address: откуда забирать самовывоз. notes: тип → подсказка клиенту при оформлении (многострочная).
+
+def settings_of(tenant) -> dict:
+    raw = (tenant.settings or {}).get("delivery") or {}
+    days_raw = raw.get("days") or {}
+    days = {}
+    for t in TYPES:
+        v = days_raw.get(t)
+        days[t] = sorted({int(x) for x in v if isinstance(x, int) and 0 <= x <= 6}) if isinstance(v, list) else list(range(7))
+    notes = {t: str((raw.get("notes") or {}).get(t) or "")[:1000] for t in TYPES}
+    return {"days": days, "pickup_address": str(raw.get("pickup_address") or "")[:300], "notes": notes,
+            "enabled": {t: bool(days[t]) for t in TYPES}}
+
+
+def check_date(tenant, dtype: str | None, d) -> None:
+    """Дата получения должна попадать в дни этого способа. Если дни ограничены — дата обязательна."""
+    if not dtype or dtype not in TYPES:
+        return
+    allowed = settings_of(tenant)["days"][dtype]
+    if not allowed:
+        raise HTTPException(422, f"{TYPES[dtype]} сейчас недоступна — выберите другой способ получения")
+    if d is None:
+        if len(allowed) < 7:
+            raise HTTPException(422, "Выберите дату получения")
+        return
+    if d.weekday() not in allowed:
+        names = ", ".join(WEEKDAYS[i] for i in allowed)
+        raise HTTPException(422, f"{TYPES[dtype]} — только по дням: {names}. Выберите другую дату")
 
 
 class PointIn(BaseModel):
@@ -282,3 +316,50 @@ async def set_order_delivery(oid: int, body: DeliveryIn, db: DB, tenant: Current
     await db.commit()
     await events.publish(o.tenant_id, o.customer_id, o.id, "updated")
     return await _order_detail(db, tenant, o)
+
+
+# ---------------- Настройки доставки: клиенту (оформление) и сотруднику ----------------
+from app.core.deps import CurrentStaff  # noqa: E402
+from app.orders import team  # noqa: E402
+
+public_router = APIRouter(prefix="/api/delivery", tags=["delivery"])
+
+
+@public_router.get("/options")
+async def delivery_options(tenant: CurrentTenant):
+    """Для оформления: способы получения, дни, адрес склада, подсказки. Без входа — это не секрет."""
+    return {**settings_of(tenant), "types": TYPES}
+
+
+class DeliverySettingsIn(BaseModel):
+    days: dict[str, list[int]] | None = None
+    pickup_address: str | None = Field(default=None, max_length=300)
+    notes: dict[str, str] | None = None
+
+
+@admin_router.get("/delivery-settings")
+async def get_delivery_settings(tenant: CurrentTenant, staff: CurrentStaff):
+    return {**settings_of(tenant), "types": TYPES, "can_edit": team.has(staff, "delivery")}
+
+
+@admin_router.put("/delivery-settings")
+async def set_delivery_settings(body: DeliverySettingsIn, db: DB, tenant: CurrentTenant, staff: CurrentStaff):
+    if not team.has(staff, "delivery"):
+        raise HTTPException(403, "Нет права «Настройки доставки»")
+    cur = dict((tenant.settings or {}).get("delivery") or {})
+    if body.days is not None:
+        days = {**(cur.get("days") or {})}
+        for t, v in body.days.items():
+            if t in TYPES:
+                days[t] = sorted({int(x) for x in v if 0 <= int(x) <= 6})
+        if not any(days.get(t, list(range(7))) for t in TYPES):
+            raise HTTPException(422, "Оставьте хотя бы один способ получения хотя бы в один день")
+        cur["days"] = days
+    if body.pickup_address is not None:
+        cur["pickup_address"] = body.pickup_address.strip()
+    if body.notes is not None:
+        cur["notes"] = {**(cur.get("notes") or {}), **{t: (v or "").strip()[:1000] for t, v in body.notes.items() if t in TYPES}}
+    tenant.settings = {**(tenant.settings or {}), "delivery": cur}
+    await audit(db, tenant.id, staff.id, "delivery.settings", "tenant", tenant.id, cur, None)
+    await db.commit()
+    return await get_delivery_settings(tenant, staff)
