@@ -157,3 +157,49 @@ async def get_notify(staff: CurrentStaff):
     cur = (staff.settings or {}).get("notify") or {}
     return {"notify": {k: cur.get(k, True) for k in team.NOTIFY_EVENTS}, "events": team.NOTIFY_EVENTS,
             "telegram": bool(staff.telegram_id)}
+
+
+# ---------------- Что клиент может сам сделать с заказом ----------------
+
+def _rules_out(tenant, staff) -> dict:
+    from app.orders import rules
+
+    own = team.has(staff, "orders") and not team.is_senior(staff)
+    return {
+        "shop": rules.merged(tenant, None),
+        "mine": rules.merged(tenant, staff) if own else None,
+        "mine_set": rules.clean((staff.settings or {}).get("client_rules")) if own else None,
+        "can_edit_shop": team.has(staff, "ordering_shop"),
+        "labels": rules.LABELS,
+    }
+
+
+@router.get("/client-rules")
+async def get_client_rules(tenant: CurrentTenant, staff: CurrentStaff):
+    return _rules_out(tenant, staff)
+
+
+class ClientRulesIn(BaseModel):
+    rules: dict
+    reset: bool = False  # «мои»: вернуться к настройкам компании
+
+
+@router.put("/client-rules/{scope}")
+async def set_client_rules(scope: str, body: ClientRulesIn, request: Request, db: DB, tenant: CurrentTenant,
+                           staff: SalesStaff):
+    from app.orders import rules
+
+    data = rules.clean(body.rules)
+    if scope == "shop":
+        if not team.has(staff, "ordering_shop"):
+            raise HTTPException(403, "Нет права «Приём заказов для всех»")
+        tenant.settings = {**(tenant.settings or {}), "client_rules": {
+            **rules.clean((tenant.settings or {}).get("client_rules")), **data}}
+    elif scope == "mine":
+        cur = {} if body.reset else rules.clean((staff.settings or {}).get("client_rules"))
+        staff.settings = {**(staff.settings or {}), "client_rules": {**cur, **data}}
+    else:
+        raise HTTPException(404, "Неизвестная настройка")
+    await audit(db, tenant.id, staff.id, f"client_rules.{scope}", "tenant", tenant.id, data, request)
+    await db.commit()
+    return _rules_out(tenant, staff)

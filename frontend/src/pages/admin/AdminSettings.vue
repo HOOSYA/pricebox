@@ -6,6 +6,7 @@ import { adminApi, can as hasPerm } from '@/api/admin'
 import { dateTime } from '@/api/format'
 import Icon from '@/components/Icon.vue'
 import OrderingWindow, { type Window } from '@/components/admin/OrderingWindow.vue'
+import ClientRules, { type Rules } from '@/components/admin/ClientRules.vue'
 import BotCard, { type BotStatus } from '@/components/admin/BotCard.vue'
 // Большие разделы — отдельными файлами, грузятся при открытии (страница настроек была самой тяжёлой в управлении,
 // а открывают чаще всего «Профиль» и «Приём заказов»)
@@ -81,7 +82,15 @@ const setEvent = (k: string, on: boolean) => run('account', async () => {
 // ---------- приём заказов: общий (старший) и для своих клиентов (менеджер)
 interface Ordering { shop: Window; mine: Window | null; can_edit_shop: boolean; state_shop: { open: boolean; message: string }; state_mine: { open: boolean; message: string } | null; show_item_marks: boolean }
 const ordering = ref<Ordering | null>(null)
-async function loadOrdering() { ordering.value = await adminApi<Ordering>('/admin/ordering') }
+async function loadOrdering() {
+  ordering.value = await adminApi<Ordering>('/admin/ordering')
+  clientRules.value = await adminApi<RulesResp>('/admin/client-rules').catch(() => null)
+}
+interface RulesResp { shop: Rules; mine: Rules | null; mine_set: Partial<Rules> | null; can_edit_shop: boolean }
+const clientRules = ref<RulesResp | null>(null)
+const saveRules = (scope: 'shop' | 'mine', rules: Partial<Rules>, reset = false) => run('ordering', async () => {
+  clientRules.value = await adminApi<RulesResp>(`/admin/client-rules/${scope}`, { method: 'PUT', body: { rules, reset } })
+}, 'Сохранено')
 const saveWindow = (scope: 'shop' | 'mine', w: Window) => run('ordering', async () => {
   ordering.value = await adminApi<Ordering>(`/admin/ordering/${scope}`, { method: 'PUT', body: w })
 }, 'Сохранено')
@@ -212,7 +221,7 @@ const GROUPS = computed(() => [
       { k: 'modules', l: 'Модули', d: 'Дополнительные возможности', icon: 'grid' },
       { k: 'bot_texts', l: 'Тексты ботов', d: 'Сообщения, кнопки и описание бота', icon: 'chat' },
     ] : []),
-    ...(can('orders') || can('ordering_shop') ? [{ k: 'ordering', l: 'Приём заказов', d: 'Дни и часы', icon: 'clock' }] : []),
+    ...(can('orders') || can('ordering_shop') ? [{ k: 'ordering', l: 'Приём заказов', d: 'Дни, часы, правка клиентом', icon: 'clock' }] : []),
     ...(can('notify_settings') ? [{ k: 'telegram', l: 'Оповещения', d: 'Кому приходят заказы', icon: 'send' }] : []),
     ...(can('staff') || can('orders') ? [{ k: 'staff', l: 'Сотрудники', d: 'Приглашения и роли', icon: 'users' }] : []),
     ...(isOwner.value ? [{ k: 'backups', l: 'Резервные копии', d: 'Копии базы и восстановление', icon: 'box' }] : []),
@@ -393,6 +402,14 @@ const initials = (s: Staff) => (s.account || s.name || s.email || '?').trim().sp
               <span class="absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all" :class="ordering.show_item_marks ? 'left-[22px]' : 'left-0.5'" />
             </button>
           </section>
+          <template v-if="clientRules">
+            <ClientRules :model-value="clientRules.shop" title="Правка заказа клиентом — для всех"
+              hint="Что клиент может сделать со своим заказом сам, без чата."
+              :disabled="!clientRules.can_edit_shop" :busy="busy === 'ordering'" @save="saveRules('shop', $event)" />
+            <ClientRules v-if="clientRules.mine" :model-value="clientRules.mine" title="Правка заказа — мои клиенты"
+              hint="Ваши правила для ваших клиентов — поверх общих." :custom="!!clientRules.mine_set && Object.keys(clientRules.mine_set).length > 0"
+              :busy="busy === 'ordering'" @save="saveRules('mine', $event)" @reset="saveRules('mine', {}, true)" />
+          </template>
           <p v-if="msg.ordering.err" class="text-sm font-medium text-red-700 dark:text-red-300">{{ msg.ordering.err }}</p>
           <p v-if="msg.ordering.ok" class="text-sm font-medium text-emerald-700 dark:text-emerald-400">{{ msg.ordering.ok }}</p>
         </div>
