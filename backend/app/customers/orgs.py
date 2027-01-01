@@ -301,6 +301,9 @@ async def sync_manager(db: AsyncSession, customer: Customer, manager_id: int | N
     ids = [c for c in await member_ids(db, org.id) if c != customer.id]
     if ids:
         await db.execute(update(Customer).where(Customer.id.in_(ids)).values(manager_id=manager_id))
+        from app.orders.service import adopt_orphan_orders
+
+        await adopt_orphan_orders(db, ids)
         if move_open:
             from app.orders.service import ACTIVE
 
@@ -334,6 +337,9 @@ async def join(db: AsyncSession, org: CustomerOrg, c: Customer, point_ids: list[
         db.add(CustomerOrgMemberPoint(member_id=m.id, point_id=pid))
     owner = await db.get(Customer, org.owner_customer_id)
     c.manager_id = org.manager_id if org.manager_id else (owner.manager_id if owner else c.manager_id)
+    from app.orders.service import adopt_orphan_orders
+
+    await adopt_orphan_orders(db, [c.id])
     if not c.company:
         c.company = org.name
     if owner and owner.access == "approved" and c.access != "approved":
@@ -375,6 +381,9 @@ async def transfer_owner(db: AsyncSession, org: CustomerOrg, new_member: Custome
     new_customer = await db.get(Customer, new_member.customer_id)
     if not new_customer.manager_id and org.manager_id:
         new_customer.manager_id = org.manager_id
+        from app.orders.service import adopt_orphan_orders
+
+        await adopt_orphan_orders(db, [new_customer.id])
     if not new_customer.discount_pct and old_customer and old_customer.discount_pct:
         new_customer.discount_pct = old_customer.discount_pct
     owner.role, owner.all_points = "member", True

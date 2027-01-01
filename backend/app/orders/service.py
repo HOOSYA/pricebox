@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.catalog.public import media_url
@@ -202,6 +202,24 @@ async def active_manager_id(db: AsyncSession, customer: Customer) -> int | None:
         return None
     m = await db.get(StaffUser, customer.manager_id)
     return m.id if m and m.is_active else None
+
+
+async def adopt_orphan_orders(db: AsyncSession, customer_ids: list[int]) -> None:
+    """Заказы, оформленные, пока у клиента не было менеджера, переходят к его менеджеру (любой статус).
+
+    Вызывать после того, как клиенту (клиентам) проставили manager_id. Чужие заказы не трогает:
+    только ``manager_id IS NULL``.
+    """
+    ids = [i for i in customer_ids if i]
+    if not ids:
+        return
+    await db.flush()
+    mgr = (select(Customer.manager_id).where(Customer.id == Order.customer_id)
+           .where(Customer.manager_id.is_not(None)).scalar_subquery())
+    await db.execute(update(Order).where(Order.customer_id.in_(ids), Order.manager_id.is_(None),
+                                         Order.customer_id.in_(select(Customer.id).where(
+                                             Customer.id.in_(ids), Customer.manager_id.is_not(None))))
+                     .values(manager_id=mgr).execution_options(synchronize_session=False))
 
 
 async def ordering_for(db: AsyncSession, tenant: Tenant, customer: Customer | None) -> dict:

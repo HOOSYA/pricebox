@@ -48,6 +48,7 @@ async def assign_manager(cid: int, body: AssignIn, request: Request, db: DB, ten
     from app.customers import orgs
 
     await orgs.sync_manager(db, c, body.manager_id, body.move_open_orders)  # владелец ИП — менеджер всей организации
+    await service.adopt_orphan_orders(db, [c.id])  # заказы, оформленные без менеджера, — теперь его
     await audit(db, tenant.id, staff.id, "customer.manager", "customer", c.id, {"from": old, "to": body.manager_id}, request)
     await db.commit()
     return {"ok": True, "manager_id": c.manager_id}
@@ -72,6 +73,7 @@ async def assign_many(body: BulkAssignIn, request: Request, db: DB, tenant: Curr
 
     for c in (await db.execute(select(Customer).where(Customer.id.in_(ids)))).scalars():
         await orgs.sync_manager(db, c, body.manager_id)
+    await service.adopt_orphan_orders(db, ids)
     await audit(db, tenant.id, staff.id, "customer.manager_bulk", "customer", None, {"ids": ids, "to": body.manager_id}, request)
     await db.commit()
     return {"ok": True, "count": len(ids)}

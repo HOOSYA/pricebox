@@ -367,6 +367,9 @@ async def enter(body: TokenIn, request: Request, db: DB, tenant: CurrentTenant, 
         contact.customer_id, contact.last_visit_at = c.id, utcnow()
         if not c.manager_id and contact.staff_id:
             c.manager_id = contact.staff_id
+            from app.orders.service import adopt_orphan_orders
+
+            await adopt_orphan_orders(db, [c.id])
     # Вход с нового устройства (пересланное письмо, чужой компьютер) — сообщение владельцу в бот или письмом
     return await _finish(db, request, tenant, c, alert=True)
 
