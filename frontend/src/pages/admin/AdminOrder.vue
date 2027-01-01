@@ -12,6 +12,7 @@ import { callTo, telHref } from '@/composables/telegram'
 import BottomSheet from '@/components/BottomSheet.vue'
 import OrderChatCard from '@/components/admin/OrderChatCard.vue'
 import OrderOrgCard from '@/components/admin/OrderOrgCard.vue'
+import ChangeRequestCard from '@/components/admin/ChangeRequestCard.vue'
 import { useLive } from '@/composables/live'
 import DeliveryPicker from '@/components/DeliveryPicker.vue'
 import { deliveryBody, deliveryIcon, deliveryPlace, deliveryValid } from '@/composables/delivery'
@@ -273,6 +274,8 @@ const NOTIF: Record<string, string> = { order_new: 'Новый заказ', orde
     <div class="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px] lg:mt-5">
       <!-- На телефоне обе колонки «растворяются» в одну сетку, чтобы во вкладке «Детали» поставить клиента первым -->
       <div class="max-lg:contents lg:space-y-4">
+        <!-- Запрос клиента на изменение: применить / отклонить -->
+        <ChangeRequestCard :order="o" @update="o = $event" />
         <!-- Претензия клиента -->
         <section v-if="o.claim_status === 'open'" class="card border border-amber-300 bg-amber-50/80 p-5 dark:border-amber-800/60 dark:bg-amber-900/20">
           <p class="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-100"><Icon name="alert" :size="18" />Открыта претензия клиента</p>

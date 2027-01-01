@@ -55,6 +55,8 @@ export interface AdminOrder extends Order {
   allowed?: OrderStatus[]
   editable?: boolean
   warehouse?: { state: 'picking' | 'picked' | null; by: string | null; started_at: string | null; done_at: string | null }
+  /** В списке заказов: есть открытый запрос клиента на изменение */
+  has_request?: boolean
 }
 
 export interface OrderList {

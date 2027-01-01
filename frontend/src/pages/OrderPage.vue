@@ -9,6 +9,7 @@ import { useCart } from '@/stores/cart'
 import { useAuth } from '@/stores/auth'
 import Icon from '@/components/Icon.vue'
 import OrderChat from '@/components/OrderChat.vue'
+import OrderEdit from '@/components/OrderEdit.vue'
 import BottomSheet from '@/components/BottomSheet.vue'
 import type { Photo } from '@/api/types'
 import { useLive } from '@/composables/live'
@@ -121,11 +122,8 @@ async function repeat() {
   } catch (e) { note.value = (e as Error).message } finally { busy.value = false }
 }
 
-async function cancel() {
-  if (!confirm('Отменить заказ?')) return
-  busy.value = true
-  try { order.value = await api<Order>(`/orders/${props.id}/cancel`, { method: 'POST' }); await load() } catch (e) { note.value = (e as Error).message } finally { busy.value = false }
-}
+// Изменение заказа клиентом (состав, дата и доставка, отмена) — по правилам магазина, см. OrderEdit
+function edited(o: Order) { order.value = o; note.value = ''; chatTick.value++ }
 </script>
 
 <template>
@@ -219,6 +217,8 @@ async function cancel() {
         </div>
         <p class="mt-2 text-xs muted">Цены на момент оформления. Итоговую сумму подтверждает менеджер.</p>
       </section>
+
+      <OrderEdit :order="order" @update="edited" @note="note = $event" />
 
       <!-- Претензия: статус -->
       <section v-if="order.claim_status" class="card mt-4 flex items-start gap-3 p-4 text-sm"
@@ -317,7 +317,6 @@ async function cancel() {
       <p v-if="note" class="mt-4 rounded-2xl bg-wine-50 p-3 text-sm dark:bg-night-line">{{ note }}</p>
       <div class="mt-4 grid gap-2">
         <button class="btn-primary" :disabled="busy" @click="repeat"><Icon name="refresh" :size="18" />Повторить заказ</button>
-        <button v-if="order.status === 'new' && order.can_act !== false" class="btn-ghost" :disabled="busy" @click="cancel">Отменить заказ</button>
         <RouterLink v-if="created" to="/catalog" class="btn-ghost">Вернуться в каталог</RouterLink>
       </div>
     </template>

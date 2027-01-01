@@ -94,7 +94,7 @@ async def list_orders(
                                     .group_by(Order.status))).all())
     return {
         "items": [{**service.order_out(o, telegram=tg.get(o.customer_id)), "manager": mgr.get(o.manager_id),
-                   "unread": unread.get(o.id, 0), "change_request": o.id in asks} for o in rows],
+                   "unread": unread.get(o.id, 0), "has_request": o.id in asks} for o in rows],
         "total": total, "amount": float(amount),
         "counts": {k: counts.get(k, 0) for k in ORDER_STATUSES},
         "claims": await db.scalar(select(func.count()).where(Order.tenant_id == tenant.id, Order.claim_status == "open",

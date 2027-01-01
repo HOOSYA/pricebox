@@ -122,6 +122,7 @@ defineExpose({ reload: load, total })
             <span v-if="o.unread" class="inline-flex items-center gap-0.5 rounded-full bg-wine-700 px-1.5 py-0.5 text-[10px] font-bold text-white"><Icon name="chat" :size="10" />{{ o.unread }}</span>
             <span v-if="o.problems" class="inline-flex items-center gap-0.5 rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-900/40 dark:text-red-200"><Icon name="alert" :size="10" />{{ o.problems }}</span>
             <span v-if="o.decisions" class="rounded-full bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800 dark:bg-violet-900/40 dark:text-violet-200">ждём клиента</span>
+            <span v-if="o.has_request" class="rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-bold text-white">Запрос клиента</span>
             <span v-if="o.claim_status === 'open'" class="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:bg-amber-900/40 dark:text-amber-100">претензия</span>
             <span v-if="senior" class="ml-auto truncate text-[11px]" :class="o.manager ? 'muted' : 'font-semibold text-amber-700 dark:text-amber-300'">{{ o.manager || 'без менеджера' }}</span>
           </div>

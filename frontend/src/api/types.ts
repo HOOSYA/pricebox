@@ -189,6 +189,22 @@ export interface Order {
   org_id?: number; point_id?: number | null; chat_in_common?: boolean; mine?: boolean; can_toggle_chat?: boolean; can_act?: boolean
   items?: OrderItem[]
   history?: { from?: OrderStatus | null; to: OrderStatus; at: string; source?: string; comment?: string | null; by?: string | null }[]
+  /** Что клиент может сам: direct — сразу, request — запросом менеджеру, null — только через чат */
+  can?: Record<ClientAction, 'direct' | 'request' | null>
+  /** Открытый запрос на изменение или последний решённый (за неделю) */
+  change_request?: ChangeRequest | null
+}
+
+export type ClientAction = 'items_add' | 'items_remove' | 'cancel' | 'delivery'
+export interface ChangeRequest {
+  id: number; kind: 'items' | 'cancel' | 'delivery'; status: 'pending' | 'applied' | 'rejected'; status_label: string
+  created_at: string; decided_at: string | null; comment: string | null
+  /** «добавить: Роза × 2», «убрать: …», «дата: 5 января → 7 января» */
+  lines: string[]
+  /** Только в CRM */
+  by?: string | null; cancel?: boolean; can_apply?: boolean; block_reason?: string | null
+  items?: { changes: { id: number; title: string; from: number; to: number }[]; add: { product_id: number; title: string; qty: number; unit_price: number }[] } | null
+  delivery?: { date?: { from: string | null; to: string | null }; delivery?: { from: Delivery | null; to: Delivery | null } } | null
 }
 
 export const ORDER_STATUS: Record<OrderStatus, { label: string; cls: string }> = {

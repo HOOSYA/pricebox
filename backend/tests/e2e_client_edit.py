@@ -184,7 +184,7 @@ async def main(path):
         cr = ad["change_request"]
         check(cr and cr["can_apply"] and cr["status"] == "pending", "менеджер видит запрос")
         lst = mgr.get("/admin/orders").json()["items"]
-        check(any(x["id"] == o["id"] and x["change_request"] for x in lst), "метка «Запрос клиента» в списке")
+        check(any(x["id"] == o["id"] and x["has_request"] for x in lst), "метка «Запрос клиента» в списке")
         r = mgr.post(f"/admin/orders/{o['id']}/change-requests/{cr['id']}/apply", json={"comment": "Готово"})
         ad = r.json()
         check(r.status_code == 200 and ad["change_request"]["status"] == "applied", f"запрос применён ({r.status_code} {r.text[:200]})")
