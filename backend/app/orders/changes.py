@@ -187,6 +187,13 @@ async def plan_delivery(db, customer: Customer, o: Order, body: DeliveryChangeIn
         snap = await delivery_mod.resolve(db, customer, body.delivery)
         if delivery_mod.delivery_out(snap) != delivery_mod.delivery_out(o.delivery):
             p["delivery"] = {"from": o.delivery, "to": snap}
+    if p and o.kind != "preorder":  # дни недели способа получения — как при оформлении
+        from app.models import Tenant
+
+        tenant = await db.get(Tenant, o.tenant_id)
+        dtype = ((p.get("delivery") or {}).get("to") or o.delivery or {}).get("type")
+        d = date.fromisoformat(p["date"]["to"]) if "date" in p and p["date"]["to"] else (None if "date" in p else o.desired_date)
+        delivery_mod.check_date(tenant, dtype, d)
     if not p:
         raise HTTPException(422, "Нет изменений")
     return p

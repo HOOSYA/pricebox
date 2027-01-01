@@ -5,7 +5,8 @@ import { computed, ref, watch } from 'vue'
 import { api, newKey } from '@/api/client'
 import type { CustomerPoint, DeliveryInput, Order, Product } from '@/api/types'
 import { dayMonth, itemIcon, money, packPrice } from '@/api/format'
-import { deliveryBody, deliveryValid } from '@/composables/delivery'
+import { deliveryBody, deliveryValid, useDeliveryOptions } from '@/composables/delivery'
+import DatePick from './DatePick.vue'
 import { useAuth } from '@/stores/auth'
 import BottomSheet from './BottomSheet.vue'
 import DeliveryPicker from './DeliveryPicker.vue'
@@ -111,12 +112,13 @@ const dlvOpen = ref(false)
 const dlvBusy = ref(false)
 const dlvError = ref('')
 const date = ref('')
+const dopts = useDeliveryOptions()
+const allowedDays = computed(() => (delivery.value.type && dopts.value?.days?.[delivery.value.type]) || [0, 1, 2, 3, 4, 5, 6])
+const dateRequired = computed(() => allowedDays.value.length < 7)
 const delivery = ref<DeliveryInput>({ type: 'pickup' })
 const points = ref<CustomerPoint[]>([])
 const org = computed(() => !!props.order.org_id)
 let dlvKey = ''
-const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10)
-const maxDate = () => new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10)
 
 async function openDelivery() {
   const d = props.order.delivery
@@ -302,14 +304,13 @@ const withdrawn = computed(() => req.value?.status === 'rejected' && req.value.c
     <BottomSheet :open="dlvOpen" title="Дата и доставка" @close="dlvOpen = false">
       <p v-if="can.delivery === 'request'" class="mb-3 rounded-2xl bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-900/20 dark:text-amber-100">
         Заказ уже у менеджера — изменения применятся после его подтверждения.</p>
-      <p class="mb-2 text-xs font-medium muted">Желаемая дата</p>
-      <div class="flex items-center gap-2">
-        <input v-model="date" type="date" class="input min-w-0 flex-1" :min="today()" :max="maxDate()" aria-label="Желаемая дата" />
-        <button v-if="date" type="button" class="btn-ghost h-12 shrink-0 px-4 text-sm" @click="date = ''">Без даты</button>
-      </div>
-      <p v-if="order.desired_date && date !== order.desired_date" class="mt-1 text-xs muted">Было: {{ dayMonth(order.desired_date) }}</p>
-      <p class="mb-2 mt-5 text-xs font-medium muted">Как получить</p>
+      <p class="mb-2 text-xs font-medium muted">Как получить</p>
       <DeliveryPicker v-model="delivery" :points="points" :org="org" :new-address="!!auth.customer?.org?.owner" :can-save="!org" />
+      <template v-if="order.kind !== 'preorder'">
+        <p class="mb-2 mt-5 text-xs font-medium muted">{{ dateRequired ? 'Дата получения *' : 'Желаемая дата' }}</p>
+        <DatePick v-model="date" :days="allowedDays" :required="dateRequired" />
+        <p v-if="order.desired_date && date !== order.desired_date" class="mt-1 text-xs muted">Было: {{ dayMonth(order.desired_date) }}</p>
+      </template>
       <p v-if="dlvError" class="mt-3 text-sm text-red-600">{{ dlvError }}</p>
       <button class="btn-primary mt-5 w-full" :disabled="dlvBusy" @click="saveDelivery">{{ can.delivery === 'request' ? 'Отправить менеджеру' : 'Сохранить' }}</button>
     </BottomSheet>
