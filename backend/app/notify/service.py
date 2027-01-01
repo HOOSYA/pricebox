@@ -467,7 +467,7 @@ async def notify_order(db: AsyncSession, order_id: int, kind: str) -> bool:
         from app.orders.events import publish
 
         await publish(o.tenant_id, o.customer_id, o.id, kind)
-    if kind.startswith(("item:", "decision:", "chat:", "claim:", "rating:", "wh:", "claimres:")):
+    if kind.startswith(("item:", "decision:", "chat:", "claim:", "rating:", "wh:", "claimres:", "cedit:", "creq:", "cres:")):
         return await notify_work(db, ctx, kind)
     retry = False
     from app.orders.team import order_recipients
@@ -704,6 +704,9 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
                     name_raw + (f": «{o.rating_comment}»" if o.rating_comment else "")), "order_chat")
         return retry
 
+    if kind.startswith(("cedit:", "creq:", "cres:")):
+        return await _client_edit(db, o, kind, who, name_raw, staff_kb, send, to_client, tenant, staff) or retry
+
     parts = kind.split(":")
     it = await db.get(OrderItem, int(parts[1])) if parts[1].isdigit() else None
     if not it or it.order_id != o.id:
@@ -746,6 +749,49 @@ async def notify_work(db: AsyncSession, ctx, kind: str) -> bool:
         await to_client(f"По заказу <b>№{o.number}</b>: позиция «{title}» убрана, сумма — {money(o.total)}.",
                         push_text=(f"Заказ №{o.number}: позиция убрана", f"«{it.title}» убрана. Новая сумма — {money(o.total)}."))
     return retry
+
+
+async def _client_edit(db: AsyncSession, o: Order, kind: str, who: str, name_raw: str, staff_kb: dict, send, to_client,
+                       tenant: Tenant, staff: list[StaffUser]) -> bool:
+    """Клиент сам изменил заказ (cedit:<история>), попросил изменить (creq:<запрос>:<версия>) или менеджер решил
+    по его запросу (cres:<запрос>). Тексты без эмодзи, как у push."""
+    from app.models import OrderChangeRequest
+    from app.orders import changes
+    from app.orders.team import order_recipients
+
+    chats = order_recipients(tenant, staff, o.manager_id, "order_chat")
+    if kind.startswith("cedit:"):
+        h = await db.get(OrderStatusHistory, int(kind.split(":")[1]))
+        if not h or h.order_id != o.id:
+            return False
+        what = h.comment or "Клиент изменил заказ"
+        await send(chats, f"<b>Заказ №{o.number}</b> · {who}\n{esc(what)}", staff_kb, "cedit",
+                   (f"Заказ №{o.number}: клиент изменил заказ", f"{name_raw}. {what}"), "order_chat")
+        return False
+    r = await db.get(OrderChangeRequest, int(kind.split(":")[1]))
+    if not r or r.order_id != o.id:
+        return False
+    lines = "; ".join(changes.request_lines(r.payload or {}))
+    if kind.startswith("creq:"):
+        if r.status != "pending":
+            return False
+        await send(chats, f"<b>Заказ №{o.number}</b> · {who}\nКлиент просит: {esc(lines)}\n\nПримените или отклоните в заказе.",
+                   staff_kb, "creq", (f"Заказ №{o.number}: клиент просит изменить",
+                                      f"{name_raw}: {lines}. Примените или отклоните в заказе."), "order_chat", email=True)
+        return False
+    if r.status == "pending" or not r.decided_by:  # отозван самим клиентом — ему сообщать не о чем
+        return False
+    note = f" Комментарий менеджера: {r.comment}" if r.comment else ""
+    if r.status == "applied":
+        await to_client(f"По заказу <b>№{o.number}</b> изменения внесены: {esc(lines)}.{esc(note)}\nСумма заказа: {money(o.total)}.",
+                        push_text=(f"Заказ №{o.number}: изменения внесены", f"{lines}. Сумма {money(o.total)}.{note}"),
+                        audience=True)
+    else:
+        await to_client(f"По заказу <b>№{o.number}</b> менеджер не смог внести изменения: {esc(lines)}.{esc(note)}\n"
+                        "Подробности — в чате заказа.",
+                        push_text=(f"Заказ №{o.number}: изменения не внесены", (note.strip() or "Подробности в чате заказа.")),
+                        audience=True)
+    return False
 
 
 # ---------------- Одобрение регистраций ----------------

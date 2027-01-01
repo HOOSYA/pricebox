@@ -31,6 +31,7 @@ from app import backups as backups_router
 from app.core import site as site_router
 from app.notify import texts_api
 from app.orders import router as orders_router
+from app.orders import changes as orders_changes
 from app.orders import team_api as orders_team
 from app.orders import work_api as orders_work
 from app.orders import preorder_api
@@ -159,6 +160,8 @@ app.include_router(catalog_public.router)
 app.include_router(pricing_router.router)
 app.include_router(pricing_router.products_router)
 app.include_router(orders_router.router)
+app.include_router(orders_changes.router)
+app.include_router(orders_changes.admin_router)
 app.include_router(orgs_api.me)
 app.include_router(orgs_api.invite)
 app.include_router(orgs_api.admin)

@@ -18,4 +18,14 @@ asyncio.run(m())"
   echo "rc=$r"; [ $r -ne 0 ] && rc=1
 done
 [ -n "$SHOWLOG" ] && tail -60 /tmp/u.log
+if [ -n "$DROPDB" ]; then  # одноразовая БД прогона: удаляем (сначала гасим свои API и воркер)
+  kill %1 %2 2>/dev/null; sleep 2
+  python - <<'PY'
+import asyncio, os, asyncpg
+async def m():
+    u=os.environ['DATABASE_URL'].replace('postgresql+asyncpg','postgresql').rsplit('/',1)[0]+'/postgres'
+    c=await asyncpg.connect(u); await c.execute(f'DROP DATABASE IF EXISTS "{os.environ["TESTDB"]}" WITH (FORCE)'); await c.close()
+asyncio.run(m())
+PY
+fi
 exit $rc

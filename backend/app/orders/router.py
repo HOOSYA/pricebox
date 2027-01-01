@@ -171,26 +171,23 @@ async def my_order(oid: int, db: DB, tenant: CurrentTenant, customer: CurrentCus
     d["can_rate"] = fb and o.customer_id == customer.id and o.status == "done" and (
         not o.rated_at or utcnow() - o.rated_at <= timedelta(days=feedback.RATING_EDIT_DAYS))
     d["claim_reasons"] = feedback.CLAIM_REASONS
+    from app.orders import changes
+
+    d["can"] = await changes.client_can(db, o, customer, ctx)  # что клиент меняет сам: direct | request | None
+    d["change_request"] = changes.request_out(await changes.latest(db, o.id), o)
     return d
 
 
-@router.post("/orders/{oid}/cancel")
+@router.post("/orders/{oid}/cancel", dependencies=[rate_limit("order_edit", 30, 60)])
 async def cancel_my_order(oid: int, db: DB, tenant: CurrentTenant, customer: CurrentCustomer):
-    # Блокируем строку: менеджер может принять заказ в ту же секунду — иначе отмена «перезапишет» принятый заказ
-    from app.customers import orgs
+    """Отмена по правилам (rules.py): «Новый» — сразу, в работе до сборки — запросом менеджеру (если так настроено).
+    Строка заказа блокируется: менеджер может принять заказ в ту же секунду."""
+    from app.orders import changes
 
-    o, ctx = await orgs.visible_order(db, customer, oid, lock=True)
-    if not orgs.can_act_on_order(customer.id, ctx, o):
-        raise HTTPException(403, "Отменить заказ может его автор или владелец ИП")
-    if o.status == "cancelled":  # повторное нажатие — заказ уже отменён
-        return service.client_view(service.order_out(o), tenant)
-    if o.status != "new":
-        raise HTTPException(409, "Заказ уже в работе у менеджера — для отмены свяжитесь с ним")
-    await service.set_status(db, o, "cancelled", staff=None, source="customer", comment="Отменён клиентом")
-    await db.commit()
-    await db.refresh(o)
-    await notify(o.id, "status")
-    return service.client_view(service.order_out(o), tenant)
+    kind = await changes.cancel_by_customer(db, customer, oid)
+    if kind:
+        await notify(oid, kind)
+    return await my_order(oid, db, tenant, customer)
 
 
 @router.post("/orders/{oid}/repeat")

@@ -150,6 +150,28 @@ class OrderStatusHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class OrderChangeRequest(Base):
+    """Запрос клиента на изменение заказа, который менеджер подтверждает (окно «до начала сборки»).
+
+    Открытый (pending) запрос у заказа один: новый запрос того же вида заменяет прежний, другого вида — дополняет.
+    payload: {"items": {"changes": [...], "add": [...]}, "delivery": {...}, "cancel": true, "v": номер правки}.
+    """
+    __tablename__ = "order_change_requests"
+    __table_args__ = (Index("ix_order_change_requests_pending", "order_id", unique=True,
+                            postgresql_where=text("status = 'pending'")),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id", ondelete="SET NULL"))
+    kind: Mapped[str] = mapped_column(String(10))  # items | cancel | delivery
+    payload: Mapped[dict] = mapped_column(JSONB, default=dict)
+    status: Mapped[str] = mapped_column(String(10), default="pending", server_default="pending")  # pending | applied | rejected
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("staff_users.id", ondelete="SET NULL"))
+    comment: Mapped[str | None] = mapped_column(Text)
+
+
 class OrderNote(Base):
     __tablename__ = "order_notes"
     id: Mapped[int] = mapped_column(primary_key=True)

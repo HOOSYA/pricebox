@@ -87,11 +87,14 @@ async def list_orders(
     tg = await service.telegram_of(db, list({o.customer_id for o in rows}))
     mgr = await _staff_names(db, tenant)
     unread = await order_items.unread(db, [o.id for o in rows], "staff")
+    from app.orders import changes
+
+    asks = await changes.pending_ids(db, [o.id for o in rows])
     counts = dict((await db.execute(select(Order.status, func.count()).where(Order.tenant_id == tenant.id, *team.order_scope(staff))
                                     .group_by(Order.status))).all())
     return {
         "items": [{**service.order_out(o, telegram=tg.get(o.customer_id)), "manager": mgr.get(o.manager_id),
-                   "unread": unread.get(o.id, 0)} for o in rows],
+                   "unread": unread.get(o.id, 0), "change_request": o.id in asks} for o in rows],
         "total": total, "amount": float(amount),
         "counts": {k: counts.get(k, 0) for k in ORDER_STATUSES},
         "claims": await db.scalar(select(func.count()).where(Order.tenant_id == tenant.id, Order.claim_status == "open",
@@ -152,6 +155,9 @@ async def _order_detail(db, tenant, o: Order) -> dict:
     d["allowed"] = sorted(service.TRANSITIONS.get(o.status, set()))
     d["editable"] = o.status not in service.CLOSED
     d["org"] = await _order_org(db, o, c)
+    from app.orders import changes
+
+    d["change_request"] = await changes.staff_view(db, o)  # «Клиент просит: …» — применить / отклонить
     return d
 
 

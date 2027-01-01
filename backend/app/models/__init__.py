@@ -7,5 +7,5 @@ from app.models.core import (  # noqa: F401
 from app.models.orders import (  # noqa: F401
     CustomerOrg, CustomerOrgInvite, CustomerOrgMember, CustomerOrgMemberPoint,
 )
-from app.models.orders import CustomerNote, CustomerPoint, Order, OrderItem, OrderMessage, OrderNote, OrderStatusHistory, SupplyMark  # noqa: F401
+from app.models.orders import CustomerNote, CustomerPoint, Order, OrderChangeRequest, OrderItem, OrderMessage, OrderNote, OrderStatusHistory, SupplyMark  # noqa: F401
 from app.models.mailing import MailContact, Mailing, MailingRecipient  # noqa: F401
